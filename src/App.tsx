@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, SetStateAction } from 'react';
 import confetti from 'canvas-confetti';
 import { TitleBar } from './components/TitleBar';
 import { CommandRibbon, RibbonTab } from './components/CommandRibbon';
@@ -42,10 +42,61 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { DocumentMeta } from './types/pdf';
 import { openPdf, PdfSource, ViewerDocument } from './lib/pdf';
 import { buildTextPdf, plainTextToBlocks } from './utils/textToPdf';
+import {
+  DocAnnotations,
+  EMPTY_ANNOTATIONS,
+  annotationIds,
+  annotationsFromCloud,
+  loadLocalDoc,
+  loadPrefs,
+  mergeAnnotations,
+  migrateLegacySave,
+  sameAnnotations,
+  saveLocalDoc,
+  savePrefs,
+} from './lib/docState';
+import { deleteLibraryFile, getLibraryFile, listLibrary, putLibraryFile, touchLibraryFile } from './lib/pdfLibrary';
+
+/** Demo note box shown on the first sample PDF until the user changes it. */
+const SAMPLE_TEXT_BOXES: InPageTextBox[] = [
+  {
+    id: 'tb-demo-1',
+    pageNumber: 1,
+    x: 60,
+    y: 18,
+    text: 'Crucial insight: Disentangling key/value representations prevents quadratic computational blowup.',
+    isBold: true,
+    isItalic: false,
+    isUnderline: false,
+    fontFamily: 'sans',
+    fontSize: 'sm',
+    color: '#1e1e1e',
+    bgColor: '#fef9c3',
+    borderColor: '#fde047',
+    createdAt: '2026-10-01T00:00:00.000Z',
+  },
+];
+
+/** Annotations of the open document, tagged with that document's id so they can never be saved under another one. */
+type LoadedAnnotations = DocAnnotations & { docId: string | null };
+
+const pickAnnotations = (a: DocAnnotations): DocAnnotations => ({
+  excerpts: a.excerpts,
+  comments: a.comments,
+  textBoxes: a.textBoxes,
+});
+
+function applyUpdate<T>(update: SetStateAction<T>, prev: T): T {
+  return typeof update === 'function' ? (update as (p: T) => T)(prev) : update;
+}
 
 function AppContent() {
   // Theme state
-  const [theme, setTheme] = useState<ThemeMode>('win11-light');
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const legacyTheme = migrateLegacySave();
+    return (loadPrefs().theme || legacyTheme || 'win11-light') as ThemeMode;
+  });
+  useEffect(() => savePrefs({ theme }), [theme]);
 
   // Documents state
   // The open PDF. Starts with the bundled sample; uploads replace it.
@@ -53,6 +104,14 @@ function AppContent() {
   const [docStatus, setDocStatus] = useState<{ loading: boolean; error?: string }>({ loading: true });
   const docMeta: DocumentMeta = currentDoc?.meta ?? SAMPLE_PDFS[0].meta;
   const openDocRef = useRef<ViewerDocument | null>(null);
+  const loadSeqRef = useRef(0);
+  // PDFs the user opened before, kept in the browser so they survive a reload.
+  const [library, setLibrary] = useState<DocumentMeta[]>([]);
+  const refreshLibrary = useCallback(() => {
+    listLibrary()
+      .then(entries => setLibrary(entries.map(e => e.meta)))
+      .catch(err => console.warn('Could not read saved PDFs:', err));
+  }, []);
 
   // Viewer navigation state
   const [currentPage, setCurrentPage] = useState(1);
@@ -65,29 +124,28 @@ function AppContent() {
   const [activeTool, setActiveTool] = useState<ActiveTool>('highlight');
   const [activeColor, setActiveColor] = useState<HighlightColor>('yellow');
   const [isContinuousMode, setIsContinuousMode] = useState(true); // ON by default as requested!
-  const [activeExcerptId, setActiveExcerptId] = useState<string | undefined>('exc-demo-1');
+  const [activeExcerptId, setActiveExcerptId] = useState<string | undefined>(undefined);
 
-  // Excerpts & Annotations
-  const [excerpts, setExcerpts] = useState<ContinuousExcerpt[]>(INITIAL_EXCERPTS);
-  const [comments, setComments] = useState<MarginComment[]>(INITIAL_COMMENTS);
-  const [textBoxes, setTextBoxes] = useState<InPageTextBox[]>([
-    {
-      id: 'tb-demo-1',
-      pageNumber: 1,
-      x: 60,
-      y: 18,
-      text: 'Crucial insight: Disentangling key/value representations prevents quadratic computational blowup.',
-      isBold: true,
-      isItalic: false,
-      isUnderline: false,
-      fontFamily: 'sans',
-      fontSize: 'sm',
-      color: '#1e1e1e',
-      bgColor: '#fef9c3',
-      borderColor: '#fde047',
-      createdAt: new Date().toISOString(),
-    },
-  ]);
+  // Excerpts & annotations of the open document. Kept in one state object with the
+  // document id so switching documents swaps them atomically.
+  const [annot, setAnnot] = useState<LoadedAnnotations>({ docId: null, ...EMPTY_ANNOTATIONS });
+  const annotRef = useRef(annot);
+  annotRef.current = annot;
+  const { excerpts, comments, textBoxes } = annot;
+  const setExcerpts = useCallback(
+    (u: SetStateAction<ContinuousExcerpt[]>) => setAnnot(a => ({ ...a, excerpts: applyUpdate(u, a.excerpts) })),
+    []
+  );
+  const setComments = useCallback(
+    (u: SetStateAction<MarginComment[]>) => setAnnot(a => ({ ...a, comments: applyUpdate(u, a.comments) })),
+    []
+  );
+  const setTextBoxes = useCallback(
+    (u: SetStateAction<InPageTextBox[]>) => setAnnot(a => ({ ...a, textBoxes: applyUpdate(u, a.textBoxes) })),
+    []
+  );
+  // Per document: ids of everything present after the last cloud sync (see mergeAnnotations).
+  const syncedIdsRef = useRef(new Map<string, string[] | null>());
 
   // Panels & Modals - responsive defaults: collapse on smaller screens
   const [isLeftSidebarOpen, setIsLeftSidebarOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1024);
@@ -115,162 +173,137 @@ function AppContent() {
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'ready'>('saved');
   const [lastSavedTime, setLastSavedTime] = useState<Date | null>(() => new Date());
 
-  // Restore saved modifications and annotations from localStorage on initial load
+  // Save the open document's notes locally whenever they change, under that document's id.
   useEffect(() => {
+    if (!annot.docId) return;
     try {
-      const savedRaw = localStorage.getItem('fluentpdf_saved_state_v1');
-      if (savedRaw) {
-        const parsed = JSON.parse(savedRaw);
-        if (parsed && Array.isArray(parsed.excerpts) && parsed.excerpts.length > 0) {
-          setExcerpts(parsed.excerpts);
-        }
-        if (parsed && Array.isArray(parsed.comments)) {
-          setComments(parsed.comments);
-        }
-        if (parsed && Array.isArray(parsed.textBoxes)) {
-          setTextBoxes(parsed.textBoxes);
-        }
-        if (parsed && parsed.theme) {
-          setTheme(parsed.theme);
-        }
-        if (parsed && typeof parsed.currentPage === 'number') {
-          setCurrentPage(parsed.currentPage);
-        }
-        if (parsed && parsed.timestamp) {
-          setLastSavedTime(new Date(parsed.timestamp));
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to restore auto-saved session from localStorage:', e);
-    }
-  }, []);
-
-  // Sync from Cloud SQL when user logs in or switches documents
-  useEffect(() => {
-    if (!user) return;
-    let isCancelled = false;
-
-    const pullCloudState = async () => {
-      try {
-        const idToken = await getIdToken();
-        if (!idToken || isCancelled) return;
-
-        const res = await fetch(`/api/sync/doc/${encodeURIComponent(docMeta.id)}`, {
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
-        });
-        const data = await res.json();
-        if (isCancelled) return;
-
-        if (data.success && data.state) {
-          const state = data.state;
-          if (state.excerpts) {
-            const parsedEx = typeof state.excerpts === 'string' ? JSON.parse(state.excerpts) : state.excerpts;
-            if (Array.isArray(parsedEx) && parsedEx.length > 0) setExcerpts(parsedEx);
-          }
-          if (state.comments) {
-            const parsedCom = typeof state.comments === 'string' ? JSON.parse(state.comments) : state.comments;
-            if (Array.isArray(parsedCom)) setComments(parsedCom);
-          }
-          if (state.textBoxes) {
-            const parsedTb = typeof state.textBoxes === 'string' ? JSON.parse(state.textBoxes) : state.textBoxes;
-            if (Array.isArray(parsedTb)) setTextBoxes(parsedTb);
-          }
-          if (state.theme) setTheme(state.theme);
-          if (state.currentPage) setCurrentPage(state.currentPage);
-          setCloudSyncStatus('synced');
-          if (state.updatedAt) setLastCloudSync(new Date(state.updatedAt));
-          showToast('Annotations synced from Cloud SQL');
-        }
-      } catch (err) {
-        console.warn('Could not pull cloud state from Cloud SQL:', err);
-      }
-    };
-
-    pullCloudState();
-    return () => {
-      isCancelled = true;
-    };
-  }, [user, docMeta.id, getIdToken, setCloudSyncStatus, setLastCloudSync]);
-
-  // Save function: persists current excerpts, comments, and in-page document modifications to local storage & cloud
-  const performSave = async (isManual = false) => {
-    setSaveStatus('saving');
-    try {
-      const payload = {
-        version: 1,
-        timestamp: new Date().toISOString(),
-        docId: docMeta.id,
-        excerpts,
-        comments,
-        textBoxes,
-        theme,
+      saveLocalDoc({
+        docId: annot.docId,
+        ...pickAnnotations(annot),
         currentPage,
-      };
-      localStorage.setItem('fluentpdf_saved_state_v1', JSON.stringify(payload));
-      
-      const now = new Date();
+        savedAt: new Date().toISOString(),
+        syncedIds: syncedIdsRef.current.get(annot.docId) ?? null,
+      });
       setSaveStatus('saved');
-      setLastSavedTime(now);
-
-      // If user is authenticated, sync to PostgreSQL Cloud SQL backend
-      if (user) {
-        setCloudSyncStatus('syncing');
-        try {
-          const idToken = await getIdToken();
-          if (idToken) {
-            const response = await fetch(`/api/sync/doc/${encodeURIComponent(docMeta.id)}`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${idToken}`,
-              },
-              body: JSON.stringify({
-                excerpts,
-                comments,
-                textBoxes,
-                theme,
-                currentPage,
-              }),
-            });
-            const data = await response.json();
-            if (data.success) {
-              setCloudSyncStatus('synced');
-              setLastCloudSync(new Date());
-            } else {
-              setCloudSyncStatus('error');
-            }
-          }
-        } catch (cloudErr) {
-          console.error('Failed to sync to Cloud SQL:', cloudErr);
-          setCloudSyncStatus('error');
-        }
-      }
-
-      if (isManual) {
-        showToast(
-          `Saved modifications ${user ? 'to Local & Cloud SQL' : 'to localStorage'} at ${now.toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          })}`
-        );
-      }
-    } catch (err) {
-      console.error('Save error:', err);
+      setLastSavedTime(new Date());
+    } catch (e) {
+      console.warn('Failed to save notes locally:', e);
       setSaveStatus('ready');
     }
-  };
+  }, [annot, currentPage]);
 
-  // 30-Second Auto-Save Interval Timer
+  // Cloud sync: pull the cloud copy, merge it with local notes (nothing is overwritten),
+  // push the merged result back, then fold it into whatever the user typed meanwhile.
+  const syncRunningRef = useRef(false);
+  const syncAgainRef = useRef(false);
+  const syncWithCloud = useCallback(
+    async (options: { announce?: boolean } = {}): Promise<boolean> => {
+      if (!user) return false;
+      if (syncRunningRef.current) {
+        syncAgainRef.current = true;
+        return false;
+      }
+      syncRunningRef.current = true;
+      const snapshot = annotRef.current;
+      const docId = snapshot.docId;
+      let ok = false;
+      try {
+        if (!docId) return false;
+        const idToken = await getIdToken();
+        if (!idToken) return false;
+        setCloudSyncStatus('syncing');
+        const url = `/api/sync/doc/${encodeURIComponent(docId)}`;
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${idToken}` } });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || `Cloud pull failed (${res.status})`);
+
+        const local = pickAnnotations(snapshot);
+        const remote = data.state ? annotationsFromCloud(data.state) : EMPTY_ANNOTATIONS;
+        const merged = mergeAnnotations(local, remote, syncedIdsRef.current.get(docId) ?? null);
+
+        if (!data.state || !sameAnnotations(merged, remote)) {
+          const push = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+            body: JSON.stringify({ ...merged, theme, currentPage }),
+          });
+          const pushed = await push.json();
+          if (!push.ok || !pushed.success) throw new Error(pushed.error || `Cloud save failed (${push.status})`);
+        }
+
+        const mergedIds = annotationIds(merged);
+        syncedIdsRef.current.set(docId, mergedIds);
+        const stored = loadLocalDoc(docId);
+        if (stored) saveLocalDoc({ ...stored, syncedIds: mergedIds });
+
+        // Fold the merged copy into the current state, keeping edits made while we were waiting.
+        const snapshotIds = annotationIds(local);
+        setAnnot(cur => {
+          if (cur.docId !== docId) return cur;
+          const next = mergeAnnotations(pickAnnotations(cur), merged, snapshotIds);
+          return sameAnnotations(next, pickAnnotations(cur)) ? cur : { docId, ...next };
+        });
+
+        setCloudSyncStatus('synced');
+        setLastCloudSync(new Date());
+        if (options.announce && !sameAnnotations(merged, local)) {
+          showToast('Merged notes from the cloud with the notes on this device.');
+        }
+        ok = true;
+      } catch (err) {
+        console.error('Cloud sync failed:', err);
+        setCloudSyncStatus('error');
+      } finally {
+        syncRunningRef.current = false;
+        if (syncAgainRef.current) {
+          syncAgainRef.current = false;
+          setTimeout(() => syncWithCloud(), 0);
+        }
+      }
+      return ok;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user, getIdToken, setCloudSyncStatus, setLastCloudSync, theme, currentPage]
+  );
+  const syncWithCloudRef = useRef(syncWithCloud);
+  syncWithCloudRef.current = syncWithCloud;
+
+  // On sign-in and whenever another document is opened: merge with the cloud copy.
   useEffect(() => {
-    const timer = setInterval(() => {
-      performSave(false);
-    }, 30000); // 30 seconds
+    if (!user || !annot.docId) return;
+    syncWithCloudRef.current({ announce: true });
+  }, [user, annot.docId]);
 
-    return () => clearInterval(timer);
-  }, [excerpts, comments, textBoxes, theme, currentPage, docMeta.id, user]);
+  // While signed in, push edits to the cloud a few seconds after the last change.
+  useEffect(() => {
+    if (!user || !annot.docId) return;
+    const timer = setTimeout(() => syncWithCloudRef.current(), 4000);
+    return () => clearTimeout(timer);
+  }, [user, annot]);
+
+  // Manual save: notes are already saved locally on every change; this also syncs now.
+  const performSave = async (isManual = false) => {
+    const docId = annotRef.current.docId;
+    if (!docId) return;
+    setSaveStatus('saving');
+    saveLocalDoc({
+      docId,
+      ...pickAnnotations(annotRef.current),
+      currentPage,
+      savedAt: new Date().toISOString(),
+      syncedIds: syncedIdsRef.current.get(docId) ?? null,
+    });
+    const cloudOk = user ? await syncWithCloud() : false;
+    const now = new Date();
+    setSaveStatus('saved');
+    setLastSavedTime(now);
+    if (isManual) {
+      const where = !user ? 'on this device' : cloudOk ? 'on this device and in the cloud' : 'on this device (cloud sync failed)';
+      showToast(
+        `Saved ${where} at ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+      );
+    }
+  };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -427,7 +460,7 @@ function AppContent() {
 
   const handleToggleCommentResolved = (id: string) => {
     setComments(prev =>
-      prev.map(c => (c.id === id ? { ...c, isResolved: !c.isResolved } : c))
+      prev.map(c => (c.id === id ? { ...c, isResolved: !c.isResolved, updatedAt: new Date().toISOString() } : c))
     );
   };
 
@@ -443,7 +476,8 @@ function AppContent() {
   };
 
   const handleUpdateTextBox = (updated: InPageTextBox) => {
-    setTextBoxes(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+    const stamped = { ...updated, updatedAt: new Date().toISOString() };
+    setTextBoxes(prev => prev.map(b => (b.id === updated.id ? stamped : b)));
   };
 
   const handleDeleteTextBox = (id: string) => {
@@ -557,17 +591,44 @@ function AppContent() {
     downloadFileHelper('notion-blocks.json', content, 'application/json');
   };
 
-  // Open a PDF (replacing the current one).
-  const loadDocument = async (source: PdfSource, meta: Omit<DocumentMeta, 'totalPages'>) => {
+  // Open a PDF (replacing the current one) and load that document's own notes.
+  const loadDocument = async (
+    source: PdfSource,
+    meta: Omit<DocumentMeta, 'totalPages'>,
+    fallbackTitle?: string
+  ) => {
+    const seq = ++loadSeqRef.current;
     setDocStatus({ loading: true });
     try {
       const doc = await openPdf(source, meta);
+      if (fallbackTitle && (!doc.meta.title.trim() || doc.meta.title === 'Untitled PDF')) {
+        doc.meta = { ...doc.meta, title: fallbackTitle };
+      }
+      if (seq !== loadSeqRef.current) {
+        // A newer open started while this one was loading.
+        doc.pdf.loadingTask.destroy();
+        return doc;
+      }
       const previous = openDocRef.current;
       openDocRef.current = doc;
+
+      const id = doc.meta.id;
+      const local = loadLocalDoc(id);
+      const isFirstSample = id === SAMPLE_PDFS[0].meta.id;
+      const initial: DocAnnotations = local
+        ? pickAnnotations(local)
+        : isFirstSample
+          ? { excerpts: INITIAL_EXCERPTS, comments: INITIAL_COMMENTS, textBoxes: SAMPLE_TEXT_BOXES }
+          : EMPTY_ANNOTATIONS;
+      syncedIdsRef.current.set(id, local?.syncedIds ?? null);
+
+      setAnnot({ docId: id, ...initial });
+      setActiveExcerptId(initial.excerpts[0]?.id);
+      setCurrentPage(Math.min(Math.max(1, local?.currentPage ?? 1), doc.meta.totalPages));
       setCurrentDoc(doc);
-      setCurrentPage(p => (previous ? 1 : Math.min(Math.max(1, p), doc.meta.totalPages)));
       setDocStatus({ loading: false });
-      previous?.pdf.loadingTask.destroy();
+      savePrefs({ lastDocId: id });
+      if (previous && previous !== doc) previous.pdf.loadingTask.destroy();
       return doc;
     } catch (err) {
       const message =
@@ -580,9 +641,55 @@ function AppContent() {
     }
   };
 
+  // Open a sample or a previously opened PDF by its id.
+  const openDocumentById = async (id: string) => {
+    if (id === openDocRef.current?.meta.id) return;
+    const sample = SAMPLE_PDFS.find(p => p.meta.id === id);
+    if (sample) {
+      await loadDocument({ url: sample.url }, sample.meta);
+      return;
+    }
+    const entry = await getLibraryFile(id);
+    if (!entry) throw new Error('That PDF is no longer saved in this browser.');
+    // pdf.js takes ownership of the bytes it is given, so hand it a copy.
+    await loadDocument({ data: entry.data.slice(0) }, entry.meta);
+    touchLibraryFile(id).then(refreshLibrary).catch(() => {});
+  };
+
+  const handleSwitchDocument = (id: string) => {
+    openDocumentById(id).catch(err => {
+      console.error('Failed to switch document:', err);
+      showToast(`Could not open that document: ${(err as Error)?.message || err}`);
+    });
+  };
+
+  const handleRemoveDocument = async (id: string) => {
+    try {
+      await deleteLibraryFile(id);
+      refreshLibrary();
+      if (openDocRef.current?.meta.id === id) await openDocumentById(SAMPLE_PDFS[0].meta.id);
+      showToast('Removed the PDF from this browser. Its notes are kept in case you open it again.');
+    } catch (err) {
+      console.error('Failed to remove document:', err);
+      showToast('Could not remove that PDF.');
+    }
+  };
+
+  // On startup reopen the last document (falling back to the first sample).
   useEffect(() => {
-    const sample = SAMPLE_PDFS[0];
-    loadDocument({ url: sample.url }, sample.meta).catch(err => console.error('Failed to load sample PDF:', err));
+    refreshLibrary();
+    const lastId = loadPrefs().lastDocId;
+    const first = SAMPLE_PDFS[0];
+    const openFirst = () =>
+      loadDocument({ url: first.url }, first.meta).catch(err => console.error('Failed to load sample PDF:', err));
+    if (lastId && lastId !== first.meta.id) {
+      openDocumentById(lastId).catch(err => {
+        console.warn('Could not reopen the last document:', err);
+        openFirst();
+      });
+    } else {
+      openFirst();
+    }
     return () => {
       openDocRef.current?.pdf.loadingTask.destroy();
     };
@@ -590,6 +697,7 @@ function AppContent() {
   }, []);
 
   // File Upload: PDFs open directly; plain text files are converted to a PDF first.
+  // Opened files are kept in the browser so they can be reopened later.
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = ''; // allow re-opening the same file
@@ -598,7 +706,7 @@ function AppContent() {
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
     const title = file.name.replace(/\.[^/.]+$/, '');
     const meta = {
-      // Stable per file so cloud-synced annotations find their document again.
+      // Stable per file so its notes (local and cloud) find it again.
       id: `doc-upload-${file.name}-${file.size}`,
       title: isPdf ? '' : title,
       author: isPdf ? '' : 'Local File',
@@ -611,15 +719,23 @@ function AppContent() {
       const data = isPdf
         ? await file.arrayBuffer()
         : buildTextPdf({ title, author: 'Local File', blocks: plainTextToBlocks(await file.text()) });
-      const doc = await loadDocument({ data }, meta);
-      if (isPdf && !doc.meta.title.trim()) doc.meta.title = title;
-      if (doc.meta.title === 'Untitled PDF') doc.meta.title = title;
+      const doc = await loadDocument({ data: data.slice(0) }, meta, title);
+      try {
+        await putLibraryFile({ meta: doc.meta, data, lastOpenedAt: new Date().toISOString() });
+        refreshLibrary();
+      } catch (storeErr) {
+        console.warn('Could not keep the PDF for next time:', storeErr);
+        showToast(`Loaded "${file.name}", but the browser could not keep a copy for next time.`);
+        return;
+      }
       showToast(`Loaded "${file.name}" (${doc.meta.totalPages} pages).`);
     } catch (err) {
       console.error('Failed to open file:', err);
       showToast(`Could not open "${file.name}": ${(err as Error)?.message || 'not a readable PDF'}`);
     }
   };
+
+  const allDocuments: DocumentMeta[] = [...library, ...SAMPLE_PDFS.map(p => p.meta)];
 
   return (
     <div
@@ -651,6 +767,9 @@ function AppContent() {
           );
         }}
         onOpenFileClick={() => fileInputRef.current?.click()}
+        documents={allDocuments}
+        onSwitchDocument={handleSwitchDocument}
+        onRemoveDocument={handleRemoveDocument}
         currentPage={currentPage}
         totalPages={docMeta.totalPages}
         saveStatus={saveStatus}
