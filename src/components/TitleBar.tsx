@@ -29,6 +29,10 @@ interface TitleBarProps {
   isContinuousMode: boolean;
   onToggleContinuousMode: () => void;
   onOpenFileClick: () => void;
+  /** Documents the user can switch to: previously opened PDFs, then the samples. */
+  documents?: DocumentMeta[];
+  onSwitchDocument?: (id: string) => void;
+  onRemoveDocument?: (id: string) => void;
   currentPage: number;
   totalPages: number;
   saveStatus?: 'saved' | 'saving' | 'ready';
@@ -64,6 +68,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   isContinuousMode,
   onToggleContinuousMode,
   onOpenFileClick,
+  documents = [],
+  onSwitchDocument,
+  onRemoveDocument,
   currentPage,
   totalPages,
   saveStatus = 'saved',
@@ -78,6 +85,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 }) => {
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showDocMenu, setShowDocMenu] = useState(false);
+  const uploadedDocs = documents.filter(d => d.source === 'uploaded');
+  const sampleDocs = documents.filter(d => d.source !== 'uploaded');
   const [isMaximized, setIsMaximized] = useState(false);
 
   const handleToggleMaximize = () => {
@@ -124,10 +134,96 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <span className="text-[var(--text-secondary)] opacity-50 hidden sm:inline">|</span>
 
         {/* Document Title & Page */}
-        <div className="hidden sm:flex items-center gap-1.5 truncate text-[11px] text-[var(--text-secondary)] max-w-sm">
-          <span className="truncate font-medium text-[var(--text-primary)]">{documentMeta.title}</span>
+        <div className="relative hidden sm:flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--text-secondary)] max-w-sm">
+          <button
+            onClick={() => setShowDocMenu(!showDocMenu)}
+            className="flex items-center gap-1 min-w-0 px-1.5 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10"
+            title="Switch document"
+            aria-label="Switch document"
+            aria-expanded={showDocMenu}
+          >
+            <span className="truncate font-medium text-[var(--text-primary)]">{documentMeta.title}</span>
+            <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-secondary)]" />
+          </button>
           <span>·</span>
           <span className="whitespace-nowrap">Page {currentPage} of {totalPages}</span>
+
+          {showDocMenu && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setShowDocMenu(false)} />
+              <div
+                className="absolute left-0 top-full mt-1.5 w-80 max-h-96 overflow-y-auto rounded-lg bg-[var(--card-bg)] border border-[var(--border-subtle)] shadow-xl p-1.5 z-50 text-[var(--text-primary)]"
+                role="menu"
+              >
+                {[
+                  { label: 'Your PDFs', docs: uploadedDocs },
+                  { label: 'Samples', docs: sampleDocs },
+                ].map(group =>
+                  group.docs.length === 0 ? null : (
+                    <div key={group.label}>
+                      <div className="px-2 py-1 text-[10px] font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
+                        {group.label}
+                      </div>
+                      {group.docs.map(doc => {
+                        const isCurrent = doc.id === documentMeta.id;
+                        return (
+                          <div
+                            key={doc.id}
+                            className={`group flex items-center gap-1 rounded-md ${
+                              isCurrent ? 'bg-[var(--accent-light)]' : 'hover:bg-black/5 dark:hover:bg-white/10'
+                            }`}
+                          >
+                            <button
+                              onClick={() => {
+                                setShowDocMenu(false);
+                                onSwitchDocument?.(doc.id);
+                              }}
+                              className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-left text-xs"
+                              role="menuitem"
+                            >
+                              <FileText className={`w-3.5 h-3.5 shrink-0 ${isCurrent ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}`} />
+                              <span className="flex-1 min-w-0">
+                                <span className={`block truncate ${isCurrent ? 'font-semibold text-[var(--accent)]' : ''}`}>
+                                  {doc.title}
+                                </span>
+                                <span className="block truncate text-[10px] text-[var(--text-secondary)]">
+                                  {doc.filename || doc.author} · {doc.totalPages} page{doc.totalPages === 1 ? '' : 's'}
+                                </span>
+                              </span>
+                              {isCurrent && <Check className="w-3.5 h-3.5 shrink-0 text-[var(--accent)]" />}
+                            </button>
+                            {doc.source === 'uploaded' && onRemoveDocument && (
+                              <button
+                                onClick={() => onRemoveDocument(doc.id)}
+                                className="p-1 mr-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 text-[var(--text-secondary)] hover:text-red-600 hover:bg-black/5"
+                                title="Remove from this browser (notes are kept)"
+                                aria-label={`Remove ${doc.title}`}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+                <div className="border-t border-[var(--border-subtle)] mt-1 pt-1">
+                  <button
+                    onClick={() => {
+                      setShowDocMenu(false);
+                      onOpenFileClick();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs hover:bg-black/5 dark:hover:bg-white/10"
+                    role="menuitem"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <span>Open another PDF…</span>
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Auto-Save Visual Indicator */}
@@ -138,7 +234,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               ? 'liquid-glass-pill bg-white/60 hover:bg-white/80'
               : 'bg-black/5 dark:bg-white/5 border border-[var(--border-subtle)] hover:bg-black/10'
           }`}
-          title={`Auto-saving every 30 seconds to localStorage.${
+          title={`Notes save automatically on this device for each document${user ? ' and sync to the cloud' : ''}.${
             lastSavedTime ? ' Last saved: ' + lastSavedTime.toLocaleTimeString() : ''
           }. Click to save manually now.`}
           aria-label="Auto-save status"

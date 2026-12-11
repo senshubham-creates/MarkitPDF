@@ -87,6 +87,7 @@ export interface MarginComment {
   createdAt: string;
   type: 'note' | 'question' | 'idea' | 'todo';
   isResolved?: boolean;
+  updatedAt?: string;
 }
 
 export type FontFamily = 'sans' | 'serif' | 'mono' | 'handwriting';
@@ -108,6 +109,7 @@ export interface InPageTextBox {
   bgColor: string;    // box background color hex or rgba
   borderColor?: string;
   createdAt: string;
+  updatedAt?: string;
   isMinimized?: boolean;
 }
 
