@@ -48,8 +48,8 @@ const TEXT_COLORS = [
 ];
 
 const BG_COLORS = [
+  { hex: '#ffffff', border: '#cbd5e1', label: 'White Card' },
   { hex: '#fef9c3', border: '#fde047', label: 'Yellow Note' },
-  { hex: '#ffffff', border: '#e2e8f0', label: 'White Card' },
   { hex: '#dbeafe', border: '#93c5fd', label: 'Soft Blue' },
   { hex: '#dcfce7', border: '#86efac', label: 'Mint Green' },
   { hex: '#fee2e2', border: '#fca5a5', label: 'Rose' },
@@ -146,15 +146,15 @@ export const InPageCommentBox: React.FC<InPageCommentBoxProps> = ({
           e.stopPropagation();
           onUpdate({ ...box, isMinimized: false });
         }}
-        title={`Click to expand note: "${box.text.substring(0, 30)}..."`}
+        title={box.text ? `Comment: ${box.text.substring(0, 80)}${box.text.length > 80 ? '…' : ''}` : 'Empty comment'}
       >
         <div
           style={{ backgroundColor: box.bgColor, borderColor: box.borderColor || '#cbd5e1', color: box.color }}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-full shadow-md border hover:scale-105 transition-all text-xs font-medium"
+          className="flex items-center justify-center w-7 h-7 rounded-full shadow-md border hover:scale-110 transition-all"
+          role="button"
+          aria-label={`Open comment: ${box.text || 'empty'}`}
         >
           <MessageSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
-          <span className="max-w-[120px] truncate">{box.text || 'Note'}</span>
-          <Maximize2 className="w-3 h-3 opacity-60 ml-0.5" />
         </div>
       </div>
     );
@@ -167,6 +167,9 @@ export const InPageCommentBox: React.FC<InPageCommentBoxProps> = ({
         top: `${box.y}%`,
         backgroundColor: box.bgColor,
         borderColor: box.borderColor || '#e2e8f0',
+        // A coloured edge marks it as a comment, so it isn't mistaken for a highlight.
+        borderLeftWidth: 4,
+        borderLeftColor: 'var(--accent)',
         width: box.width ? `${box.width}px` : '240px',
       }}
       onClick={e => e.stopPropagation()}
@@ -186,26 +189,28 @@ export const InPageCommentBox: React.FC<InPageCommentBoxProps> = ({
           title="Drag note across page"
         >
           <Move className="w-3 h-3 text-[var(--accent)]" />
-          <span className="font-semibold text-[10px] uppercase tracking-wider">Comment Box</span>
+          <span className="font-semibold text-[11px]">Comment</span>
         </div>
 
         <div className="flex items-center gap-1">
           {/* Minimize */}
           <button
             onClick={() => onUpdate({ ...box, isMinimized: true })}
-            className="p-0.5 rounded hover:bg-black/10 text-gray-500 hover:text-gray-800"
-            title="Minimize note pin"
+            className="p-1 rounded hover:bg-black/10 text-gray-600 hover:text-gray-900"
+            title="Collapse to a pin so it doesn't cover the text"
+            aria-label="Collapse comment to a pin"
           >
-            <Minimize2 className="w-3 h-3" />
+            <Minimize2 className="w-3.5 h-3.5" />
           </button>
 
           {/* Delete */}
           <button
             onClick={() => onDelete(box.id)}
-            className="p-0.5 rounded hover:bg-red-500/10 text-gray-400 hover:text-red-600 transition-colors"
+            className="p-1 rounded hover:bg-red-500/10 text-gray-600 hover:text-red-600 transition-colors"
             title="Delete comment box"
+            aria-label="Delete comment box"
           >
-            <Trash2 className="w-3 h-3" />
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -314,7 +319,7 @@ export const InPageCommentBox: React.FC<InPageCommentBoxProps> = ({
           fontFamily: getFontFamilyStyle(box.fontFamily),
           color: box.color,
         }}
-        className={`w-full min-h-[58px] resize-y bg-transparent outline-hidden border-none p-1 placeholder:text-gray-400 ${getFontSizeClass(
+        className={`w-full min-h-[58px] resize-y bg-transparent outline-hidden border-none p-1 placeholder:text-gray-500 ${getFontSizeClass(
           box.fontSize
         )} ${box.isBold ? 'font-bold' : 'font-normal'} ${box.isItalic ? 'italic' : ''} ${
           box.isUnderline ? 'underline' : ''
