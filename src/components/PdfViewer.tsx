@@ -221,7 +221,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     if (onAddTextBox) {
       onAddTextBox({
         pageNumber: popoverState.pageNumber,
-        x: 55,
+        x: 70,
         y: 20,
         text: `"${popoverState.text.substring(0, 80)}"`,
         isBold: false,
@@ -230,8 +230,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         fontFamily: 'sans',
         fontSize: 'sm',
         color: '#1e1e1e',
-        bgColor: '#fef9c3',
-        borderColor: '#fde047',
+        bgColor: '#ffffff',
+        borderColor: '#cbd5e1',
       });
     }
     setPopoverState(prev => ({ ...prev, visible: false }));
@@ -345,8 +345,8 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       fontFamily: 'sans',
       fontSize: 'base',
       color: '#1e1e1e',
-      bgColor: '#fef9c3', // Pale yellow default note
-      borderColor: '#fde047',
+      bgColor: '#ffffff',
+      borderColor: '#cbd5e1',
     });
   };
 

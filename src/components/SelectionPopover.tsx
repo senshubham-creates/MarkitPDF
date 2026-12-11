@@ -26,7 +26,12 @@ interface SelectionPopoverProps {
   onClose: () => void;
 }
 
-const COLORS: HighlightColor[] = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink'];
+const COLORS: { id: HighlightColor; short: string; label: string }[] = [
+  { id: 'red', short: 'P1', label: 'P1 Critical' },
+  { id: 'orange', short: 'P2', label: 'P2 Important' },
+  { id: 'yellow', short: 'P3', label: 'P3 Standard' },
+  { id: 'green', short: 'P4', label: 'P4 Review' },
+];
 
 export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   position,
@@ -69,74 +74,70 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         </button>
       </div>
 
-      {/* Main Action Buttons */}
-      <div className="flex flex-col gap-1 text-xs">
-        {/* Append to active continuous excerpt (Key Feature) */}
-        {activeExcerpt ? (
-          <button
-            onClick={onAppendToActiveExcerpt}
-            className="flex items-center justify-between px-2 py-1.5 rounded-md bg-[var(--accent)] text-white hover:opacity-95 font-medium transition-all text-left shadow-xs"
-          >
-            <div className="flex items-center gap-1.5 truncate">
-              <Link2 className="w-3.5 h-3.5 shrink-0" />
-              <div className="truncate">
-                <span className="font-semibold">Append to Excerpt:</span>{' '}
-                <span className="opacity-90 italic">"{activeExcerpt.title}"</span>
-              </div>
-            </div>
-            <span className="text-[10px] bg-white/20 px-1.5 py-0.2 rounded font-mono shrink-0 ml-1">
-              Part {activeExcerpt.segments.length + 1}
-            </span>
-          </button>
-        ) : null}
-
-        {/* Start new continuous excerpt */}
-        <button
-          onClick={onStartNewContinuousExcerpt}
-          className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors font-medium text-[var(--text-primary)]"
-        >
-          <Plus className="w-3.5 h-3.5 text-[var(--accent)]" />
-          <span>Start New Continuous Excerpt</span>
-        </button>
-
-        {/* Standalone highlight */}
+      {/* Main actions: Highlight first, and focused so Enter highlights */}
+      <div className="flex flex-col gap-0.5 text-xs">
         <button
           onClick={onStandaloneHighlight}
-          className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
+          autoFocus
+          className="flex items-center gap-2 px-2 py-1.5 rounded-md bg-[var(--accent-light)] text-[var(--accent)] font-semibold hover:brightness-95 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
         >
-          <Highlighter className="w-3.5 h-3.5 text-amber-500" />
-          <span>Highlight Selection</span>
+          <Highlighter className="w-3.5 h-3.5" />
+          <span>Highlight</span>
         </button>
 
-        {/* Underline text */}
         {onUnderline && (
           <button
             onClick={onUnderline}
-            className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
+            className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
           >
-            <Underline className="w-3.5 h-3.5 text-blue-500" />
-            <span>Underline Text</span>
+            <Underline className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>Underline</span>
           </button>
         )}
 
-        {/* Add Text / Comment Box directly */}
+        <button
+          onClick={onAddMarginNote}
+          className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
+        >
+          <StickyNote className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+          <span>Highlight and add a note</span>
+        </button>
+
         {onAddTextBox && (
           <button
             onClick={onAddTextBox}
-            className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
+            className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
           >
-            <Type className="w-3.5 h-3.5 text-purple-500" />
-            <span>Add Comment Box on PDF</span>
+            <Type className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>Add a comment box on the page</span>
           </button>
         )}
+      </div>
 
-        {/* Add Margin Note directly */}
+      {/* Excerpt actions, kept apart so they're never the accidental default */}
+      <div className="flex flex-col gap-0.5 text-xs pt-1 border-t border-[var(--border-subtle)]">
+        {activeExcerpt ? (
+          <button
+            onClick={onAppendToActiveExcerpt}
+            className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
+            title={`Add this to "${activeExcerpt.title}"`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Link2 className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span className="truncate">
+                Add to excerpt <span className="italic text-[var(--text-secondary)]">"{activeExcerpt.title}"</span>
+              </span>
+            </span>
+            <span className="text-[11px] text-[var(--text-secondary)] shrink-0">part {activeExcerpt.segments.length + 1}</span>
+          </button>
+        ) : null}
+
         <button
-          onClick={onAddMarginNote}
-          className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
+          onClick={onStartNewContinuousExcerpt}
+          className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-left transition-colors text-[var(--text-primary)]"
         >
-          <StickyNote className="w-3.5 h-3.5 text-emerald-500" />
-          <span>Create with Margin Note</span>
+          <Plus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+          <span>Start a new excerpt</span>
         </button>
       </div>
 
@@ -145,13 +146,17 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         <div className="flex items-center gap-1">
           {COLORS.map(c => (
             <button
-              key={c}
-              onClick={() => onColorChange(c)}
-              className={`w-4 h-4 rounded-full transition-transform ${
-                activeColor === c ? 'scale-125 ring-2 ring-[var(--accent)]' : 'hover:scale-110 opacity-70'
-              } highlight-${c}`}
-              aria-label={`Highlight with ${c}`}
-            />
+              key={c.id}
+              onClick={() => onColorChange(c.id)}
+              className={`h-6 min-w-[1.75rem] px-1 rounded text-[11px] font-semibold text-zinc-900 transition-all highlight-${c.id} ${
+                activeColor === c.id ? 'ring-2 ring-[var(--accent)]' : 'opacity-70 hover:opacity-100'
+              }`}
+              title={c.label}
+              aria-label={c.label}
+              aria-pressed={activeColor === c.id}
+            >
+              {c.short}
+            </button>
           ))}
         </div>
 

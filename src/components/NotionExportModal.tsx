@@ -220,7 +220,7 @@ export const NotionExportModal: React.FC<NotionExportModalProps> = ({
                   <span>·</span>
                   <span>Pages: <strong>{documentMeta.totalPages}</strong></span>
                   <span>·</span>
-                  <span>Source: <strong>FluentPDF Windows Reader</strong></span>
+                  <span>Source: <strong>MarkitPDF</strong></span>
                 </div>
               </div>
 

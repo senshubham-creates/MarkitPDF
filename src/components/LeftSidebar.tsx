@@ -217,7 +217,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             </div>
 
             <div className="p-2 rounded bg-[var(--bg-app)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] leading-relaxed">
-              💡 <strong>Continuous Highlighting:</strong> Highlight disjoint lines across the page and FluentPDF will seamlessly bind them into a unified, Notion-ready continuous quote.
+              💡 <strong>Continuous Highlighting:</strong> Highlight disjoint lines across the page and MarkitPDF will seamlessly bind them into a unified, Notion-ready continuous quote.
             </div>
           </div>
         )}

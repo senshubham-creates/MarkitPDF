@@ -26,7 +26,7 @@ export function generateNotionMarkdown(
   lines.push(`Date Exported: "${dateStr}"`);
   lines.push(`Total Excerpts: ${excerpts.length}`);
   lines.push(`Total Margin Notes: ${comments.length}`);
-  lines.push(`Source: "FluentPDF Windows Reader"`);
+  lines.push(`Source: "MarkitPDF"`);
   lines.push('---');
   lines.push('');
 
@@ -37,7 +37,7 @@ export function generateNotionMarkdown(
 
   // Overview Callout (Notion Callout Block syntax: > 💡)
   lines.push('> 💡 **Document Reading Digest**');
-  lines.push(`> This note contains **${excerpts.length} Continuous Excerpts** and **${comments.length} Margin Notes** exported from FluentPDF.`);
+  lines.push(`> This note contains **${excerpts.length} Continuous Excerpts** and **${comments.length} Margin Notes** exported from MarkitPDF.`);
   lines.push('');
 
   // Summary Metrics Table (Notion table format)
@@ -248,7 +248,7 @@ export function generateNotionBlocksJSON(
           {
             type: 'text',
             text: {
-              content: `Read and annotated in FluentPDF Windows Reader. ${excerpts.length} continuous excerpts recorded with start and end segment metadata.`,
+              content: `Read and annotated in MarkitPDF. ${excerpts.length} continuous excerpts recorded with start and end segment metadata.`,
             },
           },
         ],

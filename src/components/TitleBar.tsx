@@ -125,10 +125,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <div className="w-5 h-5 rounded-full flex items-center justify-center bg-[var(--accent)] text-white shadow-xs">
             <FileText className="w-3 h-3" />
           </div>
-          <span className="font-semibold tracking-tight text-[var(--text-primary)]">FluentPDF</span>
-          <span className="text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.2 text-[var(--accent)] bg-[var(--accent-light)] rounded-full">
-            {theme === 'macos-glass' ? 'macOS Glass' : 'Win11'}
-          </span>
+          <span className="font-semibold tracking-tight text-[var(--text-primary)]">MarkitPDF</span>
         </div>
 
         <span className="text-[var(--text-secondary)] opacity-50 hidden sm:inline">|</span>
@@ -246,7 +243,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             </>
           ) : (
             <>
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
               <span className="text-[var(--text-secondary)] font-medium">
                 {lastSavedTime
                   ? `Saved ${lastSavedTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
@@ -264,7 +261,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               theme === 'macos-glass'
                 ? 'liquid-glass-pill bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-400/40'
                 : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
-            } animate-pulse hover:opacity-90 transition-all`}
+            } hover:opacity-90 transition-all`}
             title="Continuous Excerpt Highlighting is active! Highlights will merge automatically into one excerpt."
             aria-label="Continuous Excerpt Mode is Active"
           >
@@ -292,15 +289,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <div className="relative">
           <button
             onClick={() => setShowThemeMenu(!showThemeMenu)}
-            className="flex items-center gap-1.5 px-2 py-1 rounded text-[11px] hover:bg-black/5 dark:hover:bg-white/10 text-[var(--text-primary)] transition-colors border border-[var(--border-subtle)]"
-            aria-label="Change Application Theme"
+            className="flex items-center justify-center w-7 h-7 rounded hover:bg-black/5 dark:hover:bg-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+            aria-label={`Theme: ${THEME_OPTIONS.find(t => t.id === theme)?.label || 'Theme'}`}
+            title={`Theme: ${THEME_OPTIONS.find(t => t.id === theme)?.label || 'Theme'}`}
             aria-expanded={showThemeMenu}
           >
-            <Palette className="w-3.5 h-3.5 text-[var(--accent)]" />
-            <span className="hidden sm:inline capitalize">
-              {THEME_OPTIONS.find(t => t.id === theme)?.label || 'Theme'}
-            </span>
-            <ChevronDown className="w-3 h-3 text-[var(--text-secondary)]" />
+            <Palette className="w-4 h-4" />
           </button>
 
           {showThemeMenu && (
@@ -386,8 +380,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           ) : (
             <button
               onClick={onSignIn}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--accent)] hover:opacity-90 text-white transition-all shadow-xs cursor-pointer"
-              title="Sign in with Google to sync annotations to Cloud SQL"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent-light)] transition-all cursor-pointer"
+              title="Sign in with Google to sync your notes across devices"
               aria-label="Sign In with Google for Cloud Sync"
             >
               <LogIn className="w-3.5 h-3.5" />

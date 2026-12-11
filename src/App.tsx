@@ -62,8 +62,9 @@ const SAMPLE_TEXT_BOXES: InPageTextBox[] = [
   {
     id: 'tb-demo-1',
     pageNumber: 1,
-    x: 60,
+    x: 94,
     y: 18,
+    isMinimized: true,
     text: 'Crucial insight: Disentangling key/value representations prevents quadratic computational blowup.',
     isBold: true,
     isItalic: false,
@@ -71,8 +72,8 @@ const SAMPLE_TEXT_BOXES: InPageTextBox[] = [
     fontFamily: 'sans',
     fontSize: 'sm',
     color: '#1e1e1e',
-    bgColor: '#fef9c3',
-    borderColor: '#fde047',
+    bgColor: '#ffffff',
+    borderColor: '#cbd5e1',
     createdAt: '2026-10-01T00:00:00.000Z',
   },
 ];
@@ -762,8 +763,8 @@ function AppContent() {
           setIsContinuousMode(!isContinuousMode);
           showToast(
             !isContinuousMode
-              ? 'Continuous Highlighting ON: Highlights will merge automatically into one excerpt.'
-              : 'Continuous Highlighting OFF: Regular highlight selection popup active.'
+              ? 'Join highlights is on: new highlights are added to one excerpt.'
+              : 'Join highlights is off: each highlight stands on its own.'
           );
         }}
         onOpenFileClick={() => fileInputRef.current?.click()}
@@ -798,8 +799,8 @@ function AppContent() {
           setIsContinuousMode(!isContinuousMode);
           showToast(
             !isContinuousMode
-              ? 'Continuous Highlighting ON: Highlights will merge automatically into one excerpt.'
-              : 'Continuous Highlighting OFF: Regular highlight selection popup active.'
+              ? 'Join highlights is on: new highlights are added to one excerpt.'
+              : 'Join highlights is off: each highlight stands on its own.'
           );
         }}
         onNewContinuousExcerpt={() => {
@@ -924,10 +925,10 @@ function AppContent() {
       {/* Windows Fluent Toast Notification Banner */}
       {toastMessage && (
         <div
-          className="fixed bottom-4 right-4 z-50 bg-[var(--card-bg)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-xl rounded-lg px-3.5 py-2 text-xs flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3 duration-200"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-[var(--card-bg)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-xl rounded-lg px-3.5 py-2 text-xs flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3 duration-200"
           role="status"
         >
-          <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-ping" />
+          <span className="w-2 h-2 rounded-full bg-[var(--accent)]" />
           <span>{toastMessage}</span>
         </div>
       )}

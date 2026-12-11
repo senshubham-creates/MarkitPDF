@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { ActiveTool, HighlightColor, ThemeMode } from '../types/pdf';
 
-export type RibbonTab = 'home' | 'annotate' | 'view' | 'notion';
+export type RibbonTab = 'home' | 'view' | 'notion';
 
 interface CommandRibbonProps {
   activeTab: RibbonTab;
@@ -58,14 +58,20 @@ interface CommandRibbonProps {
   onSaveAsPdf: () => void;
 }
 
-const COLOR_MAP: { id: HighlightColor; label: string; priorityLabel: string; bg: string; border: string }[] = [
-  { id: 'red', label: 'Critical', priorityLabel: 'P1 Critical', bg: '#fecaca', border: '#ef4444' },
-  { id: 'orange', label: 'Important', priorityLabel: 'P2 Important', bg: '#fed7aa', border: '#f97316' },
-  { id: 'yellow', label: 'Standard', priorityLabel: 'P3 Standard', bg: '#fef08a', border: '#eab308' },
-  { id: 'green', label: 'Verified', priorityLabel: 'P4 Verified', bg: '#bbf7d0', border: '#22c55e' },
-  { id: 'blue', label: 'Concept', priorityLabel: 'Concept', bg: '#bfdbfe', border: '#3b82f6' },
-  { id: 'purple', label: 'Insight', priorityLabel: 'Insight', bg: '#e9d5ff', border: '#a855f7' },
-  { id: 'pink', label: 'Question', priorityLabel: 'Question', bg: '#fbcfe8', border: '#ec4899' },
+// One colour per priority level, matching the P1-P4 filters in the notes panel.
+const COLOR_MAP: { id: HighlightColor; short: string; label: string; bg: string; border: string }[] = [
+  { id: 'red', short: 'P1', label: 'P1 Critical', bg: '#fecaca', border: '#ef4444' },
+  { id: 'orange', short: 'P2', label: 'P2 Important', bg: '#fed7aa', border: '#f97316' },
+  { id: 'yellow', short: 'P3', label: 'P3 Standard', bg: '#fef08a', border: '#ca8a04' },
+  { id: 'green', short: 'P4', label: 'P4 Review', bg: '#bbf7d0', border: '#16a34a' },
+];
+
+const TOOLS: { id: ActiveTool; label: string; title: string; Icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'highlight', label: 'Highlight', title: 'Highlight text in the selected priority colour', Icon: Highlighter },
+  { id: 'underline', label: 'Underline', title: 'Underline text in the selected priority colour', Icon: Underline },
+  { id: 'text-box', label: 'Text', title: 'Add a text or comment box on the page', Icon: Type },
+  { id: 'margin-note', label: 'Note', title: 'Add a margin note', Icon: StickyNote },
+  { id: 'area', label: 'Box', title: 'Draw a box around an area of the page', Icon: Scan },
 ];
 
 export const CommandRibbon: React.FC<CommandRibbonProps> = ({
@@ -134,20 +140,6 @@ export const CommandRibbon: React.FC<CommandRibbonProps> = ({
             Home
           </button>
           <button
-            onClick={() => onTabChange('annotate')}
-            className={`px-3 py-1 font-medium transition-all rounded-full ${
-              theme === 'macos-glass'
-                ? activeTab === 'annotate'
-                  ? 'liquid-glass-tab-active bg-white text-zinc-900 font-semibold shadow-xs'
-                  : 'text-zinc-600 hover:text-black'
-                : activeTab === 'annotate'
-                  ? 'border-b-2 border-[var(--accent)] text-[var(--accent)] font-semibold rounded-none'
-                  : 'border-b-2 border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-none'
-            }`}
-          >
-            Annotate & Margins
-          </button>
-          <button
             onClick={() => onTabChange('view')}
             className={`px-3 py-1 font-medium transition-all rounded-full ${
               theme === 'macos-glass'
@@ -173,7 +165,7 @@ export const CommandRibbon: React.FC<CommandRibbonProps> = ({
                   : 'border-b-2 border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-none'
             }`}
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
             <span>Notion Export</span>
           </button>
         </div>
@@ -184,259 +176,112 @@ export const CommandRibbon: React.FC<CommandRibbonProps> = ({
         {/* TAB: HOME */}
         {activeTab === 'home' && (
           <div className="flex items-center gap-3">
-            {/* Continuous Excerpt Highlighting Special Feature */}
-            <div className="flex items-center gap-2 p-1 rounded-lg bg-[var(--accent-light)]/60 border border-[var(--border-subtle)]">
-              <button
-                onClick={onToggleContinuousMode}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  isContinuousMode
-                    ? 'bg-[var(--accent)] text-white shadow-xs font-semibold'
-                    : 'bg-white/80 dark:bg-black/30 text-[var(--text-primary)] hover:bg-white'
-                }`}
-                aria-pressed={isContinuousMode}
-                title="When ON: Highlights made with text gaps merge into one continuous excerpt with [...] elisions automatically."
-              >
-                <Link2 className="w-4 h-4" />
-                <span>Continuous Highlight:</span>
-                <span className="font-bold uppercase tracking-wider text-[11px]">
-                  {isContinuousMode ? 'ON' : 'OFF'}
-                </span>
-              </button>
-
-              <button
-                onClick={onNewContinuousExcerpt}
-                className="flex items-center gap-1 px-2 py-1 rounded text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/60 dark:hover:bg-white/10"
-                title="Start a new continuous excerpt thread"
-              >
-                <PlusCircle className="w-3.5 h-3.5 text-[var(--accent)]" />
-                <span>New Excerpt</span>
-              </button>
+            {/* Annotation tools */}
+            <div className="flex items-center gap-0.5" role="toolbar" aria-label="Annotation tools">
+              {TOOLS.map(({ id, label, title, Icon }) => {
+                const isActive = activeTool === id || (id === 'highlight' && activeTool === 'continuous');
+                return (
+                  <button
+                    key={id}
+                    onClick={() => onToolChange(id)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs whitespace-nowrap transition-colors ${
+                      isActive
+                        ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold'
+                        : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
+                    }`}
+                    aria-pressed={isActive}
+                    title={title}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="h-6 w-px bg-[var(--border-subtle)]" />
-
-            {/* Tool Selection */}
+            {/* Continuous highlighting: a quiet switch, not a headline button */}
             <div className="flex items-center gap-1">
               <button
-                onClick={() => onToolChange('highlight')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'highlight' || activeTool === 'continuous'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-                title="Highlight text in selected priority color"
+                onClick={onToggleContinuousMode}
+                role="switch"
+                aria-checked={isContinuousMode}
+                className="flex items-center gap-2 px-2 py-1.5 rounded text-xs whitespace-nowrap text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/5"
+                title="Join highlights into one excerpt. Highlights with gaps between them are joined with [...]"
               >
-                <Highlighter className="w-4 h-4" />
-                <span>Highlight</span>
-              </button>
-
-              <button
-                onClick={() => onToolChange('underline')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'underline'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-                title="Underline text in selected priority color"
-              >
-                <Underline className="w-4 h-4" />
-                <span>Underline</span>
-              </button>
-
-              <button
-                onClick={() => onToolChange('text-box')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'text-box'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-                title="Add comment box or text directly in the PDF with custom fonts, colors, and formatting"
-              >
-                <Type className="w-4 h-4" />
-                <span>Text on PDF</span>
-              </button>
-
-              <button
-                onClick={() => onToolChange('margin-note')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'margin-note'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-              >
-                <StickyNote className="w-4 h-4" />
-                <span>Margin Note</span>
-              </button>
-
-              <button
-                onClick={() => onToolChange('area')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'area'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-              >
-                <Scan className="w-4 h-4" />
-                <span>Area Box</span>
-              </button>
-            </div>
-
-            <div className="h-6 w-px bg-[var(--border-subtle)]" />
-
-            {/* Color Swatches with Priority */}
-            <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-black/5 dark:bg-white/5">
-              <span className="text-[11px] text-[var(--text-secondary)] mr-0.5">Priority:</span>
-              {COLOR_MAP.map(c => (
-                <button
-                  key={c.id}
-                  onClick={() => onColorChange(c.id)}
-                  style={{ backgroundColor: c.bg, borderColor: c.border }}
-                  className={`w-5 h-5 rounded-full border-2 transition-transform ${
-                    activeColor === c.id ? 'scale-125 shadow-xs ring-2 ring-[var(--accent)] ring-offset-1' : 'hover:scale-110 opacity-80'
+                <span
+                  className={`relative inline-block w-7 h-4 rounded-full transition-colors ${
+                    isContinuousMode ? 'bg-[var(--accent)]' : 'bg-black/20 dark:bg-white/25'
                   }`}
-                  title={`${c.priorityLabel} (${c.label})`}
-                  aria-label={`${c.label} color`}
-                />
-              ))}
+                  aria-hidden="true"
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white shadow-xs transition-transform ${
+                      isContinuousMode ? 'translate-x-3' : ''
+                    }`}
+                  />
+                </span>
+                <span>Join highlights</span>
+              </button>
+              {isContinuousMode && (
+                <button
+                  onClick={onNewContinuousExcerpt}
+                  className="flex items-center gap-1 px-2 py-1.5 rounded text-xs whitespace-nowrap text-[var(--accent)] hover:bg-black/5 dark:hover:bg-white/5"
+                  title="Start a new excerpt, so the next highlight doesn't join the current one"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  <span>New excerpt</span>
+                </button>
+              )}
             </div>
 
             <div className="h-6 w-px bg-[var(--border-subtle)]" />
 
-            {/* Save As PDF Permanent Button */}
-            <button
-              onClick={onSaveAsPdf}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-90 shadow-xs transition-all shrink-0"
-              title="Save As PDF permanently with all annotations and notes baked into the file"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Save As PDF</span>
-            </button>
+            {/* Priority colours, labelled so colour isn't the only cue */}
+            <div className="flex items-center gap-1" role="radiogroup" aria-label="Priority">
+              {COLOR_MAP.map(c => {
+                const isActive = activeColor === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    onClick={() => onColorChange(c.id)}
+                    role="radio"
+                    aria-checked={isActive}
+                    style={{ backgroundColor: c.bg, borderColor: isActive ? c.border : 'transparent' }}
+                    className={`h-7 min-w-[2rem] px-1.5 rounded-md border-2 text-[12px] font-semibold text-zinc-900 transition-all ${
+                      isActive ? 'shadow-xs' : 'opacity-70 hover:opacity-100'
+                    }`}
+                    title={c.label}
+                    aria-label={c.label}
+                  >
+                    {c.short}
+                  </button>
+                );
+              })}
+              <span className="ml-1 text-xs text-[var(--text-secondary)] whitespace-nowrap">
+                {COLOR_MAP.find(c => c.id === activeColor)?.label.replace(/^P\d /, '') ?? ''}
+              </span>
+            </div>
 
-            {/* Search */}
+            <div className="h-6 w-px bg-[var(--border-subtle)]" />
+
             <button
               onClick={onOpenSearch}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs whitespace-nowrap hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]"
               title="Search in PDF (Ctrl+F)"
             >
               <Search className="w-4 h-4 text-[var(--text-secondary)]" />
               <span>Search</span>
-              <kbd className="text-[10px] bg-black/10 dark:bg-white/10 px-1 rounded text-[var(--text-secondary)]">Ctrl+F</kbd>
             </button>
-          </div>
-        )}
 
-        {/* TAB: ANNOTATE */}
-        {activeTab === 'annotate' && (
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 p-1 rounded-lg bg-[var(--accent-light)]/60 border border-[var(--border-subtle)]">
-              <button
-                onClick={onToggleContinuousMode}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  isContinuousMode ? 'bg-[var(--accent)] text-white shadow-xs' : 'bg-white/80 dark:bg-black/30'
-                }`}
-              >
-                <Link2 className="w-4 h-4" />
-                <span>Continuous Excerpt Mode: {isContinuousMode ? 'Active' : 'Standby'}</span>
-              </button>
-
-              <button
-                onClick={onNewContinuousExcerpt}
-                className="px-2 py-1 text-xs rounded bg-white/70 dark:bg-black/30 hover:bg-white font-medium text-[var(--accent)]"
-              >
-                + New Thread
-              </button>
-            </div>
-
-            {/* Annotation Tools Selection in Annotation Bar */}
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => onToolChange('highlight')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'highlight' || activeTool === 'continuous'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold shadow-xs'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-                title="Highlight tool"
-              >
-                <Highlighter className="w-4 h-4" />
-                <span>Highlight</span>
-              </button>
-
-              <button
-                onClick={() => onToolChange('underline')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'underline'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold shadow-xs'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-                title="Underline tool in priority colors"
-              >
-                <Underline className="w-4 h-4" />
-                <span>Underline</span>
-              </button>
-
-              <button
-                onClick={() => onToolChange('text-box')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'text-box'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold shadow-xs'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-                title="Text feature: Add rich text or comment box directly on PDF page"
-              >
-                <Type className="w-4 h-4" />
-                <span>Text on PDF</span>
-              </button>
-
-              <button
-                onClick={() => onToolChange('margin-note')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'margin-note'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold shadow-xs'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-                title="Margin note tool"
-              >
-                <StickyNote className="w-4 h-4" />
-                <span>Margin Note</span>
-              </button>
-
-              <button
-                onClick={() => onToolChange('area')}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  activeTool === 'area'
-                    ? 'bg-[var(--accent-light)] text-[var(--accent)] font-semibold shadow-xs'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5 text-[var(--text-primary)]'
-                }`}
-                title="Area Box tool"
-              >
-                <Scan className="w-4 h-4" />
-                <span>Area Box</span>
-              </button>
-            </div>
-
-            <div className="h-6 w-px bg-[var(--border-subtle)]" />
-
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-[var(--text-secondary)]">Color:</span>
-              {COLOR_MAP.map(c => (
-                <button
-                  key={c.id}
-                  onClick={() => onColorChange(c.id)}
-                  style={{ backgroundColor: c.bg, borderColor: c.border }}
-                  className={`w-5 h-5 rounded-full border-2 transition-transform ${
-                    activeColor === c.id ? 'scale-125 shadow-xs ring-2 ring-[var(--accent)] ring-offset-1' : 'hover:scale-110 opacity-80'
-                  }`}
-                  title={`${c.label} color`}
-                />
-              ))}
-            </div>
-
-            <div className="h-6 w-px bg-[var(--border-subtle)]" />
-
-            <div className="text-[11px] text-[var(--text-secondary)] max-w-sm leading-tight">
-              💡 Tip: Highlight line 1-2, then highlight line 5-6 below to automatically merge them into a continuous excerpt separated by <code className="bg-black/10 dark:bg-white/10 px-1 py-0.5 rounded text-[10px]">[...]</code>.
-            </div>
+            {/* The one primary action */}
+            <button
+              onClick={onSaveAsPdf}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap bg-[var(--accent)] text-white hover:opacity-90 shadow-xs transition-all shrink-0"
+              title="Save a PDF with your highlights and notes in it"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Save As PDF</span>
+            </button>
           </div>
         )}
 

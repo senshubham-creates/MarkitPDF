@@ -63,10 +63,10 @@ interface MarginNotesPanelProps {
 const COMMON_TAGS = ['Key Point', 'Architecture', 'Question', 'Todo', 'Summary', 'NotionReady'];
 
 const PRIORITY_OPTIONS: { level: PriorityLevel; label: string; color: HighlightColor; badgeBg: string }[] = [
-  { level: 'P1-Critical', label: 'P1 Critical', color: 'red', badgeBg: 'bg-red-500/15 text-red-700 dark:text-red-400 border-red-500/30' },
-  { level: 'P2-Important', label: 'P2 Important', color: 'orange', badgeBg: 'bg-orange-500/15 text-orange-700 dark:text-orange-400 border-orange-500/30' },
-  { level: 'P3-Standard', label: 'P3 Standard', color: 'yellow', badgeBg: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30' },
-  { level: 'P4-Review', label: 'P4 Review', color: 'green', badgeBg: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30' },
+  { level: 'P1-Critical', label: 'P1 Critical', color: 'red', badgeBg: 'bg-red-500/15 text-red-800 dark:text-red-300 border-red-500/30' },
+  { level: 'P2-Important', label: 'P2 Important', color: 'orange', badgeBg: 'bg-orange-500/15 text-orange-800 dark:text-orange-300 border-orange-500/30' },
+  { level: 'P3-Standard', label: 'P3 Standard', color: 'yellow', badgeBg: 'bg-amber-500/15 text-amber-900 dark:text-amber-300 border-amber-500/30' },
+  { level: 'P4-Review', label: 'P4 Review', color: 'green', badgeBg: 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/30' },
 ];
 
 export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
@@ -104,15 +104,7 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
   const [newCommentType, setNewCommentType] = useState<MarginComment['type']>('note');
   const [showAddCommentForm, setShowAddCommentForm] = useState(false);
   const [subCommentInputs, setSubCommentInputs] = useState<Record<string, string>>({});
-  const [savedThoughtId, setSavedThoughtId] = useState<string | null>(null);
-
-  const handleSaveThought = (excerptId: string) => {
-    onManualSave?.();
-    setSavedThoughtId(excerptId);
-    setTimeout(() => {
-      setSavedThoughtId(prev => (prev === excerptId ? null : prev));
-    }, 2500);
-  };
+  const [expandedExtras, setExpandedExtras] = useState<Record<string, boolean>>({});
 
   // Filter excerpts by page, priority, and search
   const filteredExcerpts = excerpts.filter(e => {
@@ -418,7 +410,7 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
                   )}
 
                   {/* Metadata line: Page + Continuous Segment Count + Priority badge */}
-                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-[var(--text-secondary)]">
                     <button
                       onClick={() => onJumpToPage(excerpt.pageNumber)}
                       className="hover:underline hover:text-[var(--accent)] font-medium"
@@ -435,7 +427,7 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
                     <select
                       value={currentPriority}
                       onChange={e => onUpdateExcerptPriority(excerpt.id, e.target.value as PriorityLevel)}
-                      className={`text-[9px] font-bold px-1 py-0.2 rounded border uppercase tracking-wider ${priorityMeta.badgeBg}`}
+                      className={`text-[11px] font-semibold px-1 py-0.5 rounded border ${priorityMeta.badgeBg}`}
                       title="Change priority level"
                     >
                       {PRIORITY_OPTIONS.map(opt => (
@@ -446,8 +438,8 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
                     </select>
 
                     {isActiveThread && (
-                      <span className="px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold uppercase tracking-wider text-[9px]">
-                        Active Thread
+                      <span className="text-[var(--accent)]" title="New highlights are joined to this excerpt">
+                        Joining new highlights
                       </span>
                     )}
                   </div>
@@ -537,68 +529,42 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
                 )}
               </div>
 
-              {/* Margin Note Editor */}
-              <div className="flex flex-col gap-1.5 p-2 rounded-lg bg-[var(--bg-app)] border border-[var(--border-subtle)]">
-                <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
-                  <span className="flex items-center gap-1 text-[var(--text-primary)]">
-                    <StickyNote className="w-3 h-3 text-[var(--accent)]" />
-                    <span>Margin Note / Thought</span>
-                  </span>
-                  <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-mono font-medium">
-                    Notion Ready ✓
-                  </span>
-                </div>
+              {/* Margin Note Editor: saves as you type, like everything else */}
+              <div className="flex flex-col gap-1">
+                <label className="sr-only" htmlFor={`note-${excerpt.id}`}>Your note</label>
                 <textarea
+                  id={`note-${excerpt.id}`}
                   value={excerpt.marginNote || ''}
                   onChange={e => onUpdateExcerptNote(excerpt.id, e.target.value)}
-                  onKeyDown={e => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      handleSaveThought(excerpt.id);
-                    }
-                  }}
-                  placeholder="Write your margin reflection, argument, or summary here..."
-                  rows={4}
+                  placeholder="Write a note…"
+                  rows={3}
                   ref={autoGrow}
                   onInput={e => autoGrow(e.currentTarget)}
-                  className="w-full p-2 text-xs rounded bg-[var(--card-bg)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-hidden focus:border-[var(--accent)] leading-relaxed resize-y min-h-[88px] overflow-hidden"
+                  className="w-full p-2 text-xs rounded bg-[var(--card-bg)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-hidden focus:border-[var(--accent)] leading-relaxed resize-y min-h-[72px] overflow-hidden"
                 />
-                <div className="flex items-center justify-between pt-0.5">
-                  <span className="text-[9px] text-[var(--text-secondary)]">
-                    Press <kbd className="px-1 py-0.2 rounded bg-black/5 dark:bg-white/10 font-mono text-[8px]">Ctrl+Enter</kbd> to save
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleSaveThought(excerpt.id)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold transition-all shadow-xs cursor-pointer ${
-                      savedThoughtId === excerpt.id
-                        ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                        : 'bg-[var(--accent)] hover:opacity-90 text-white'
-                    }`}
-                    title="Save this margin note/thought"
-                    aria-label="Save Margin Note or Thought"
-                  >
-                    {savedThoughtId === excerpt.id ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Saved ✓</span>
-                      </>
-                    ) : (
-                      <>
-                        <Save className="w-3.5 h-3.5" />
-                        <span>Save Note</span>
-                      </>
-                    )}
-                  </button>
-                </div>
+                <span className="text-[11px] text-[var(--text-secondary)]">Saves automatically</span>
               </div>
 
+              {/* Comments and tags live behind one toggle so the quote and note stay in front */}
+              <button
+                onClick={() => setExpandedExtras(prev => ({ ...prev, [excerpt.id]: !prev[excerpt.id] }))}
+                className="flex items-center gap-1 self-start text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                aria-expanded={!!expandedExtras[excerpt.id]}
+              >
+                {expandedExtras[excerpt.id] ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                <span>
+                  Comments ({subComments.length}) · Tags ({excerpt.tags.length})
+                </span>
+              </button>
+
+              {expandedExtras[excerpt.id] && (
+              <>
               {/* Threaded Comments / Discussion directly inside this Margin Note */}
               <div className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
                 <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)] font-medium">
                   <span className="flex items-center gap-1">
                     <MessageSquare className="w-3 h-3 text-[var(--accent)]" />
-                    <span>Comments on Note ({subComments.length})</span>
+                    <span>Comments</span>
                   </span>
                 </div>
 
@@ -657,7 +623,7 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
                     onKeyDown={e => {
                       if (e.key === 'Enter') handleAddSubComment(excerpt.id);
                     }}
-                    className="flex-1 px-2 py-0.5 text-[11px] rounded bg-[var(--bg-app)] border border-[var(--border-subtle)] focus:outline-hidden focus:border-[var(--accent)]"
+                    className="flex-1 px-2 py-1 text-xs rounded bg-[var(--bg-app)] border border-[var(--border-subtle)] placeholder:text-[var(--text-secondary)] focus:outline-hidden focus:border-[var(--accent)]"
                   />
                   <button
                     onClick={() => handleAddSubComment(excerpt.id)}
@@ -674,12 +640,13 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
                 {excerpt.tags.map(tag => (
                   <span
                     key={tag}
-                    className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[var(--text-secondary)]"
+                    className="inline-flex items-center gap-1 text-[11px] pl-1.5 rounded bg-black/5 dark:bg-white/10 text-[var(--text-primary)]"
                   >
                     <span>#{tag}</span>
                     <button
                       onClick={() => onRemoveExcerptTag(excerpt.id, tag)}
-                      className="hover:text-red-500"
+                      className="w-6 h-6 flex items-center justify-center rounded hover:text-red-500"
+                      aria-label={`Remove tag ${tag}`}
                     >
                       ×
                     </button>
@@ -687,20 +654,22 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
                 ))}
 
                 {/* Common tags quick add pills */}
-                <div className="flex items-center gap-1 text-[9px] text-[var(--text-secondary)] ml-auto">
+                <div className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)] ml-auto">
                   {COMMON_TAGS.filter(t => !excerpt.tags.includes(t))
                     .slice(0, 2)
                     .map(t => (
                       <button
                         key={t}
                         onClick={() => onAddExcerptTag(excerpt.id, t)}
-                        className="px-1 py-0.5 rounded border border-[var(--border-subtle)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                        className="px-1.5 py-1 rounded border border-[var(--border-subtle)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                       >
                         +{t}
                       </button>
                     ))}
                 </div>
               </div>
+              </>
+              )}
             </article>
           );
         })}
