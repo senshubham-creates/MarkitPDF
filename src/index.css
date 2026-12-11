@@ -419,7 +419,7 @@
 .pdf-underline-purple { border-color: #a855f7; }
 .pdf-underline-pink { border-color: #ec4899; }
 
-.pdf-highlight-emphasized {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+/* Active or hovered excerpt: a slightly deeper fill, no border. */
+.pdf-highlight.pdf-highlight-emphasized {
+  filter: saturate(1.6) brightness(0.94);
 }
