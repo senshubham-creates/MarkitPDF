@@ -1,0 +1,172 @@
+//! Saving to disk: one JSON file of notes per PDF, plus a list of recent PDFs.
+//!
+//! Notes are keyed by a SHA-256 of the PDF's bytes, so renaming or moving a
+//! file keeps its notes, and two different PDFs never share notes.
+//! Files live in the platform's app-data folder:
+//! - Windows: `%APPDATA%\MarkitPDF\MarkitPDF\data`
+//! - macOS:   `~/Library/Application Support/com.MarkitPDF.MarkitPDF`
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::model::DocState;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecentDoc {
+    pub doc_id: String,
+    pub title: String,
+    pub path: PathBuf,
+    pub opened_at: String,
+}
+
+pub struct Store {
+    root: PathBuf,
+}
+
+const MAX_RECENT: usize = 12;
+
+impl Store {
+    /// Store in the platform's app-data folder.
+    pub fn open_default() -> Result<Self> {
+        let dirs = directories::ProjectDirs::from("com", "MarkitPDF", "MarkitPDF")
+            .context("could not find an app-data folder for this user")?;
+        Self::at(dirs.data_dir())
+    }
+
+    pub fn at(root: &Path) -> Result<Self> {
+        fs::create_dir_all(root.join("docs"))
+            .with_context(|| format!("could not create {}", root.display()))?;
+        Ok(Store {
+            root: root.to_path_buf(),
+        })
+    }
+
+    fn doc_path(&self, doc_id: &str) -> PathBuf {
+        self.root.join("docs").join(format!("{doc_id}.json"))
+    }
+
+    /// Loads the notes for a PDF. A file that can't be read is moved aside
+    /// (to `<id>.corrupt.json`) rather than overwritten by the next save.
+    pub fn load_doc(&self, doc_id: &str) -> DocState {
+        let path = self.doc_path(doc_id);
+        let Ok(bytes) = fs::read(&path) else {
+            return DocState::new();
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(state) => state,
+            Err(_) => {
+                let _ = fs::rename(&path, path.with_extension("corrupt.json"));
+                DocState::new()
+            }
+        }
+    }
+
+    pub fn save_doc(&self, doc_id: &str, state: &DocState) -> Result<()> {
+        write_atomic(&self.doc_path(doc_id), &serde_json::to_vec_pretty(state)?)
+    }
+
+    pub fn recent(&self) -> Vec<RecentDoc> {
+        fs::read(self.root.join("recent.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Puts the document at the top of the recent list.
+    pub fn touch_recent(&self, doc: RecentDoc) -> Result<Vec<RecentDoc>> {
+        let mut list = self.recent();
+        list.retain(|d| d.doc_id != doc.doc_id && d.path != doc.path);
+        list.insert(0, doc);
+        list.truncate(MAX_RECENT);
+        write_atomic(
+            &self.root.join("recent.json"),
+            &serde_json::to_vec_pretty(&list)?,
+        )?;
+        Ok(list)
+    }
+}
+
+/// Id of a PDF: hex SHA-256 of its bytes.
+pub fn doc_id_for(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Writes to a temporary file then renames it, so a crash never leaves a
+/// half-written notes file.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes).with_context(|| format!("could not write {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("could not replace {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{PageRect, Priority, Segment};
+
+    #[test]
+    fn notes_round_trip_per_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        let a = doc_id_for(b"pdf one");
+        let b = doc_id_for(b"pdf two");
+        assert_ne!(a, b);
+
+        let mut state = DocState::new();
+        state.add_highlight(
+            Segment {
+                id: "s".into(),
+                page: 0,
+                text: "hi".into(),
+                char_start: 0,
+                char_end: 2,
+                rects: vec![PageRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                }],
+                created_at: "t".into(),
+            },
+            Priority::P1,
+            None,
+            "t",
+        );
+        store.save_doc(&a, &state).unwrap();
+        assert_eq!(store.load_doc(&a), state);
+        assert!(store.load_doc(&b).excerpts.is_empty());
+    }
+
+    #[test]
+    fn recent_list_moves_reopened_doc_to_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        let mk = |id: &str| RecentDoc {
+            doc_id: id.into(),
+            title: id.into(),
+            path: PathBuf::from(format!("/{id}.pdf")),
+            opened_at: "t".into(),
+        };
+        store.touch_recent(mk("a")).unwrap();
+        store.touch_recent(mk("b")).unwrap();
+        let list = store.touch_recent(mk("a")).unwrap();
+        let ids: Vec<_> = list.iter().map(|d| d.doc_id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b"]);
+        assert_eq!(store.recent(), list);
+    }
+
+    #[test]
+    fn corrupt_file_loads_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        fs::write(dir.path().join("docs/x.json"), b"{not json").unwrap();
+        assert!(store.load_doc("x").excerpts.is_empty());
+        assert!(dir.path().join("docs/x.corrupt.json").exists());
+    }
+}
