@@ -26,7 +26,7 @@ pub fn multiply(base: &[u8], w: u32, h: u32, highlights: &[PixelHighlight]) -> V
         let y1 = (hl.y1.ceil().max(0.0) as usize).min(h);
         for y in y0..y1 {
             let row = &mut out[(y * w + x0) * 4..(y * w + x1) * 4];
-            for px in row.chunks_exact_mut(4) {
+            for px in row.as_chunks_mut::<4>().0 {
                 for (ch, tint) in px[..3].iter_mut().zip(hl.rgb) {
                     *ch = ((*ch as u16 * tint as u16 + 127) / 255) as u8;
                 }
