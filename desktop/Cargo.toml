@@ -1,0 +1,29 @@
+[package]
+name = "markitpdf"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "MarkitPDF: read PDFs, highlight by priority, and keep notes. Native desktop app for Windows and macOS."
+license = "MIT"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38", features = ["glow"] }
+pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_latest", "image_latest", "thread_safe"] }
+image = { version = "0.25", default-features = false }
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+directories = "6"
+uuid = { version = "1", features = ["v4"] }
+time = { version = "0.3", features = ["formatting", "macros"] }
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
+

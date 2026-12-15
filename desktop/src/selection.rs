@@ -1,0 +1,180 @@
+//! Text selection geometry: which character is under the pointer, and which
+//! rectangles a selected range of characters covers.
+//!
+//! Works on page coordinates in PDF points with a top-left origin, so it has
+//! no dependency on PDFium or the UI and can be unit-tested.
+
+use crate::model::PageRect;
+
+/// One character of a page's text layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharBox {
+    pub ch: char,
+    /// None for characters PDFium generates without a position (some spaces
+    /// and line breaks).
+    pub rect: Option<PageRect>,
+}
+
+/// Index of the character under (x, y), or the closest one if the point is
+/// between characters. Returns None when the page has no positioned text, or
+/// when the point is far from any text (`max_dist` points).
+pub fn hit_char(chars: &[CharBox], x: f32, y: f32, max_dist: f32) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, c) in chars.iter().enumerate() {
+        let Some(r) = c.rect else { continue };
+        if r.contains(x, y) {
+            return Some(i);
+        }
+        let dx = if x < r.x {
+            r.x - x
+        } else if x > r.x + r.w {
+            x - (r.x + r.w)
+        } else {
+            0.0
+        };
+        let dy = if y < r.y {
+            r.y - y
+        } else if y > r.y + r.h {
+            y - (r.y + r.h)
+        } else {
+            0.0
+        };
+        // Being on the right line matters more than being near horizontally.
+        let d = dx + dy * 4.0;
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    best.filter(|&(_, d)| d <= max_dist).map(|(i, _)| i)
+}
+
+/// Normalises a drag from `a` to `b` (either order) into a half-open range.
+pub fn range(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b) + 1)
+}
+
+/// Text of the characters in `start..end`.
+pub fn text_for_range(chars: &[CharBox], start: usize, end: usize) -> String {
+    let end = end.min(chars.len());
+    let raw: String = chars[start.min(end)..end].iter().map(|c| c.ch).collect();
+    // PDFium uses \r\n between lines; normalise to single spaces between lines.
+    raw.replace("\r\n", "\n")
+        .replace(['\r', '\u{2}'], "")
+        .trim()
+        .to_string()
+}
+
+/// One rectangle per line of text covered by `start..end`. Characters are
+/// joined into a line while they overlap vertically and keep moving right.
+pub fn rects_for_range(chars: &[CharBox], start: usize, end: usize) -> Vec<PageRect> {
+    let end = end.min(chars.len());
+    let mut lines: Vec<PageRect> = Vec::new();
+    for c in &chars[start.min(end)..end] {
+        let Some(r) = c.rect else { continue };
+        if r.w <= 0.0 || r.h <= 0.0 {
+            continue;
+        }
+        if let Some(cur) = lines.last_mut() {
+            let overlap = (cur.y + cur.h).min(r.y + r.h) - cur.y.max(r.y);
+            let same_line = overlap > 0.5 * r.h.min(cur.h) && r.x + 0.5 >= cur.x;
+            if same_line {
+                let x0 = cur.x.min(r.x);
+                let y0 = cur.y.min(r.y);
+                let x1 = (cur.x + cur.w).max(r.x + r.w);
+                let y1 = (cur.y + cur.h).max(r.y + r.h);
+                *cur = PageRect {
+                    x: x0,
+                    y: y0,
+                    w: x1 - x0,
+                    h: y1 - y0,
+                };
+                continue;
+            }
+        }
+        lines.push(r);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two lines of text: "ab" on y=10 and "cd" on y=30, each char 10pt wide.
+    fn sample() -> Vec<CharBox> {
+        let mk = |ch, x, y| CharBox {
+            ch,
+            rect: Some(PageRect {
+                x,
+                y,
+                w: 10.0,
+                h: 12.0,
+            }),
+        };
+        vec![
+            mk('a', 0.0, 10.0),
+            mk('b', 10.0, 10.0),
+            CharBox {
+                ch: '\r',
+                rect: None,
+            },
+            CharBox {
+                ch: '\n',
+                rect: None,
+            },
+            mk('c', 0.0, 30.0),
+            mk('d', 10.0, 30.0),
+        ]
+    }
+
+    #[test]
+    fn hit_inside_and_near() {
+        let c = sample();
+        assert_eq!(hit_char(&c, 15.0, 15.0, 20.0), Some(1));
+        assert_eq!(hit_char(&c, 25.0, 35.0, 20.0), Some(5)); // right of "d"
+        assert_eq!(hit_char(&c, 500.0, 500.0, 20.0), None);
+    }
+
+    #[test]
+    fn range_any_direction() {
+        assert_eq!(range(5, 1), (1, 6));
+        assert_eq!(range(1, 5), (1, 6));
+    }
+
+    #[test]
+    fn text_joins_lines_with_newline() {
+        let c = sample();
+        let (s, e) = range(0, 5);
+        assert_eq!(text_for_range(&c, s, e), "ab\ncd");
+    }
+
+    #[test]
+    fn one_rect_per_line() {
+        let c = sample();
+        let rects = rects_for_range(&c, 0, 6);
+        assert_eq!(
+            rects,
+            vec![
+                PageRect {
+                    x: 0.0,
+                    y: 10.0,
+                    w: 20.0,
+                    h: 12.0
+                },
+                PageRect {
+                    x: 0.0,
+                    y: 30.0,
+                    w: 20.0,
+                    h: 12.0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn out_of_bounds_range_is_clamped() {
+        let c = sample();
+        assert_eq!(rects_for_range(&c, 4, 99).len(), 1);
+        assert_eq!(text_for_range(&c, 4, 99), "cd");
+    }
+}
