@@ -1,4 +1,5 @@
-//! The MarkitPDF window: a toolbar, the PDF pages, and the notes panel.
+//! The MarkitPDF window: the PDF pages, the notes panel, and a round tool
+//! wheel floating over them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,8 @@ use crate::composite::{self, PixelHighlight};
 use crate::model::{self, DocState, PageRect, Priority, Segment};
 use crate::pdf::PdfDoc;
 use crate::selection;
-use crate::store::{self, RecentDoc, Store};
+use crate::store::{self, RecentDoc, Settings, Store};
+use crate::wheel::{self, Action, Tool, WheelState, WheelView};
 
 /// Egui points per PDF point at 100% zoom (PDF is 72 dpi, screens ~96).
 const BASE_SCALE: f32 = 96.0 / 72.0;
@@ -74,9 +76,9 @@ struct OpenDoc {
     selection: Option<Selection>,
     /// The highlight popup is open for the current selection, at this point.
     popup_at: Option<Pos2>,
-    /// The excerpt selected in the notes panel (also where joined highlights go).
+    /// The excerpt selected in the notes panel (also where merged highlights go).
     active: Option<String>,
-    /// Newest excerpt, used as the join target when nothing is selected.
+    /// Newest excerpt, used as the merge target when nothing is selected.
     last_created: Option<String>,
     /// Scroll the pages so this page is at the top, on the next frame.
     scroll_to_page: Option<usize>,
@@ -96,7 +98,13 @@ pub struct MarkitApp {
     recent: Vec<RecentDoc>,
     doc: Option<OpenDoc>,
     zoom: f32,
-    join: bool,
+    /// Colour, Merge highlights, notes panel and wheel position; saved.
+    settings: Settings,
+    wheel: WheelState,
+    /// The Recent menu opened from the wheel, at this point.
+    recent_menu: Option<Pos2>,
+    /// Last title sent to the window, so it is only sent when it changes.
+    window_title: String,
     /// One-line message in the footer, e.g. "Saved" or an error.
     status: Option<(String, bool)>,
     /// A problem that stops the app from working (e.g. PDFium missing).
@@ -118,13 +126,21 @@ impl MarkitApp {
             Err(e) => (None, Some((format!("Notes can't be saved: {e:#}"), true))),
         };
         let recent = store.as_ref().map(|s| s.recent()).unwrap_or_default();
+        let settings = store.as_ref().map(|s| s.settings()).unwrap_or_default();
+        let wheel = WheelState {
+            center: settings.wheel_center.map(|[x, y]| Pos2::new(x, y)),
+            open: settings.wheel_open,
+        };
         let fatal = crate::pdf::pdfium().err().map(|e| format!("{e:#}"));
         MarkitApp {
             store,
             recent,
             doc: None,
             zoom: 1.0,
-            join: false,
+            settings,
+            wheel,
+            recent_menu: None,
+            window_title: String::new(),
             status,
             fatal,
             pending_open: open_path,
@@ -279,96 +295,148 @@ impl MarkitApp {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("MarkitPDF").strong().size(16.0));
-            ui.add_space(8.0);
+    fn save_settings(&mut self) {
+        self.settings.wheel_center = self.wheel.center.map(|c| [c.x, c.y]);
+        self.settings.wheel_open = self.wheel.open;
+        if let Some(store) = &self.store
+            && let Err(e) = store.save_settings(&self.settings)
+        {
+            self.status = Some((format!("Settings not saved: {e:#}"), true));
+        }
+    }
 
-            // The start screen has its own Open button; keep just one on screen.
-            let open = egui::Button::new(RichText::new("Open PDF…").color(Color32::WHITE))
-                .fill(Color32::from_rgb(0x25, 0x63, 0xeb));
-            if self.doc.is_some()
-                && ui
-                    .add(open)
-                    .on_hover_text("Open a PDF (Ctrl/Cmd+O)")
-                    .clicked()
-            {
-                self.pick_and_open();
-            }
-
-            let current = self.doc.as_ref().map(|d| d.doc_id.clone());
-            let label = self
-                .doc
-                .as_ref()
-                .map(|d| d.title.clone())
-                .unwrap_or_else(|| "Recent".into());
-            ui.menu_button(format!("{} ▾", truncate(&label, 40)), |ui| {
-                if self.recent.is_empty() {
-                    ui.weak("No recent PDFs yet");
+    /// The round, movable tool wheel (replaces a toolbar along the top).
+    fn tool_wheel(&mut self, ui: &mut egui::Ui) {
+        let view = WheelView {
+            has_doc: self.doc.is_some(),
+            zoom: self.zoom,
+            colour: self.settings.colour,
+            merge: self.settings.merge,
+            notes_visible: self.settings.notes_visible,
+            can_copy: self.doc.as_ref().is_some_and(|d| d.selection.is_some()),
+        };
+        let out = wheel::show(ui, &mut self.wheel, &view);
+        let dragging = ui.ctx().dragged_id().is_some();
+        let mut save = out.changed && !dragging;
+        if ui.ctx().input(|i| i.pointer.any_released()) && out.changed {
+            save = true;
+        }
+        match out.action {
+            None => {}
+            Some(Action::ZoomIn) => self.set_zoom(self.zoom * 1.2),
+            Some(Action::ZoomOut) => self.set_zoom(self.zoom / 1.2),
+            Some(Action::ZoomReset) => self.set_zoom(1.0),
+            Some(Action::Colour(p)) => {
+                self.settings.colour = p;
+                save = true;
+                // With text selected, picking a colour highlights it.
+                if let Some(doc) = &mut self.doc
+                    && doc.selection.is_some()
+                {
+                    add_highlight(doc, p, self.settings.merge);
                 }
-                for r in self.recent.clone() {
-                    let is_current = current.as_deref() == Some(r.doc_id.as_str());
-                    let resp = ui
-                        .add(egui::Button::selectable(is_current, truncate(&r.title, 60)))
-                        .on_hover_text(r.path.display().to_string());
-                    if resp.clicked() {
-                        if !is_current {
-                            self.pending_open = Some(r.path.clone());
-                        }
-                        ui.close();
-                    }
+            }
+            Some(Action::Tool(Tool::Merge)) => {
+                self.settings.merge = !self.settings.merge;
+                save = true;
+            }
+            Some(Action::Tool(Tool::Notes)) => {
+                self.settings.notes_visible = !self.settings.notes_visible;
+                save = true;
+            }
+            Some(Action::Tool(Tool::Copy)) => {
+                if let Some(doc) = &mut self.doc
+                    && let Some(sel) = doc.selection
+                {
+                    let (s, e) = sel.range();
+                    ui.ctx()
+                        .copy_text(selection::text_for_range(doc.pdf.chars(sel.page), s, e));
+                    doc.popup_at = None;
+                    self.status = Some(("Copied".into(), false));
                 }
-            });
-
-            if self.doc.is_none() {
-                return;
             }
-            ui.separator();
-
-            if ui
-                .button("−")
-                .on_hover_text("Zoom out (Ctrl/Cmd −)")
-                .clicked()
-            {
-                self.set_zoom(self.zoom / 1.2);
-            }
-            if ui
-                .add(
-                    egui::Button::new(format!("{:.0}%", self.zoom * 100.0))
-                        .min_size(Vec2::new(56.0, 0.0)),
-                )
-                .on_hover_text("Reset zoom (Ctrl/Cmd 0)")
-                .clicked()
-            {
-                self.set_zoom(1.0);
-            }
-            if ui
-                .button("+")
-                .on_hover_text("Zoom in (Ctrl/Cmd +)")
-                .clicked()
-            {
-                self.set_zoom(self.zoom * 1.2);
-            }
-            ui.separator();
-
-            ui.checkbox(&mut self.join, "Join highlights")
-                .on_hover_text(if self.join {
-                    "On: new highlights are added to the selected (or newest) note."
+            Some(Action::Tool(Tool::Export)) => self.export_markdown(),
+            Some(Action::Tool(Tool::Open)) => self.pick_and_open(),
+            Some(Action::Tool(Tool::Recent)) => {
+                self.recent_menu = if self.recent_menu.is_some() {
+                    None
                 } else {
-                    "Off: each highlight gets its own note."
-                });
+                    Some(out.recent_anchor.center())
+                };
+            }
+        }
+        if save {
+            self.save_settings();
+        }
+        self.recent_menu_popup(ui.ctx(), out.center);
+    }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Export Markdown…").clicked() {
-                    self.export_markdown();
-                }
+    fn recent_menu_popup(&mut self, ctx: &egui::Context, wheel_center: Pos2) {
+        let Some(anchor) = self.recent_menu else {
+            return;
+        };
+        // Open the menu on the side of the wheel with more room.
+        let screen = ctx.content_rect();
+        let to_right = wheel_center.x < screen.center().x;
+        let pivot = if to_right {
+            Align2::LEFT_CENTER
+        } else {
+            Align2::RIGHT_CENTER
+        };
+        let pos = if to_right {
+            Pos2::new(wheel_center.x + wheel::COLOUR_ACTIVE_OUT + 8.0, anchor.y)
+        } else {
+            Pos2::new(wheel_center.x - wheel::COLOUR_ACTIVE_OUT - 8.0, anchor.y)
+        };
+        let current = self.doc.as_ref().map(|d| d.doc_id.clone());
+        let mut close = false;
+        let area = egui::Area::new(Id::unique("recent-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .pivot(pivot)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(220.0);
+                    ui.label(RichText::new("Recent PDFs").strong());
+                    if self.recent.is_empty() {
+                        ui.weak("No recent PDFs yet");
+                    }
+                    for r in self.recent.clone() {
+                        let is_current = current.as_deref() == Some(r.doc_id.as_str());
+                        let resp = ui
+                            .add(egui::Button::selectable(is_current, truncate(&r.title, 60)))
+                            .on_hover_text(r.path.display().to_string());
+                        if resp.clicked() {
+                            if !is_current {
+                                self.pending_open = Some(r.path.clone());
+                            }
+                            close = true;
+                        }
+                    }
+                });
             });
+        // A press on the wheel is left to the wheel (its Recent tool toggles
+        // the menu); a press anywhere else closes it.
+        let on_wheel = |p: Pos2| p.distance(wheel_center) <= wheel::COLOUR_ACTIVE_OUT;
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p) && !on_wheel(p))
         });
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+        if close || esc || clicked_outside {
+            self.recent_menu = None;
+        }
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             if let Some(doc) = &self.doc {
+                ui.label(RichText::new(truncate(&doc.title, 60)).strong())
+                    .on_hover_text(&doc.title);
+                ui.separator();
                 ui.weak(format!(
                     "Page {} of {}",
                     doc.current_page + 1,
@@ -455,14 +523,20 @@ impl eframe::App for MarkitApp {
         }
         self.handle_input(&ctx);
 
-        egui::Panel::top("toolbar")
-            .exact_size(44.0)
-            .show(ui, |ui| self.toolbar(ui));
+        let title = match &self.doc {
+            Some(d) => format!("{} – MarkitPDF", d.title),
+            None => "MarkitPDF".into(),
+        };
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
+
         egui::Panel::bottom("footer")
             .exact_size(26.0)
             .show(ui, |ui| self.footer(ui));
 
-        if self.doc.is_some() {
+        if self.doc.is_some() && self.settings.notes_visible {
             egui::Panel::right("notes")
                 .resizable(true)
                 .default_size(340.0)
@@ -482,13 +556,16 @@ impl eframe::App for MarkitApp {
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::NONE.fill(page_bg))
             .show(ui, |ui| {
-                let (zoom, join) = (self.zoom, self.join);
+                let (zoom, merge, colour) = (self.zoom, self.settings.merge, self.settings.colour);
                 if let Some(doc) = &mut self.doc {
-                    pages_view(ui, doc, zoom, join);
+                    pages_view(ui, doc, zoom, merge, colour);
                 } else {
                     self.empty_state(ui);
                 }
             });
+
+        // On top of everything else, and movable.
+        self.tool_wheel(ui);
 
         // Autosave shortly after the last change.
         if let Some(since) = self.doc.as_ref().and_then(|d| d.dirty_since) {
@@ -511,7 +588,7 @@ impl eframe::App for MarkitApp {
 
 // ----- pages ---------------------------------------------------------------
 
-fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
+fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colour: Priority) {
     let ctx = ui.ctx().clone();
     let scale = zoom * BASE_SCALE;
     let ppp = ctx.pixels_per_point();
@@ -541,13 +618,14 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
     }
 
     // Keyboard shortcuts that act on the selection.
-    let (copy, escape, number) = ctx.input_mut(|i| {
+    let (copy, escape, number, enter) = ctx.input_mut(|i| {
         let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
         let esc = i.consume_key(egui::Modifiers::NONE, Key::Escape);
         let num = [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
             .iter()
             .position(|k| i.key_pressed(*k) && i.modifiers.is_none());
-        (copy, esc, num)
+        let enter = i.key_pressed(Key::Enter) && i.modifiers.is_none();
+        (copy, esc, num, enter)
     });
     let typing = ctx.text_edit_focused();
     if escape {
@@ -563,7 +641,10 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
         if let Some(n) = number
             && !typing
         {
-            add_highlight(doc, Priority::ALL[n], join);
+            add_highlight(doc, Priority::ALL[n], merge);
+        } else if enter && !typing {
+            // Enter highlights in the colour chosen on the wheel.
+            add_highlight(doc, colour, merge);
         }
     }
 
@@ -771,10 +852,10 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
         bottom > view.start - 3000.0 && top < view.end + 3000.0
     });
 
-    selection_popup(&ctx, doc, join);
+    selection_popup(&ctx, doc, merge, colour);
 }
 
-fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, join: bool) {
+fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, merge: bool, colour: Priority) {
     let (Some(pos), Some(sel)) = (doc.popup_at, doc.selection) else {
         return;
     };
@@ -789,16 +870,22 @@ fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, join: bool) {
                 ui.horizontal(|ui| {
                     ui.weak("Highlight");
                     for (n, p) in Priority::ALL.into_iter().enumerate() {
+                        // The wheel's colour is outlined: Enter picks it.
                         let b = egui::Button::new(
                             RichText::new(p.short()).color(Color32::BLACK).strong(),
                         )
                         .fill(rgb(p.fill_rgb()))
-                        .stroke(Stroke::NONE);
-                        if ui
-                            .add(b)
-                            .on_hover_text(format!("{} (key {})", p.label(), n + 1))
-                            .clicked()
-                        {
+                        .stroke(if p == colour {
+                            Stroke::new(2.0, rgb(p.accent_rgb()))
+                        } else {
+                            Stroke::NONE
+                        });
+                        let hint = if p == colour {
+                            format!("{} (key {} or Enter)", p.label(), n + 1)
+                        } else {
+                            format!("{} (key {})", p.label(), n + 1)
+                        };
+                        if ui.add(b).on_hover_text(hint).clicked() {
                             chosen = Some(p);
                         }
                     }
@@ -816,11 +903,11 @@ fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, join: bool) {
         doc.popup_at = None;
     }
     if let Some(p) = chosen {
-        add_highlight(doc, p, join);
+        add_highlight(doc, p, merge);
     }
 }
 
-fn add_highlight(doc: &mut OpenDoc, priority: Priority, join: bool) {
+fn add_highlight(doc: &mut OpenDoc, priority: Priority, merge: bool) {
     let Some(sel) = doc.selection.take() else {
         return;
     };
@@ -846,7 +933,7 @@ fn add_highlight(doc: &mut OpenDoc, priority: Priority, join: bool) {
         rects,
         created_at: now.clone(),
     };
-    let target = if join {
+    let target = if merge {
         doc.active.clone().or_else(|| doc.last_created.clone())
     } else {
         None

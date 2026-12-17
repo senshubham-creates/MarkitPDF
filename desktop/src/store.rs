@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::DocState;
+use crate::model::{DocState, Priority};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecentDoc {
@@ -21,6 +21,33 @@ pub struct RecentDoc {
     pub title: String,
     pub path: PathBuf,
     pub opened_at: String,
+}
+
+/// Window settings kept between runs: where the tool wheel is, whether it is
+/// open, and the chosen tools.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Centre of the tool wheel in window points; `None` puts it top-left.
+    pub wheel_center: Option<[f32; 2]>,
+    pub wheel_open: bool,
+    /// The highlight colour chosen on the wheel.
+    pub colour: Priority,
+    /// "Merge highlights": new highlights join the selected note.
+    pub merge: bool,
+    pub notes_visible: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            wheel_center: None,
+            wheel_open: true,
+            colour: Priority::default(),
+            merge: false,
+            notes_visible: true,
+        }
+    }
 }
 
 pub struct Store {
@@ -74,6 +101,20 @@ impl Store {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+
+    pub fn settings(&self) -> Settings {
+        fs::read(self.root.join("settings.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        write_atomic(
+            &self.root.join("settings.json"),
+            &serde_json::to_vec_pretty(settings)?,
+        )
     }
 
     /// Puts the document at the top of the recent list.
@@ -159,6 +200,26 @@ mod tests {
         let ids: Vec<_> = list.iter().map(|d| d.doc_id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b"]);
         assert_eq!(store.recent(), list);
+    }
+
+    #[test]
+    fn settings_round_trip_and_default_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        assert_eq!(store.settings(), Settings::default());
+        let s = Settings {
+            wheel_center: Some([120.0, 300.0]),
+            wheel_open: false,
+            colour: Priority::P1,
+            merge: true,
+            notes_visible: false,
+        };
+        store.save_settings(&s).unwrap();
+        assert_eq!(store.settings(), s);
+        // Older or partial files still load, filling in the rest.
+        fs::write(dir.path().join("settings.json"), br#"{"merge":true}"#).unwrap();
+        let loaded = store.settings();
+        assert!(loaded.merge && loaded.wheel_open && loaded.notes_visible);
     }
 
     #[test]

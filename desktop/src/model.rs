@@ -86,7 +86,7 @@ pub struct Segment {
     pub created_at: String,
 }
 
-/// A highlight with its note. With "Join highlights" on, several segments
+/// A highlight with its note. With "Merge highlights" on, several segments
 /// (possibly on different pages) belong to one excerpt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Excerpt {
@@ -165,7 +165,7 @@ impl DocState {
     /// Adds a highlighted segment.
     ///
     /// When `join_into` names an existing excerpt with the same priority, the
-    /// segment is appended to it ("Join highlights" on). Otherwise a new
+    /// segment is appended to it ("Merge highlights" on). Otherwise a new
     /// excerpt is created. Returns the id of the excerpt that holds the segment.
     pub fn add_highlight(
         &mut self,
