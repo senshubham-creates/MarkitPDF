@@ -13,7 +13,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::{DocState, Priority};
+use crate::model::{DocState, Ink};
+use crate::wheel::Tool;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecentDoc {
@@ -31,8 +32,10 @@ pub struct Settings {
     /// Centre of the tool wheel in window points; `None` puts it top-left.
     pub wheel_center: Option<[f32; 2]>,
     pub wheel_open: bool,
-    /// The highlight colour chosen on the wheel.
-    pub colour: Priority,
+    /// The colour chosen on the wheel.
+    pub ink: Ink,
+    /// The tool chosen on the wheel.
+    pub tool: Tool,
     /// "Merge highlights": new highlights join the selected note.
     pub merge: bool,
     pub notes_visible: bool,
@@ -43,7 +46,8 @@ impl Default for Settings {
         Settings {
             wheel_center: None,
             wheel_open: true,
-            colour: Priority::default(),
+            ink: Ink::default(),
+            tool: Tool::default(),
             merge: false,
             notes_visible: true,
         }
@@ -149,7 +153,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{PageRect, Priority, Segment};
+    use crate::model::{PageRect, Priority, Segment, Style};
 
     #[test]
     fn notes_round_trip_per_document() {
@@ -176,6 +180,7 @@ mod tests {
                 created_at: "t".into(),
             },
             Priority::P1,
+            Style::Highlight,
             None,
             "t",
         );
@@ -210,7 +215,8 @@ mod tests {
         let s = Settings {
             wheel_center: Some([120.0, 300.0]),
             wheel_open: false,
-            colour: Priority::P1,
+            ink: Ink::Custom([1, 2, 3]),
+            tool: Tool::Pen,
             merge: true,
             notes_visible: false,
         };

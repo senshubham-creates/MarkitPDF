@@ -1,10 +1,14 @@
 //! The round tool wheel that floats over the pages, in the style of a
 //! drawing app's brush wheel.
 //!
-//! - Tap the coloured middle to open or close it.
-//! - Drag any part of it to move it around the window.
-//! - Open, the inner disc holds zoom (− 100% +), a ring around it holds the
-//!   tools, and the highlight colours (P1 to P4) sit around the outside.
+//! - Tap the coloured middle to open or close it; drag any part to move it.
+//! - Inner disc: zoom (− 100% +).
+//! - Ring: the marking tools (highlight, underline, wavy underline, pen,
+//!   text box, sticky note, eraser). The chosen tool is dark.
+//! - Around the outside: the P1–P4 colours and "More", which opens a full
+//!   palette around the wheel. Palette colours carry no priority.
+//! - Small round buttons beside it: undo, redo, copy, paste, screenshot and
+//!   a menu for files.
 //!
 //! Geometry and hit testing are plain functions so they can be unit-tested
 //! without a window.
@@ -16,7 +20,7 @@ use eframe::egui::{
     Rect, Sense, Shape, Stroke, Vec2, epaint::Shadow,
 };
 
-use crate::model::Priority;
+use crate::model::{Ink, Priority};
 
 // Radii, in points, of the open wheel.
 /// The coloured middle (tap to open/close).
@@ -30,6 +34,15 @@ pub const COLOUR_IN: f32 = 119.0;
 pub const COLOUR_OUT: f32 = 143.0;
 /// The chosen colour sticks out a little further.
 pub const COLOUR_ACTIVE_OUT: f32 = 153.0;
+/// The palette's rings of colours, outside the colour arcs.
+pub const PALETTE_IN: f32 = 160.0;
+pub const PALETTE_RING: f32 = 18.0;
+pub const PALETTE_RINGS: usize = 4;
+pub const PALETTE_STEPS: usize = 24;
+pub const PALETTE_OUT: f32 = PALETTE_IN + PALETTE_RING * PALETTE_RINGS as f32;
+/// The small round buttons beside the wheel.
+pub const BUTTON_ORBIT: f32 = 177.0;
+pub const BUTTON_R: f32 = 16.0;
 /// Radius of the whole closed wheel.
 pub const CLOSED_R: f32 = 31.0;
 /// Space kept between the wheel and the window edge.
@@ -39,25 +52,89 @@ const OPEN_SECS: f32 = 0.34;
 /// Gap between two colour arcs, in radians.
 const COLOUR_GAP: f32 = 0.05;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, Default,
+)]
 pub enum Tool {
-    Merge,
-    Copy,
-    Export,
-    Notes,
-    Recent,
-    Open,
+    #[default]
+    Highlight,
+    Underline,
+    Wavy,
+    Pen,
+    TextBox,
+    Sticky,
+    Eraser,
 }
 
 impl Tool {
     /// Clockwise from the top.
-    pub const ALL: [Tool; 6] = [
-        Tool::Merge,
-        Tool::Copy,
-        Tool::Export,
-        Tool::Notes,
-        Tool::Recent,
-        Tool::Open,
+    pub const ALL: [Tool; 7] = [
+        Tool::Highlight,
+        Tool::Underline,
+        Tool::Wavy,
+        Tool::Pen,
+        Tool::TextBox,
+        Tool::Sticky,
+        Tool::Eraser,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Highlight => "Highlight",
+            Tool::Underline => "Underline",
+            Tool::Wavy => "Wavy",
+            Tool::Pen => "Pen",
+            Tool::TextBox => "Text",
+            Tool::Sticky => "Sticky",
+            Tool::Eraser => "Eraser",
+        }
+    }
+
+    /// Keyboard shortcut (no modifiers).
+    pub fn key(self) -> egui::Key {
+        match self {
+            Tool::Highlight => egui::Key::H,
+            Tool::Underline => egui::Key::U,
+            Tool::Wavy => egui::Key::W,
+            Tool::Pen => egui::Key::P,
+            Tool::TextBox => egui::Key::T,
+            Tool::Sticky => egui::Key::N,
+            Tool::Eraser => egui::Key::E,
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Tool::Highlight => "Highlight: drag across text (H)",
+            Tool::Underline => "Underline: drag across text (U)",
+            Tool::Wavy => "Wavy underline: drag across text (W)",
+            Tool::Pen => "Pen: draw freehand lines and curves (P)",
+            Tool::TextBox => "Text box: click the page and type (T)",
+            Tool::Sticky => "Sticky note: click the page to add one (N)",
+            Tool::Eraser => "Eraser: click or drag over any mark to remove it (E)",
+        }
+    }
+}
+
+/// The small round buttons beside the wheel, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Undo,
+    Redo,
+    Copy,
+    Paste,
+    Screenshot,
+    Menu,
+}
+
+impl Button {
+    pub const ALL: [Button; 6] = [
+        Button::Undo,
+        Button::Redo,
+        Button::Copy,
+        Button::Paste,
+        Button::Screenshot,
+        Button::Menu,
     ];
 }
 
@@ -70,6 +147,11 @@ pub enum Part {
     ZoomReset,
     Tool(Tool),
     Colour(Priority),
+    /// The "More colours" arc that opens the palette.
+    More,
+    /// A palette colour, as an index into [`palette`].
+    Swatch(usize),
+    Button(Button),
     /// On the wheel, but not on anything you can press (only drags it).
     Body,
 }
@@ -81,7 +163,8 @@ pub enum Action {
     ZoomIn,
     ZoomReset,
     Tool(Tool),
-    Colour(Priority),
+    Ink(Ink),
+    Button(Button),
 }
 
 /// Angle of `v` in radians, 0 pointing right, growing clockwise on screen
@@ -95,13 +178,62 @@ pub fn tool_angle(i: usize) -> f32 {
     -PI / 2.0 + i as f32 * TAU / Tool::ALL.len() as f32
 }
 
-/// Middle angle of a colour's arc. P1 is top-left, then clockwise.
+/// Number of arcs around the outside: P1–P4 and "More".
+const COLOUR_ARCS: usize = 5;
+
+/// Middle angle of a colour arc: P1 top-left, then clockwise, "More" last.
 pub fn colour_angle(i: usize) -> f32 {
-    -3.0 * PI / 4.0 + i as f32 * PI / 2.0
+    -PI / 2.0 - PI / COLOUR_ARCS as f32 + i as f32 * TAU / COLOUR_ARCS as f32
+}
+
+/// Centre of a small button, relative to the wheel's centre. They sit in an
+/// arc on the left of the wheel.
+pub fn button_offset(i: usize) -> Vec2 {
+    let step = 13.0_f32.to_radians();
+    let a = PI + (i as f32 - (Button::ALL.len() as f32 - 1.0) / 2.0) * step;
+    Vec2::angled(a) * BUTTON_ORBIT
+}
+
+/// The palette, ring by ring from the inside out: light, medium and strong
+/// colours in 24 hues, then 12 greys (white to black) and 12 earth tones.
+pub fn palette() -> Vec<[u8; 3]> {
+    let mut out = Vec::with_capacity(PALETTE_RINGS * PALETTE_STEPS);
+    for (s, l) in [(0.95, 0.82), (0.85, 0.66), (0.85, 0.46)] {
+        for i in 0..PALETTE_STEPS {
+            out.push(hsl(i as f32 / PALETTE_STEPS as f32 * 360.0, s, l));
+        }
+    }
+    for i in 0..12 {
+        let v = (255.0 * (1.0 - i as f32 / 11.0)).round() as u8;
+        out.push([v, v, v]);
+    }
+    for i in 0..12 {
+        let h = 18.0 + i as f32 * 2.5;
+        let l = 0.78 - i as f32 * 0.05;
+        out.push(hsl(h, 0.45, l));
+    }
+    out
+}
+
+/// HSL (degrees, 0–1, 0–1) to RGB.
+pub fn hsl(h: f32, s: f32, l: f32) -> [u8; 3] {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = h.rem_euclid(360.0) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    [r, g, b].map(|v| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8)
 }
 
 /// Which part of the wheel is at offset `v` from its centre.
-pub fn hit(v: Vec2, open: bool) -> Option<Part> {
+pub fn hit(v: Vec2, open: bool, palette_open: bool) -> Option<Part> {
     let r = v.length();
     if !open {
         return (r <= CLOSED_R).then_some(Part::Hub);
@@ -128,10 +260,39 @@ pub fn hit(v: Vec2, open: bool) -> Option<Part> {
         return Some(Part::Body);
     }
     if r <= COLOUR_ACTIVE_OUT {
-        let i = ((a + PI).rem_euclid(TAU) / (PI / 2.0)) as usize;
-        return Some(Part::Colour(Priority::ALL[i.min(3)]));
+        let n = COLOUR_ARCS as f32;
+        let i = ((a + PI / 2.0 + 2.0 * PI / n).rem_euclid(TAU) / (TAU / n)) as usize;
+        return Some(match i {
+            0..=3 => Part::Colour(Priority::ALL[i]),
+            _ => Part::More,
+        });
     }
-    None
+    if palette_open {
+        if (PALETTE_IN..=PALETTE_OUT).contains(&r) {
+            let ring = (((r - PALETTE_IN) / PALETTE_RING) as usize).min(PALETTE_RINGS - 1);
+            let step = TAU / PALETTE_STEPS as f32;
+            // Swatch 0 is centred at the top.
+            let i = ((a + PI / 2.0 + step / 2.0).rem_euclid(TAU) / step) as usize;
+            return Some(Part::Swatch(
+                ring * PALETTE_STEPS + i.min(PALETTE_STEPS - 1),
+            ));
+        }
+        return None;
+    }
+    Button::ALL
+        .iter()
+        .enumerate()
+        .find(|(i, _)| (v - button_offset(*i)).length() <= BUTTON_R + 1.0)
+        .map(|(_, b)| Part::Button(*b))
+}
+
+/// How far the wheel reaches from its centre.
+pub fn reach(open: bool, palette_open: bool) -> f32 {
+    match (open, palette_open) {
+        (false, _) => CLOSED_R,
+        (true, true) => PALETTE_OUT + 2.0,
+        (true, false) => BUTTON_ORBIT + BUTTON_R + 2.0,
+    }
 }
 
 /// Moves `center` so a wheel of `radius` stays inside `bounds`.
@@ -156,61 +317,57 @@ pub struct WheelState {
     /// Centre of the wheel. `None` until first shown, then placed top-left.
     pub center: Option<Pos2>,
     pub open: bool,
+    pub palette_open: bool,
 }
 
 /// What the wheel shows; read from the app each frame.
 pub struct WheelView {
     pub has_doc: bool,
     pub zoom: f32,
-    pub colour: Priority,
-    pub merge: bool,
-    pub notes_visible: bool,
+    pub ink: Ink,
+    pub tool: Tool,
     pub can_copy: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 impl WheelView {
-    fn tool_enabled(&self, t: Tool) -> bool {
-        match t {
-            Tool::Open | Tool::Recent => true,
-            Tool::Copy => self.can_copy,
-            Tool::Merge | Tool::Export | Tool::Notes => self.has_doc,
-        }
-    }
-
     fn part_enabled(&self, p: Part) -> bool {
         match p {
-            Part::Tool(t) => self.tool_enabled(t),
+            Part::Button(Button::Undo) => self.can_undo,
+            Part::Button(Button::Redo) => self.can_redo,
+            Part::Button(Button::Copy) => self.can_copy,
+            Part::Button(Button::Paste | Button::Screenshot) => self.has_doc,
             Part::ZoomIn | Part::ZoomOut | Part::ZoomReset => self.has_doc,
-            Part::Hub | Part::Colour(_) | Part::Body => true,
+            _ => true,
         }
     }
 
-    fn hover_text(&self, p: Part) -> String {
+    fn hover_text(&self, p: Part, palette: &[[u8; 3]]) -> String {
         match p {
             Part::Hub => "Tap to open or close. Drag to move.".into(),
             Part::ZoomOut => "Zoom out (Ctrl/Cmd −)".into(),
             Part::ZoomIn => "Zoom in (Ctrl/Cmd +)".into(),
             Part::ZoomReset => "Reset zoom to 100% (Ctrl/Cmd 0)".into(),
-            Part::Tool(Tool::Merge) => if self.merge {
-                "Merge highlights is on: new highlights are added to the selected (or newest) note."
-            } else {
-                "Merge highlights is off: each highlight gets its own note."
-            }
-            .into(),
-            Part::Tool(Tool::Copy) => "Copy the selected text (Ctrl/Cmd C)".into(),
-            Part::Tool(Tool::Export) => "Export all notes as Markdown".into(),
-            Part::Tool(Tool::Notes) => if self.notes_visible {
-                "Hide the notes panel"
-            } else {
-                "Show the notes panel"
-            }
-            .into(),
-            Part::Tool(Tool::Recent) => "Recent PDFs".into(),
-            Part::Tool(Tool::Open) => "Open a PDF (Ctrl/Cmd O)".into(),
+            Part::Tool(t) => t.hint().into(),
             Part::Colour(p) => format!(
-                "{} highlight colour. With text selected, highlights it.",
+                "{}. With text selected, marks it in this colour.",
                 p.label()
             ),
+            Part::More => "More colours (no priority)".into(),
+            Part::Swatch(i) => {
+                let c = palette.get(i).copied().unwrap_or_default();
+                format!("#{:02X}{:02X}{:02X} (no priority)", c[0], c[1], c[2])
+            }
+            Part::Button(b) => match b {
+                Button::Undo => "Undo (Ctrl/Cmd Z)",
+                Button::Redo => "Redo (Ctrl/Cmd Shift Z)",
+                Button::Copy => "Copy the selected text (Ctrl/Cmd C)",
+                Button::Paste => "Paste copied text as a text box",
+                Button::Screenshot => "Screenshot: drag a box over the page",
+                Button::Menu => "Open, recent PDFs, save PDF, export",
+            }
+            .into(),
             Part::Body => "Drag to move".into(),
         }
     }
@@ -221,8 +378,8 @@ pub struct WheelOutput {
     pub action: Option<Action>,
     /// The wheel was moved, opened or closed: worth saving.
     pub changed: bool,
-    /// Screen rect of the Recent tool, to place its menu next to it.
-    pub recent_anchor: Rect,
+    /// Screen position of the menu button, to place the menu next to it.
+    pub menu_anchor: Pos2,
     pub center: Pos2,
 }
 
@@ -231,17 +388,30 @@ fn rgb(c: [u8; 3]) -> Color32 {
 }
 
 /// Draws the wheel and handles its pointer input. Call after the panels, so
-/// the wheel sits on top of the pages and notes.
-pub fn show(ui: &mut egui::Ui, state: &mut WheelState, view: &WheelView) -> WheelOutput {
+/// the wheel sits on top of the pages and notes. With `hidden` (while a
+/// screenshot is taken) nothing is drawn.
+pub fn show(
+    ui: &mut egui::Ui,
+    state: &mut WheelState,
+    view: &WheelView,
+    hidden: bool,
+) -> WheelOutput {
     let ctx = ui.ctx().clone();
     let bounds = ctx.content_rect();
     let id = Id::unique("tool-wheel");
+    let palette = palette();
 
     let t = ctx.animate_bool_with_time(id.with("open"), state.open, OPEN_SECS);
-    let radius = CLOSED_R + (COLOUR_ACTIVE_OUT - CLOSED_R) * t;
+    let tp = ctx.animate_bool_with_time(
+        id.with("palette"),
+        state.open && state.palette_open,
+        OPEN_SECS,
+    );
+    let full = reach(true, false) + (reach(true, true) - reach(true, false)) * tp;
+    let radius = CLOSED_R + (full - CLOSED_R) * t;
     let start = state
         .center
-        .unwrap_or(bounds.min + Vec2::new(COLOUR_ACTIVE_OUT + 24.0, COLOUR_ACTIVE_OUT + 24.0));
+        .unwrap_or(bounds.min + Vec2::splat(reach(true, false) + 24.0));
     let mut center = clamp_center(start, radius, bounds);
     let mut changed = state.center != Some(center) && state.center.is_some();
 
@@ -249,7 +419,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut WheelState, view: &WheelView) -> Whee
     // corners around it still reach the page underneath.
     let dragging = ctx.dragged_id() == Some(id);
     let pointer = ctx.input(|i| i.pointer.hover_pos());
-    let over = pointer.and_then(|p| hit(p - center, t > 0.5));
+    let palette_live = state.palette_open && tp > 0.5;
+    let over = if hidden {
+        None
+    } else {
+        pointer.and_then(|p| hit(p - center, t > 0.5, palette_live))
+    };
     let mut action = None;
     let mut hovered_part = None;
     if over.is_some() || dragging {
@@ -268,19 +443,34 @@ pub fn show(ui: &mut egui::Ui, state: &mut WheelState, view: &WheelView) -> Whee
                 _ => CursorIcon::Default,
             });
             if !resp.is_pointer_button_down_on() {
-                resp.clone().on_hover_text_at_pointer(view.hover_text(part));
+                resp.clone()
+                    .on_hover_text_at_pointer(view.hover_text(part, &palette));
             }
             if resp.clicked() && enabled {
                 match part {
                     Part::Hub => {
                         state.open = !state.open;
+                        state.palette_open = false;
                         changed = true;
                     }
                     Part::ZoomOut => action = Some(Action::ZoomOut),
                     Part::ZoomIn => action = Some(Action::ZoomIn),
                     Part::ZoomReset => action = Some(Action::ZoomReset),
                     Part::Tool(tool) => action = Some(Action::Tool(tool)),
-                    Part::Colour(p) => action = Some(Action::Colour(p)),
+                    Part::Colour(p) => {
+                        state.palette_open = false;
+                        action = Some(Action::Ink(Ink::Priority(p)));
+                    }
+                    Part::More => {
+                        state.palette_open = !state.palette_open;
+                    }
+                    Part::Swatch(i) => {
+                        state.palette_open = false;
+                        if let Some(c) = palette.get(i) {
+                            action = Some(Action::Ink(Ink::Custom(*c)));
+                        }
+                    }
+                    Part::Button(b) => action = Some(Action::Button(b)),
                     Part::Body => {}
                 }
             }
@@ -288,20 +478,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut WheelState, view: &WheelView) -> Whee
     }
     state.center = Some(center);
 
-    // Paint above the pages and notes, below popups and menus.
-    let painter = ctx.layer_painter(LayerId::new(Order::Middle, id));
-    paint(&painter, center, t, view, hovered_part);
+    if !hidden {
+        // Paint above the pages and notes, below popups and menus.
+        let painter = ctx.layer_painter(LayerId::new(Order::Middle, id));
+        paint(&painter, center, (t, tp), view, hovered_part, &palette);
+    }
 
-    let recent_i = Tool::ALL
+    let menu_i = Button::ALL
         .iter()
-        .position(|t| *t == Tool::Recent)
+        .position(|b| *b == Button::Menu)
         .unwrap_or(0);
-    let a = tool_angle(recent_i);
-    let anchor = center + Vec2::angled(a) * RING_R;
     WheelOutput {
         action,
         changed,
-        recent_anchor: Rect::from_center_size(anchor, Vec2::splat(1.0)),
+        menu_anchor: center + button_offset(menu_i),
         center,
     }
 }
@@ -355,12 +545,12 @@ fn sector(
     painter.add(Shape::closed_line(pts, edge));
 }
 
-fn shadow(painter: &Painter, c: Pos2, r: f32, alpha: f32) {
+fn shadow(painter: &Painter, c: Pos2, r: f32) {
     let s = Shadow {
         offset: [0, 4],
         blur: 18,
         spread: 0,
-        color: Color32::from_black_alpha((60.0 * alpha) as u8),
+        color: Color32::from_black_alpha(60),
     };
     let rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
     painter.add(s.as_shape(rect, CornerRadius::same(r.min(255.0) as u8)));
@@ -371,32 +561,9 @@ const INNER_BG: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf2);
 const LINE: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xe2);
 const INK: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
 const MUTED: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x93);
+const DISABLED: Color32 = Color32::from_rgb(0xc4, 0xc4, 0xc8);
 const HOVER: Color32 = Color32::from_rgb(0xe8, 0xee, 0xfb);
 const ACTIVE_BG: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x23);
-
-fn tool_icon(t: Tool) -> &'static str {
-    match t {
-        Tool::Merge => "🔗",
-        Tool::Copy => "📋",
-        Tool::Export => "⬇",
-        Tool::Notes => "📝",
-        Tool::Recent => "🕘",
-        Tool::Open => "📂",
-    }
-}
-
-fn tool_label(t: Tool, view: &WheelView) -> &'static str {
-    match t {
-        Tool::Merge if view.merge => "Merge on",
-        Tool::Merge => "Merge",
-        Tool::Copy => "Copy",
-        Tool::Export => "Export",
-        Tool::Notes if view.notes_visible => "Notes",
-        Tool::Notes => "Notes off",
-        Tool::Recent => "Recent",
-        Tool::Open => "Open",
-    }
-}
 
 /// Progress of a part of the animation that runs while `t` goes from `from`
 /// to `to`, smoothed at both ends.
@@ -413,21 +580,207 @@ fn soft_back_out(x: f32) -> f32 {
     1.0 + c3 * y * y * y + c1 * y * y
 }
 
-fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<Part>) {
-    let colour = view.colour;
-    let fill = rgb(colour.fill_rgb());
-    let accent = rgb(colour.accent_rgb());
+/// Draws a tool's icon, centred at `c`, about `s` points across.
+fn tool_icon(p: &Painter, tool: Tool, c: Pos2, s: f32, ink: Color32, colour: Color32) {
+    let w = (s * 0.08).max(1.2);
+    let letter = |p: &Painter| {
+        p.text(
+            c - Vec2::new(0.0, s * 0.08),
+            Align2::CENTER_CENTER,
+            "A",
+            FontId::proportional(s * 0.62),
+            ink,
+        );
+    };
+    let wave = |x0: f32, x1: f32, y: f32, amp: f32, waves: f32| -> Vec<Pos2> {
+        (0..=24)
+            .map(|k| {
+                let f = k as f32 / 24.0;
+                Pos2::new(x0 + f * (x1 - x0), y + (f * TAU * waves).sin() * amp)
+            })
+            .collect()
+    };
+    match tool {
+        Tool::Highlight => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 0.78, s * 0.5));
+            p.rect_filled(r, 2.0, colour);
+            letter(p);
+        }
+        Tool::Underline => {
+            letter(p);
+            let y = c.y + s * 0.32;
+            p.line_segment(
+                [Pos2::new(c.x - s * 0.36, y), Pos2::new(c.x + s * 0.36, y)],
+                Stroke::new(w * 1.4, colour),
+            );
+        }
+        Tool::Wavy => {
+            letter(p);
+            let pts = wave(c.x - s * 0.4, c.x + s * 0.4, c.y + s * 0.32, s * 0.07, 2.0);
+            p.add(Shape::line(pts, Stroke::new(w * 1.3, colour)));
+        }
+        Tool::Pen => {
+            let pts = wave(c.x - s * 0.42, c.x + s * 0.42, c.y, s * 0.25, 1.1);
+            p.add(Shape::line(pts, Stroke::new(w * 1.6, colour)));
+        }
+        Tool::TextBox => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 0.8, s * 0.62));
+            p.rect_stroke(r, 2.0, Stroke::new(w * 0.8, ink), egui::StrokeKind::Middle);
+            p.text(
+                c,
+                Align2::CENTER_CENTER,
+                "T",
+                FontId::proportional(s * 0.5),
+                ink,
+            );
+        }
+        Tool::Sticky => {
+            let r = Rect::from_center_size(c, Vec2::splat(s * 0.66));
+            let fold = s * 0.2;
+            let pts = vec![
+                r.left_top(),
+                r.right_top(),
+                Pos2::new(r.right(), r.bottom() - fold),
+                Pos2::new(r.right() - fold, r.bottom()),
+                r.left_bottom(),
+            ];
+            p.add(Shape::convex_polygon(
+                pts,
+                colour,
+                Stroke::new(w * 0.7, ink),
+            ));
+            for k in 0..2 {
+                let y = r.top() + s * (0.2 + 0.15 * k as f32);
+                p.line_segment(
+                    [
+                        Pos2::new(r.left() + s * 0.12, y),
+                        Pos2::new(r.right() - s * 0.14, y),
+                    ],
+                    Stroke::new(w * 0.6, ink),
+                );
+            }
+        }
+        Tool::Eraser => {
+            let rot = egui::emath::Rot2::from_angle(-0.6);
+            let corner = |dx: f32, dy: f32| c + rot * Vec2::new(dx, dy) * s;
+            let body = vec![
+                corner(-0.38, -0.16),
+                corner(0.38, -0.16),
+                corner(0.38, 0.16),
+                corner(-0.38, 0.16),
+            ];
+            p.add(Shape::convex_polygon(
+                body,
+                Color32::WHITE,
+                Stroke::new(w * 0.8, ink),
+            ));
+            let tip = vec![
+                corner(-0.38, -0.16),
+                corner(-0.08, -0.16),
+                corner(-0.08, 0.16),
+                corner(-0.38, 0.16),
+            ];
+            p.add(Shape::convex_polygon(
+                tip,
+                Color32::from_rgb(0xf4, 0x9a, 0xb0),
+                Stroke::new(w * 0.8, ink),
+            ));
+        }
+    }
+}
+
+/// Draws a small button's icon, about `s` points across.
+fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
+    let w = (s * 0.08).max(1.3);
+    let stroke = Stroke::new(w, ink);
+    match b {
+        Button::Undo | Button::Redo => {
+            let dir = if b == Button::Undo { -1.0 } else { 1.0 };
+            // A curved arrow: an arc over the top, with an arrowhead at the
+            // end it points to.
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|k| {
+                    let a = PI * (k as f32 / 16.0);
+                    c + Vec2::new(-dir * a.cos() * s * 0.28, -a.sin() * s * 0.26 + s * 0.12)
+                })
+                .collect();
+            let head = pts[16];
+            p.add(Shape::line(pts, stroke));
+            p.line_segment([head, head + Vec2::new(-dir * s * 0.16, -s * 0.06)], stroke);
+            p.line_segment([head, head + Vec2::new(dir * s * 0.02, -s * 0.18)], stroke);
+        }
+        Button::Copy => {
+            let a =
+                Rect::from_center_size(c + Vec2::new(-s * 0.08, -s * 0.08), Vec2::splat(s * 0.42));
+            let b2 = a.translate(Vec2::splat(s * 0.16));
+            p.rect_stroke(a, 2.0, stroke, egui::StrokeKind::Middle);
+            p.rect_filled(b2, 2.0, Color32::WHITE);
+            p.rect_stroke(b2, 2.0, stroke, egui::StrokeKind::Middle);
+        }
+        Button::Paste => {
+            let board =
+                Rect::from_center_size(c + Vec2::new(0.0, s * 0.04), Vec2::new(s * 0.48, s * 0.56));
+            p.rect_stroke(board, 2.0, stroke, egui::StrokeKind::Middle);
+            let clip =
+                Rect::from_center_size(Pos2::new(c.x, board.top()), Vec2::new(s * 0.28, s * 0.14));
+            p.rect_filled(clip, 1.5, ink);
+            // Two lines of "text" on the board, so it reads as a clipboard.
+            for k in 0..2 {
+                let y = board.top() + s * (0.22 + 0.13 * k as f32);
+                let x0 = board.left() + s * 0.1;
+                let x1 = board.right() - s * if k == 0 { 0.1 } else { 0.18 };
+                p.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], stroke);
+            }
+        }
+        Button::Screenshot => {
+            let r = Rect::from_center_size(c, Vec2::splat(s * 0.56));
+            let l = s * 0.16;
+            for (corner, dx, dy) in [
+                (r.left_top(), 1.0, 1.0),
+                (r.right_top(), -1.0, 1.0),
+                (r.left_bottom(), 1.0, -1.0),
+                (r.right_bottom(), -1.0, -1.0),
+            ] {
+                p.line_segment([corner, corner + Vec2::new(dx * l, 0.0)], stroke);
+                p.line_segment([corner, corner + Vec2::new(0.0, dy * l)], stroke);
+            }
+            p.circle_filled(c, s * 0.08, ink);
+        }
+        Button::Menu => {
+            for k in -1..=1 {
+                let y = c.y + k as f32 * s * 0.16;
+                p.line_segment(
+                    [Pos2::new(c.x - s * 0.24, y), Pos2::new(c.x + s * 0.24, y)],
+                    stroke,
+                );
+            }
+        }
+    }
+}
+
+/// `t` is how far the wheel is open, `tp` how far the palette is.
+fn paint(
+    painter: &Painter,
+    c: Pos2,
+    (t, tp): (f32, f32),
+    view: &WheelView,
+    hovered: Option<Part>,
+    palette: &[[u8; 3]],
+) {
+    let ink = view.ink;
+    let fill = rgb(ink.fill_rgb());
+    let accent = rgb(ink.accent_rgb());
 
     if t < 1.0 {
         // Closed: a small white disc with the colour in the middle and the
-        // four colours as a thin band around it.
+        // four priority colours as a thin band around it.
         let mut p = painter.clone();
         // The dot fades quickly while the open wheel grows out of it.
         p.set_opacity(1.0 - phase(t, 0.0, 0.35));
-        shadow(&p, c, CLOSED_R, 1.0);
+        shadow(&p, c, CLOSED_R);
         p.circle_filled(c, CLOSED_R, RING_BG);
         for (i, pr) in Priority::ALL.into_iter().enumerate() {
-            let a = colour_angle(i);
+            let a = -3.0 * PI / 4.0 + i as f32 * PI / 2.0;
             let w = PI / 4.0 - 0.06;
             sector(
                 &p,
@@ -443,7 +796,7 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
         p.text(
             c,
             Align2::CENTER_CENTER,
-            colour.short(),
+            ink.short(),
             FontId::proportional(13.0),
             INK,
         );
@@ -466,56 +819,165 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
     let k = CLOSED_R / RING_R + (1.0 - CLOSED_R / RING_R) * soft_back_out(phase(t, 0.0, 0.8));
     let r = |v: f32| v * k;
 
-    shadow(&p, c, r(RING_R), 1.0);
+    shadow(&p, c, r(RING_R));
 
-    // Colour arcs around the outside.
-    for (i, pr) in Priority::ALL.into_iter().enumerate() {
+    // The palette: rings of colours that sweep open around the wheel.
+    if tp > 0.0 {
+        let mut pp = p.clone();
+        pp.multiply_opacity(phase(tp, 0.0, 0.5));
+        let step = TAU / PALETTE_STEPS as f32;
+        for (idx, col) in palette.iter().enumerate() {
+            let ring = idx / PALETTE_STEPS;
+            let i = idx % PALETTE_STEPS;
+            // Each ring opens a little after the one inside it.
+            let grow = phase(tp, 0.1 * ring as f32, 0.6 + 0.1 * ring as f32);
+            if grow <= 0.0 {
+                continue;
+            }
+            let r0 = PALETTE_IN + ring as f32 * PALETTE_RING;
+            let a = -PI / 2.0 + i as f32 * step;
+            let half = (step / 2.0 - 0.012) * grow;
+            let is_hover = hovered == Some(Part::Swatch(idx));
+            let chosen = ink == Ink::Custom(*col);
+            let (lift, stroke) = if is_hover || chosen {
+                (3.0, Stroke::new(2.0, INK))
+            } else {
+                (0.0, Stroke::NONE)
+            };
+            sector(
+                &pp,
+                c,
+                (r(r0 + 1.0 - lift), r(r0 + PALETTE_RING - 1.0 + lift)),
+                (a - half, a + half),
+                rgb(*col),
+                stroke,
+            );
+        }
+    }
+
+    // The small buttons beside the wheel (hidden while the palette is open).
+    let buttons_t = phase(t, 0.45, 0.95) * (1.0 - phase(tp, 0.0, 0.4));
+    if buttons_t > 0.0 {
+        for (i, b) in Button::ALL.into_iter().enumerate() {
+            let ti = phase(buttons_t, i as f32 * 0.05, 0.7 + i as f32 * 0.05);
+            if ti <= 0.0 {
+                continue;
+            }
+            let mut bp = p.clone();
+            bp.multiply_opacity(ti);
+            let bc = c + button_offset(i) * k;
+            let enabled = view.part_enabled(Part::Button(b));
+            let is_hover = hovered == Some(Part::Button(b)) && enabled;
+            let br = r(BUTTON_R) * (0.6 + 0.4 * ti);
+            shadow(&bp, bc, br);
+            bp.circle(
+                bc,
+                br,
+                if is_hover { HOVER } else { RING_BG },
+                Stroke::new(1.0, LINE),
+            );
+            button_icon(&bp, b, bc, br * 1.8, if enabled { INK } else { DISABLED });
+        }
+    }
+
+    // Colour arcs around the outside: P1–P4, then "More".
+    for i in 0..COLOUR_ARCS {
         let a = colour_angle(i);
-        let grow = phase(t, 0.2 + 0.08 * i as f32, 0.75 + 0.08 * i as f32);
+        let grow = phase(t, 0.2 + 0.07 * i as f32, 0.75 + 0.07 * i as f32);
         if grow <= 0.0 {
             continue;
         }
         let mut p = p.clone();
         p.multiply_opacity(grow);
         // Each arc sweeps open from its middle.
-        let w = (PI / 4.0 - COLOUR_GAP) * egui::emath::easing::cubic_out(grow);
-        let active = pr == colour;
-        let is_hover = hovered == Some(Part::Colour(pr));
-        let out = if active || is_hover {
-            COLOUR_ACTIVE_OUT
+        let w = (PI / COLOUR_ARCS as f32 - COLOUR_GAP) * egui::emath::easing::cubic_out(grow);
+        if i < 4 {
+            let pr = Priority::ALL[i];
+            let active = ink == Ink::Priority(pr);
+            let is_hover = hovered == Some(Part::Colour(pr));
+            let out = if active || is_hover {
+                COLOUR_ACTIVE_OUT
+            } else {
+                COLOUR_OUT
+            };
+            let stroke = if active {
+                Stroke::new(2.0, INK)
+            } else {
+                Stroke::new(1.0, rgb(pr.accent_rgb()).gamma_multiply(0.6))
+            };
+            sector(
+                &p,
+                c,
+                (r(COLOUR_IN), r(out)),
+                (a - w, a + w),
+                rgb(pr.fill_rgb()),
+                stroke,
+            );
+            // A band of the stronger colour along the outer edge.
+            sector(
+                &p,
+                c,
+                (r(out - 4.0), r(out)),
+                (a - w, a + w),
+                rgb(pr.accent_rgb()),
+                Stroke::NONE,
+            );
+            let mid = c + Vec2::angled(a) * r((COLOUR_IN + out - 4.0) / 2.0);
+            p.text(
+                mid,
+                Align2::CENTER_CENTER,
+                pr.short(),
+                FontId::proportional(r(13.0)),
+                INK,
+            );
         } else {
-            COLOUR_OUT
-        };
-        let stroke = if active {
-            Stroke::new(2.0, INK)
-        } else {
-            Stroke::new(1.0, rgb(pr.accent_rgb()).gamma_multiply(0.6))
-        };
-        sector(
-            &p,
-            c,
-            (r(COLOUR_IN), r(out)),
-            (a - w, a + w),
-            rgb(pr.fill_rgb()),
-            stroke,
-        );
-        // A band of the stronger colour along the outer edge.
-        sector(
-            &p,
-            c,
-            (r(out - 4.0), r(out)),
-            (a - w, a + w),
-            rgb(pr.accent_rgb()),
-            Stroke::NONE,
-        );
-        let mid = c + Vec2::angled(a) * r((COLOUR_IN + out - 4.0) / 2.0);
-        p.text(
-            mid,
-            Align2::CENTER_CENTER,
-            pr.short(),
-            FontId::proportional(r(13.0)),
-            INK,
-        );
+            // "More": a little rainbow, with the chosen palette colour on it.
+            let active = matches!(ink, Ink::Custom(_));
+            let is_hover = hovered == Some(Part::More);
+            let out = if active || is_hover || tp > 0.5 {
+                COLOUR_ACTIVE_OUT
+            } else {
+                COLOUR_OUT
+            };
+            let n = 12;
+            for j in 0..n {
+                let a0 = a - w + 2.0 * w * j as f32 / n as f32;
+                let a1 = a - w + 2.0 * w * (j + 1) as f32 / n as f32;
+                let col = hsl(j as f32 * 30.0, 0.85, 0.66);
+                sector(
+                    &p,
+                    c,
+                    (r(COLOUR_IN), r(out)),
+                    (a0, a1 + 0.01),
+                    rgb(col),
+                    Stroke::NONE,
+                );
+            }
+            if let Ink::Custom(col) = ink {
+                sector(
+                    &p,
+                    c,
+                    (r(COLOUR_IN + 4.0), r(out - 4.0)),
+                    (a - w * 0.55, a + w * 0.55),
+                    rgb(col),
+                    Stroke::new(1.0, INK),
+                );
+            }
+            if active {
+                p.add(Shape::closed_line(
+                    sector_points(c, r(COLOUR_IN), r(out), a - w, a + w),
+                    Stroke::new(2.0, INK),
+                ));
+            }
+            let mid = c + Vec2::angled(a) * r((COLOUR_IN + out) / 2.0);
+            p.text(
+                mid,
+                Align2::CENTER_CENTER,
+                "More",
+                FontId::proportional(r(11.5)),
+                INK,
+            );
+        }
     }
 
     // White ring of tools.
@@ -526,10 +988,9 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
     for (i, tool) in Tool::ALL.into_iter().enumerate() {
         let a = tool_angle(i);
         let mut p = p.clone();
-        p.multiply_opacity(phase(t, 0.25 + 0.06 * i as f32, 0.6 + 0.06 * i as f32));
-        let enabled = view.tool_enabled(tool);
-        let is_on = tool == Tool::Merge && view.merge;
-        let is_hover = hovered == Some(Part::Tool(tool)) && enabled;
+        p.multiply_opacity(phase(t, 0.25 + 0.05 * i as f32, 0.6 + 0.05 * i as f32));
+        let is_on = tool == view.tool;
+        let is_hover = hovered == Some(Part::Tool(tool));
         if is_on {
             // Like the chosen brush in a drawing app: a dark slice that
             // pokes out of the ring.
@@ -551,33 +1012,31 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
                 Stroke::NONE,
             );
         }
-        let ink = if is_on {
-            Color32::WHITE
-        } else if enabled {
-            INK
-        } else {
-            Color32::from_gray(0xc4)
-        };
+        let ink_col = if is_on { Color32::WHITE } else { INK };
         let mid = c + Vec2::angled(a) * r((INNER_R + RING_R) / 2.0);
-        p.text(
-            mid - Vec2::new(0.0, r(8.0)),
-            Align2::CENTER_CENTER,
-            tool_icon(tool),
-            FontId::proportional(r(19.0)),
-            ink,
+        // Marking tools show the chosen colour in their icon.
+        let colour = match tool {
+            Tool::Highlight | Tool::Sticky => fill,
+            _ => accent,
+        };
+        tool_icon(
+            &p,
+            tool,
+            mid - Vec2::new(0.0, r(7.0)),
+            r(24.0),
+            ink_col,
+            colour,
         );
         let label_ink = if is_on {
             Color32::from_gray(0xdd)
-        } else if enabled {
-            MUTED
         } else {
-            Color32::from_gray(0xcc)
+            MUTED
         };
         p.text(
-            mid + Vec2::new(0.0, r(12.0)),
+            mid + Vec2::new(0.0, r(13.0)),
             Align2::CENTER_CENTER,
-            tool_label(tool, view),
-            FontId::proportional(r(10.5)),
+            tool.label(),
+            FontId::proportional(r(10.0)),
             label_ink,
         );
     }
@@ -600,11 +1059,7 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
         INNER_BG,
         Stroke::new(1.5, accent.gamma_multiply(0.7)),
     );
-    let zoom_ink = if view.has_doc {
-        INK
-    } else {
-        Color32::from_gray(0xc4)
-    };
+    let zoom_ink = if view.has_doc { INK } else { DISABLED };
     for (part, a) in [
         (Part::ZoomReset, -PI / 2.0),
         (Part::ZoomIn, 0.0),
@@ -643,11 +1098,15 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
         FontId::proportional(r(22.0)),
         zoom_ink,
     );
+    let name = match ink {
+        Ink::Priority(pr) => pr.label().split(' ').nth(1).unwrap_or("").to_string(),
+        Ink::Custom(_) => "No priority".into(),
+    };
     p.text(
         at(PI / 2.0, 44.0),
         Align2::CENTER_CENTER,
-        colour.label().split(' ').nth(1).unwrap_or(""),
-        FontId::proportional(r(10.5)),
+        name,
+        FontId::proportional(r(10.0)),
         MUTED,
     );
     // Short dividers between the four quarters, like the reference wheel.
@@ -665,7 +1124,7 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
     p.text(
         c,
         Align2::CENTER_CENTER,
-        colour.short(),
+        ink.short(),
         FontId::proportional(r(14.0)),
         INK,
     );
@@ -681,41 +1140,106 @@ mod tests {
 
     #[test]
     fn closed_wheel_is_just_the_hub() {
-        assert_eq!(hit(Vec2::ZERO, false), Some(Part::Hub));
-        assert_eq!(hit(at(30.0, CLOSED_R - 1.0), false), Some(Part::Hub));
-        assert_eq!(hit(at(30.0, CLOSED_R + 2.0), false), None);
+        assert_eq!(hit(Vec2::ZERO, false, false), Some(Part::Hub));
+        assert_eq!(hit(at(30.0, CLOSED_R - 1.0), false, false), Some(Part::Hub));
+        assert_eq!(hit(at(30.0, CLOSED_R + 2.0), false, false), None);
     }
 
     #[test]
     fn inner_disc_has_zoom_controls() {
         let r = (HUB_R + INNER_R) / 2.0;
-        assert_eq!(hit(at(-90.0, r), true), Some(Part::ZoomReset)); // top
-        assert_eq!(hit(at(0.0, r), true), Some(Part::ZoomIn)); // right
-        assert_eq!(hit(at(180.0, r), true), Some(Part::ZoomOut)); // left
-        assert_eq!(hit(at(90.0, r), true), Some(Part::Body)); // bottom
-        assert_eq!(hit(at(45.0, HUB_R - 1.0), true), Some(Part::Hub));
+        assert_eq!(hit(at(-90.0, r), true, false), Some(Part::ZoomReset)); // top
+        assert_eq!(hit(at(0.0, r), true, false), Some(Part::ZoomIn)); // right
+        assert_eq!(hit(at(180.0, r), true, false), Some(Part::ZoomOut)); // left
+        assert_eq!(hit(at(90.0, r), true, false), Some(Part::Body)); // bottom
+        assert_eq!(hit(at(45.0, HUB_R - 1.0), true, false), Some(Part::Hub));
     }
 
     #[test]
     fn tools_go_clockwise_from_the_top() {
         let r = (INNER_R + RING_R) / 2.0;
+        let half = 360.0 / Tool::ALL.len() as f32 / 2.0;
         for (i, tool) in Tool::ALL.into_iter().enumerate() {
             let deg = tool_angle(i).to_degrees();
-            assert_eq!(hit(at(deg, r), true), Some(Part::Tool(tool)), "{tool:?}");
+            assert_eq!(
+                hit(at(deg, r), true, false),
+                Some(Part::Tool(tool)),
+                "{tool:?}"
+            );
             // Still the same tool near both edges of its slice.
-            assert_eq!(hit(at(deg - 25.0, r), true), Some(Part::Tool(tool)));
-            assert_eq!(hit(at(deg + 25.0, r), true), Some(Part::Tool(tool)));
+            assert_eq!(
+                hit(at(deg - half + 2.0, r), true, false),
+                Some(Part::Tool(tool))
+            );
+            assert_eq!(
+                hit(at(deg + half - 2.0, r), true, false),
+                Some(Part::Tool(tool))
+            );
         }
+        assert_eq!(
+            hit(at(-90.0, r), true, false),
+            Some(Part::Tool(Tool::Highlight))
+        );
     }
 
     #[test]
-    fn colours_sit_around_the_outside() {
+    fn colours_and_more_sit_around_the_outside() {
         let r = (COLOUR_IN + COLOUR_OUT) / 2.0;
-        assert_eq!(hit(at(-135.0, r), true), Some(Part::Colour(Priority::P1)));
-        assert_eq!(hit(at(-45.0, r), true), Some(Part::Colour(Priority::P2)));
-        assert_eq!(hit(at(45.0, r), true), Some(Part::Colour(Priority::P3)));
-        assert_eq!(hit(at(135.0, r), true), Some(Part::Colour(Priority::P4)));
-        assert_eq!(hit(at(10.0, COLOUR_ACTIVE_OUT + 5.0), true), None);
+        for (i, p) in Priority::ALL.into_iter().enumerate() {
+            let deg = colour_angle(i).to_degrees();
+            assert_eq!(hit(at(deg, r), true, false), Some(Part::Colour(p)), "{p:?}");
+            assert_eq!(hit(at(deg + 30.0, r), true, false), Some(Part::Colour(p)));
+        }
+        assert_eq!(
+            hit(at(colour_angle(4).to_degrees(), r), true, false),
+            Some(Part::More)
+        );
+        // P1 is top-left.
+        assert!(colour_angle(0).to_degrees() < -90.0);
+    }
+
+    #[test]
+    fn buttons_only_when_the_palette_is_closed() {
+        for (i, b) in Button::ALL.into_iter().enumerate() {
+            assert_eq!(hit(button_offset(i), true, false), Some(Part::Button(b)));
+        }
+        assert_eq!(hit(at(0.0, BUTTON_ORBIT), true, false), None);
+        // With the palette open, that ring is palette colours instead.
+        let p = hit(at(180.0, PALETTE_IN + 1.0), true, true);
+        assert!(matches!(p, Some(Part::Swatch(_))), "{p:?}");
+    }
+
+    #[test]
+    fn palette_rings_and_steps() {
+        let pal = palette();
+        assert_eq!(pal.len(), PALETTE_RINGS * PALETTE_STEPS);
+        // Top of the innermost ring is swatch 0; the outer ring starts with
+        // white and its 12th swatch is black.
+        assert_eq!(
+            hit(at(-90.0, PALETTE_IN + 2.0), true, true),
+            Some(Part::Swatch(0))
+        );
+        let outer = (PALETTE_RINGS - 1) * PALETTE_STEPS;
+        assert_eq!(
+            hit(at(-90.0, PALETTE_OUT - 2.0), true, true),
+            Some(Part::Swatch(outer))
+        );
+        assert_eq!(pal[outer], [255, 255, 255]);
+        assert_eq!(pal[outer + 11], [0, 0, 0]);
+        // Clockwise: the next swatch is to the right of the top.
+        assert_eq!(
+            hit(at(-90.0 + 15.0, PALETTE_IN + 2.0), true, true),
+            Some(Part::Swatch(1))
+        );
+        assert_eq!(hit(at(0.0, PALETTE_OUT + 4.0), true, true), None);
+    }
+
+    #[test]
+    fn hsl_matches_known_colours() {
+        assert_eq!(hsl(0.0, 1.0, 0.5), [255, 0, 0]);
+        assert_eq!(hsl(120.0, 1.0, 0.5), [0, 255, 0]);
+        assert_eq!(hsl(240.0, 1.0, 0.5), [0, 0, 255]);
+        assert_eq!(hsl(0.0, 0.0, 1.0), [255, 255, 255]);
     }
 
     #[test]

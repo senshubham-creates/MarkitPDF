@@ -27,30 +27,55 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   page, like the brush wheel in a drawing app. There is no toolbar along the
   top.
   - Tap the coloured middle to open or close it. Closed, it is a small dot.
+    It opens with a short spring, the colours and tools arriving one after
+    another.
   - Drag any part of it to move it anywhere in the window.
   - The inner disc zooms: − and +, and tap the percentage for 100%.
-  - The ring holds the tools: Merge highlights, Copy, Export, Notes (show or
-    hide the notes panel), Recent and Open.
-  - The four highlight colours (P1 to P4) sit around the outside. Tap one to
-    choose it; if text is selected, it is highlighted in that colour.
-  - Where the wheel is, whether it is open, the colour, Merge and Notes are
-    remembered the next time you open the app.
-- **Open a PDF** with the blue button or the wheel's Open tool, Ctrl+O (Cmd+O on a Mac), by dropping a
-  PDF on the window, or from the wheel's Recent tool. On Windows you can also run
+  - The ring holds the tools: Highlight (H), Underline (U), Wavy underline
+    (W), Pen (P), Text box (T), Sticky note (N) and Eraser (E).
+  - The colours sit around the outside: P1 red, P2 blue, P3 yellow, P4 grey,
+    chosen to stay apart for colour-blind eyes. "More" opens a full palette
+    (light, medium and strong shades of 24 hues, greys and earth tones).
+    Palette colours carry no priority; notes made with them are listed under
+    "Other colours".
+  - Round buttons on the left: menu (Open, Save PDF with your marks, Export
+    Markdown, Recent, Merge highlights, Show notes panel), Screenshot, Paste,
+    Copy, Redo and Undo.
+  - Where the wheel is, whether it is open, the tool, the colour, Merge and
+    Notes are remembered the next time you open the app.
+- **Open a PDF** from the wheel's menu, Ctrl+O (Cmd+O on a Mac), by dropping a
+  PDF on the window, or from Recent. On Windows you can also run
   `MarkitPDF.exe path\to\file.pdf`.
-- **Highlight**: drag across text, then pick P1, P2, P3 or P4 in the popup or
-  on the wheel, press 1 to 4, or press Enter for the wheel's colour. Highlights have no outline and the text under them stays crisp.
-- **Notes**: each highlight gets a card on the right. Type in its note box; it
-  grows as you write and saves by itself.
-- **Merge highlights**: with the wheel's Merge tool on (it turns dark), new highlights of the same priority
-  are added to the selected note (or the newest one) instead of starting a new
+- **Highlight, Underline, Wavy**: drag across text, then pick P1 to P4 (or the
+  palette colour) in the popup, press 1 to 4, or Enter for the wheel's colour.
+  Highlights have no outline and the text under them stays crisp.
+- **Pen**: draw freehand curves; strokes are smoothed.
+- **Text box**: click the page and type. Click a box to edit it, drag its edge
+  to move it. An empty box disappears.
+- **Sticky note**: click the page to drop a note icon; click the icon to open,
+  edit or delete it.
+- **Eraser**: click or drag over a mark to remove it.
+- **Paste** puts copied text into a new text box in the middle of the view
+  (Ctrl/Cmd+V does the same).
+- **Screenshot**: drag a box over the page. The picture is copied and you can
+  save it as a PNG.
+- **Undo and redo**: the wheel's buttons, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y.
+- **Save PDF with your marks** (menu) writes a copy of the PDF with
+  highlights, underlines, pen strokes and sticky notes as standard PDF
+  annotations (they show in Acrobat, Preview and browsers, and notes appear as
+  annotation comments) and text boxes as text on the page.
+- **Notes**: each highlight or underline gets a card on the right. Type in its
+  note box; it grows as you write and saves by itself.
+- **Merge highlights**: when on, new marks of the same colour and style are
+  added to the selected note (or the newest one) instead of starting a new
   note. The note shows the merged text with `[...]` between parts.
-- Click a highlight on the page to find its note, or click a note's page link
+- Click a mark on the page to find its note, or click a note's page link
   or quote to go to the page. Change a note's priority from its P label.
-- **Export** writes all notes, grouped by priority, to a `.md` file.
+- **Export Markdown** writes all notes, grouped by priority, plus text boxes
+  and sticky notes, to a `.md` file.
 - Zoom with the wheel's − and +, Ctrl/Cmd + and −, Ctrl/Cmd 0, or a pinch.
 - Copy selected text with Ctrl/Cmd+C, the popup's Copy button or the wheel's
-  Copy tool. Esc clears it.
+  Copy button. Esc clears it.
 
 Notes are saved per PDF, matched by the file's contents, so renaming or moving
 a PDF keeps its notes:
@@ -88,7 +113,8 @@ Source layout:
 - `src/pdf.rs`: loading PDFium, rendering pages, reading character positions.
 - `src/store.rs`: saving notes per PDF and the recent list.
 - `src/app.rs`: the window: pages, selection popup, notes panel.
-- `src/wheel.rs`: the round, movable tool wheel (drawing and hit testing).
+- `src/wheel.rs`: the round, movable tool wheel (drawing, animation and hit testing).
+- `src/export_pdf.rs`: saving a copy of the PDF with marks as annotations.
 
 ## What's in this first version, and what's next
 
@@ -100,10 +126,10 @@ first version. They are planned in phases:
    per-document saving, recent documents switcher, Markdown export, Windows
    and macOS builds.
 2. **Next:** search in the PDF, a sidebar with page thumbnails and an
-   outline, text boxes and area (box) highlights on the page, underline style,
-   tags on notes, Notion export (Markdown, CSV and JSON like the web app),
-   saving a copy of the PDF with highlights built in, undo, and remembering
-   the zoom level.
+   outline, area (box) highlights, tags on notes, Notion export (Markdown,
+   CSV and JSON like the web app), and remembering the zoom level. (Text
+   boxes, underline, pen, sticky notes, undo and saving a marked PDF copy are
+   now done.)
 3. **Later:** themes (light, dark, sepia, high contrast), sync between
    computers (the web app used Firebase sign-in and Postgres; a desktop app
    can sync through a small service or a shared folder), and opening PDFs

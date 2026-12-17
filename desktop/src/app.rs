@@ -3,19 +3,22 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Margin, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Vec2,
+    RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, TextureHandle, TextureOptions, Vec2,
 };
 
 use crate::composite::{self, PixelHighlight};
-use crate::model::{self, DocState, PageRect, Priority, Segment};
+use crate::model::{
+    self, DocState, Ink, Mark, MarkKind, PageRect, Priority, STICKY_SIZE, Segment, Style,
+};
 use crate::pdf::PdfDoc;
 use crate::selection;
 use crate::store::{self, RecentDoc, Settings, Store};
-use crate::wheel::{self, Action, Tool, WheelState, WheelView};
+use crate::wheel::{self, Action, Button, Tool, WheelState, WheelView};
 
 /// Egui points per PDF point at 100% zoom (PDF is 72 dpi, screens ~96).
 const BASE_SCALE: f32 = 96.0 / 72.0;
@@ -25,15 +28,23 @@ const MAX_ZOOM: f32 = 5.0;
 /// How many not-yet-rendered pages to draw per frame, to keep scrolling smooth.
 const RENDERS_PER_FRAME: usize = 2;
 const SAVE_DELAY: Duration = Duration::from_millis(400);
+/// Most undo steps kept per document.
+const MAX_UNDO: usize = 100;
+/// Pen line width, in PDF points.
+const PEN_WIDTH: f32 = 2.0;
+/// Text box font size and default width, in PDF points.
+const TEXT_SIZE: f32 = 12.0;
+const TEXT_WIDTH: f32 = 220.0;
+const BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xeb);
 
 fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
 /// Highlighter colour. The selected note's highlight is a little deeper,
-/// without changing its hue (mixing in the accent turned yellow orange).
-fn highlight_rgb(p: Priority, strong: bool) -> [u8; 3] {
-    let fill = p.fill_rgb();
+/// without changing its hue.
+fn highlight_rgb(ink: Ink, strong: bool) -> [u8; 3] {
+    let fill = ink.fill_rgb();
     if !strong {
         return fill;
     }
@@ -65,8 +76,17 @@ struct PageTexture {
     painted: Option<u64>,
 }
 
+/// Dragging out a box for a screenshot.
+#[derive(Clone, Copy, Debug, Default)]
+struct Snip {
+    /// Screen points where the drag started and where it is now.
+    drag: Option<(Pos2, Pos2)>,
+}
+
 struct OpenDoc {
     pdf: PdfDoc,
+    /// The PDF file's bytes, for "Save PDF".
+    bytes: Vec<u8>,
     doc_id: String,
     title: String,
     state: DocState,
@@ -85,12 +105,184 @@ struct OpenDoc {
     /// Scroll the notes panel to the active card, on the next frame.
     scroll_notes_to_active: bool,
     current_page: usize,
+    /// Page and page point in the middle of the view (where Paste puts text).
+    view_center: Option<(usize, [f32; 2])>,
+    undo: Vec<DocState>,
+    redo: Vec<DocState>,
+    /// The text box or sticky note being typed in.
+    editing: Option<String>,
+    /// Put the keyboard focus in the editor on the next frame.
+    focus_editor: bool,
+    /// The pen stroke being drawn: page and points.
+    stroke: Option<(usize, Vec<[f32; 2]>)>,
+    /// A text box or sticky note being dragged, and where it was grabbed.
+    moving: Option<(String, [f32; 2])>,
+    /// The eraser removed something during the current gesture.
+    erased: bool,
+    /// Set while the Screenshot button waits for a box to be dragged.
+    snip: Option<Snip>,
 }
 
 impl OpenDoc {
     fn mark_dirty(&mut self) {
         self.dirty_since.get_or_insert_with(Instant::now);
     }
+
+    /// Remembers the notes as they are now, before a change, for Undo.
+    fn checkpoint(&mut self) {
+        push_undo(&mut self.undo, &mut self.redo, self.state.clone());
+    }
+
+    /// Drops the last checkpoint when the change it was for didn't happen.
+    fn drop_checkpoint(&mut self) {
+        self.undo.pop();
+    }
+
+    fn undo(&mut self) -> bool {
+        self.finish_editing();
+        let Some(prev) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(&mut self.state, prev));
+        self.after_history_change();
+        true
+    }
+
+    fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.state, next));
+        self.after_history_change();
+        true
+    }
+
+    fn after_history_change(&mut self) {
+        self.editing = None;
+        self.moving = None;
+        self.stroke = None;
+        let exists = |id: &Option<String>, s: &DocState| {
+            id.as_deref().is_some_and(|id| s.find(id).is_some())
+        };
+        if !exists(&self.active, &self.state) {
+            self.active = None;
+        }
+        if !exists(&self.last_created, &self.state) {
+            self.last_created = None;
+        }
+        self.mark_dirty();
+    }
+
+    /// Stops typing in a text box or sticky note; an empty one is removed.
+    fn finish_editing(&mut self) {
+        let Some(id) = self.editing.take() else {
+            return;
+        };
+        let empty = self
+            .state
+            .marks
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.text())
+            .is_some_and(|t| t.trim().is_empty());
+        if empty {
+            self.state.remove(&id);
+            self.mark_dirty();
+        }
+    }
+
+    fn start_editing(&mut self, id: String) {
+        if self.editing.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.finish_editing();
+        // One undo step for each round of typing.
+        self.checkpoint();
+        self.editing = Some(id);
+        self.focus_editor = true;
+    }
+
+    /// Adds a text box with `text` at a page point and returns its id.
+    fn add_text_box(&mut self, page: usize, at: [f32; 2], text: String, ink: Ink) -> String {
+        let (page_w, page_h) = self
+            .pdf
+            .page_sizes
+            .get(page)
+            .copied()
+            .unwrap_or((600.0, 800.0));
+        let x = at[0].clamp(0.0, (page_w - 60.0).max(0.0));
+        let y = at[1].clamp(0.0, (page_h - TEXT_SIZE * 2.0).max(0.0));
+        let w = TEXT_WIDTH.min(page_w - x - 8.0).max(60.0);
+        let id = model::new_id();
+        self.state.marks.push(Mark {
+            id: id.clone(),
+            page,
+            colour: ink.accent_rgb(),
+            kind: MarkKind::TextBox {
+                rect: PageRect {
+                    x,
+                    y,
+                    w,
+                    h: TEXT_SIZE * 1.4,
+                },
+                text,
+                font_size: TEXT_SIZE,
+            },
+            created_at: model::now_string(),
+        });
+        self.mark_dirty();
+        id
+    }
+
+    /// Removes whatever is under the page point: pen strokes, text boxes,
+    /// sticky notes and highlights. Returns whether anything went.
+    fn erase_at(&mut self, page: usize, x: f32, y: f32, slop: f32) -> bool {
+        let before = (self.state.marks.len(), self.state.excerpts.len());
+        self.state.marks.retain(|m| !m.hit(page, x, y, slop));
+        let hit: Vec<String> = self
+            .state
+            .excerpts
+            .iter()
+            .filter(|e| {
+                e.segments
+                    .iter()
+                    .any(|s| s.page == page && s.rects.iter().any(|r| r.contains(x, y)))
+            })
+            .map(|e| e.id.clone())
+            .collect();
+        for id in hit {
+            self.state.remove(&id);
+            if self.active.as_deref() == Some(id.as_str()) {
+                self.active = None;
+            }
+            if self.last_created.as_deref() == Some(id.as_str()) {
+                self.last_created = None;
+            }
+        }
+        let changed = before != (self.state.marks.len(), self.state.excerpts.len());
+        if changed {
+            self.mark_dirty();
+        }
+        changed
+    }
+}
+
+fn push_undo(undo: &mut Vec<DocState>, redo: &mut Vec<DocState>, state: DocState) {
+    undo.push(state);
+    if undo.len() > MAX_UNDO {
+        undo.remove(0);
+    }
+    redo.clear();
+}
+
+/// Taking a screenshot of a box on the page: the wheel and other overlays
+/// are hidden for a frame, then the window is captured and cropped.
+enum Shot {
+    Idle,
+    /// Hide overlays this frame, and ask for the next frame to be captured.
+    Hide(Rect),
+    /// Waiting for the captured image.
+    Waiting(Rect, Arc<Mutex<Option<Arc<egui::ColorImage>>>>),
 }
 
 pub struct MarkitApp {
@@ -98,11 +290,12 @@ pub struct MarkitApp {
     recent: Vec<RecentDoc>,
     doc: Option<OpenDoc>,
     zoom: f32,
-    /// Colour, Merge highlights, notes panel and wheel position; saved.
+    /// Colour, tool, Merge highlights, notes panel and wheel position; saved.
     settings: Settings,
     wheel: WheelState,
-    /// The Recent menu opened from the wheel, at this point.
-    recent_menu: Option<Pos2>,
+    /// The wheel's menu, open next to this point.
+    menu_at: Option<Pos2>,
+    shot: Shot,
     /// Last title sent to the window, so it is only sent when it changes.
     window_title: String,
     /// One-line message in the footer, e.g. "Saved" or an error.
@@ -130,6 +323,7 @@ impl MarkitApp {
         let wheel = WheelState {
             center: settings.wheel_center.map(|[x, y]| Pos2::new(x, y)),
             open: settings.wheel_open,
+            palette_open: false,
         };
         let fatal = crate::pdf::pdfium().err().map(|e| format!("{e:#}"));
         MarkitApp {
@@ -139,7 +333,8 @@ impl MarkitApp {
             zoom: 1.0,
             settings,
             wheel,
-            recent_menu: None,
+            menu_at: None,
+            shot: Shot::Idle,
             window_title: String::new(),
             status,
             fatal,
@@ -150,6 +345,9 @@ impl MarkitApp {
     // ----- documents -------------------------------------------------------
 
     fn open_path(&mut self, path: &Path) {
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+        }
         self.save_now();
         match self.try_open(path) {
             Ok(doc) => {
@@ -165,7 +363,7 @@ impl MarkitApp {
     fn try_open(&mut self, path: &Path) -> anyhow::Result<OpenDoc> {
         let bytes = std::fs::read(path)?;
         let doc_id = store::doc_id_for(&bytes);
-        let pdf = PdfDoc::open(bytes)?;
+        let pdf = PdfDoc::open(bytes.clone())?;
         let title = pdf.title().unwrap_or_else(|| {
             path.file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -189,6 +387,7 @@ impl MarkitApp {
         }
         Ok(OpenDoc {
             pdf,
+            bytes,
             doc_id,
             title,
             state,
@@ -201,6 +400,15 @@ impl MarkitApp {
             scroll_to_page: Some(0),
             scroll_notes_to_active: false,
             current_page: 0,
+            view_center: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            editing: None,
+            focus_editor: false,
+            stroke: None,
+            moving: None,
+            erased: false,
+            snip: None,
         })
     }
 
@@ -247,11 +455,169 @@ impl MarkitApp {
         }
     }
 
+    /// Writes a copy of the PDF with every highlight, line, text box and
+    /// sticky note built in.
+    fn save_pdf_with_marks(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.finish_editing();
+        let name = format!("{} (marked).pdf", sanitize_file_name(&doc.title));
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Save PDF with your marks")
+            .set_file_name(name)
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            return;
+        };
+        let result = crate::export_pdf::with_marks(&doc.bytes, &doc.state)
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(Into::into));
+        self.status = Some(match result {
+            Ok(()) => (format!("Saved PDF to {}", path.display()), false),
+            Err(e) => (format!("Saving the PDF failed: {e:#}"), true),
+        });
+    }
+
     fn set_zoom(&mut self, z: f32) {
         self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
         if let Some(doc) = &mut self.doc {
             doc.popup_at = None;
         }
+    }
+
+    fn set_tool(&mut self, tool: Tool) {
+        self.settings.tool = tool;
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+            if !is_text_tool(tool) {
+                doc.selection = None;
+                doc.popup_at = None;
+            }
+        }
+        self.save_settings();
+    }
+
+    fn undo(&mut self) {
+        if let Some(doc) = &mut self.doc
+            && !doc.undo()
+        {
+            self.status = Some(("Nothing to undo".into(), false));
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(doc) = &mut self.doc
+            && !doc.redo()
+        {
+            self.status = Some(("Nothing to redo".into(), false));
+        }
+    }
+
+    fn copy(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &mut self.doc else { return };
+        if let Some(sel) = doc.selection {
+            let (s, e) = sel.range();
+            ctx.copy_text(selection::text_for_range(doc.pdf.chars(sel.page), s, e));
+            doc.popup_at = None;
+            self.status = Some(("Copied".into(), false));
+        }
+    }
+
+    /// Puts copied text on the page as a text box, in the middle of the view.
+    fn paste_text(&mut self, text: String) {
+        let ink = self.settings.ink;
+        let Some(doc) = &mut self.doc else { return };
+        let text = text.trim_end().to_string();
+        if text.is_empty() {
+            self.status = Some(("Nothing to paste: copy some text first".into(), false));
+            return;
+        }
+        doc.finish_editing();
+        let (page, at) = doc.view_center.unwrap_or((doc.current_page, [72.0, 72.0]));
+        let at = [at[0] - TEXT_WIDTH / 2.0, at[1]];
+        doc.checkpoint();
+        let id = doc.add_text_box(page, at, text, ink);
+        doc.editing = Some(id);
+        doc.focus_editor = true;
+        self.status = Some((
+            "Pasted as a text box. Use the Text tool to drag it.".into(),
+            false,
+        ));
+    }
+
+    fn paste_from_clipboard(&mut self) {
+        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+            Ok(text) => self.paste_text(text),
+            Err(_) => {
+                self.status = Some(("Nothing to paste: copy some text first".into(), false));
+            }
+        }
+    }
+
+    fn start_screenshot(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+            doc.selection = None;
+            doc.popup_at = None;
+            doc.snip = Some(Snip::default());
+            self.status = Some((
+                "Screenshot: drag a box over the page (Esc to cancel)".into(),
+                false,
+            ));
+        }
+    }
+
+    /// Crops the captured window to the box, copies it, and offers to save it.
+    fn finish_screenshot(&mut self, ctx: &egui::Context, image: &egui::ColorImage, rect: Rect) {
+        let [iw, ih] = image.resolution();
+        let pixels = image.pixels();
+        let ppp = iw as f32 / ctx.content_rect().width().max(1.0);
+        let px = |v: f32, max: usize| ((v * ppp).round().max(0.0) as usize).min(max);
+        let (x0, x1) = (px(rect.min.x, iw), px(rect.max.x, iw));
+        let (y0, y1) = (px(rect.min.y, ih), px(rect.max.y, ih));
+        if x1 <= x0 + 1 || y1 <= y0 + 1 {
+            return;
+        }
+        let (w, h) = (x1 - x0, y1 - y0);
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let c = pixels[y * iw + x];
+                rgba.extend_from_slice(&[c.r(), c.g(), c.b(), 255]);
+            }
+        }
+        let copied = arboard::Clipboard::new()
+            .and_then(|mut c| {
+                c.set_image(arboard::ImageData {
+                    width: w,
+                    height: h,
+                    bytes: std::borrow::Cow::Borrowed(&rgba),
+                })
+            })
+            .is_ok();
+        let name = self
+            .doc
+            .as_ref()
+            .map(|d| format!("{} screenshot.png", sanitize_file_name(&d.title)))
+            .unwrap_or_else(|| "Screenshot.png".into());
+        let saved = rfd::FileDialog::new()
+            .set_title("Save screenshot")
+            .set_file_name(name)
+            .add_filter("PNG image", &["png"])
+            .save_file()
+            .map(|path| {
+                image::save_buffer(&path, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
+                    .map(|()| path)
+            });
+        self.status = Some(match (saved, copied) {
+            (Some(Ok(path)), true) => (
+                format!("Screenshot copied and saved to {}", path.display()),
+                false,
+            ),
+            (Some(Ok(path)), false) => (format!("Screenshot saved to {}", path.display()), false),
+            (Some(Err(e)), _) => (format!("Screenshot not saved: {e}"), true),
+            (None, true) => ("Screenshot copied".into(), false),
+            (None, false) => ("Screenshot could not be copied".into(), true),
+        });
     }
 
     // ----- frame -----------------------------------------------------------
@@ -268,6 +634,7 @@ impl MarkitApp {
             self.pending_open = Some(p);
         }
 
+        let typing = ctx.text_edit_focused();
         let (open, zoom_in, zoom_out, zoom_reset, pinch) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::COMMAND, Key::O),
@@ -293,6 +660,36 @@ impl MarkitApp {
         if (pinch - 1.0).abs() > f32::EPSILON {
             self.set_zoom(self.zoom * pinch);
         }
+        if typing || self.doc.is_none() {
+            return;
+        }
+
+        // Undo, redo, paste, and one key per tool (when not typing).
+        let (undo, redo, paste, tool) = ctx.input_mut(|i| {
+            let redo = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
+                || i.consume_key(egui::Modifiers::COMMAND, Key::Y);
+            let undo = i.consume_key(egui::Modifiers::COMMAND, Key::Z);
+            let paste = i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(t) => Some(t.clone()),
+                _ => None,
+            });
+            let tool = Tool::ALL
+                .into_iter()
+                .find(|t| i.modifiers.is_none() && i.key_pressed(t.key()));
+            (undo, redo, paste, tool)
+        });
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
+        }
+        if let Some(t) = paste {
+            self.paste_text(t);
+        }
+        if let Some(t) = tool {
+            self.set_tool(t);
+        }
     }
 
     fn save_settings(&mut self) {
@@ -305,102 +702,124 @@ impl MarkitApp {
         }
     }
 
-    /// The round, movable tool wheel (replaces a toolbar along the top).
+    /// The round, movable tool wheel (there is no toolbar along the top).
     fn tool_wheel(&mut self, ui: &mut egui::Ui) {
         let view = WheelView {
             has_doc: self.doc.is_some(),
             zoom: self.zoom,
-            colour: self.settings.colour,
-            merge: self.settings.merge,
-            notes_visible: self.settings.notes_visible,
+            ink: self.settings.ink,
+            tool: self.settings.tool,
             can_copy: self.doc.as_ref().is_some_and(|d| d.selection.is_some()),
+            can_undo: self.doc.as_ref().is_some_and(|d| !d.undo.is_empty()),
+            can_redo: self.doc.as_ref().is_some_and(|d| !d.redo.is_empty()),
         };
-        let out = wheel::show(ui, &mut self.wheel, &view);
-        let dragging = ui.ctx().dragged_id().is_some();
-        let mut save = out.changed && !dragging;
-        if ui.ctx().input(|i| i.pointer.any_released()) && out.changed {
-            save = true;
-        }
+        let hidden = !matches!(self.shot, Shot::Idle);
+        let out = wheel::show(ui, &mut self.wheel, &view, hidden);
+        let mut save = out.changed && ui.ctx().dragged_id().is_none();
         match out.action {
             None => {}
             Some(Action::ZoomIn) => self.set_zoom(self.zoom * 1.2),
             Some(Action::ZoomOut) => self.set_zoom(self.zoom / 1.2),
             Some(Action::ZoomReset) => self.set_zoom(1.0),
-            Some(Action::Colour(p)) => {
-                self.settings.colour = p;
+            Some(Action::Tool(t)) => self.set_tool(t),
+            Some(Action::Ink(ink)) => {
+                self.settings.ink = ink;
                 save = true;
-                // With text selected, picking a colour highlights it.
-                if let Some(doc) = &mut self.doc
-                    && doc.selection.is_some()
-                {
-                    add_highlight(doc, p, self.settings.merge);
+                let (tool, merge) = (self.settings.tool, self.settings.merge);
+                if let Some(doc) = &mut self.doc {
+                    // With text selected, picking a colour marks it.
+                    if doc.selection.is_some() {
+                        add_highlight(doc, ink, text_style(tool), merge);
+                    }
+                    // Recolour the text box or sticky note being typed in.
+                    if let Some(id) = doc.editing.clone()
+                        && let Some(m) = doc.state.find_mark_mut(&id)
+                    {
+                        m.colour = match m.kind {
+                            MarkKind::Sticky { .. } => ink.fill_rgb(),
+                            _ => ink.accent_rgb(),
+                        };
+                        doc.mark_dirty();
+                    }
                 }
             }
-            Some(Action::Tool(Tool::Merge)) => {
-                self.settings.merge = !self.settings.merge;
-                save = true;
-            }
-            Some(Action::Tool(Tool::Notes)) => {
-                self.settings.notes_visible = !self.settings.notes_visible;
-                save = true;
-            }
-            Some(Action::Tool(Tool::Copy)) => {
-                if let Some(doc) = &mut self.doc
-                    && let Some(sel) = doc.selection
-                {
-                    let (s, e) = sel.range();
-                    ui.ctx()
-                        .copy_text(selection::text_for_range(doc.pdf.chars(sel.page), s, e));
-                    doc.popup_at = None;
-                    self.status = Some(("Copied".into(), false));
+            Some(Action::Button(b)) => match b {
+                Button::Undo => self.undo(),
+                Button::Redo => self.redo(),
+                Button::Copy => self.copy(ui.ctx()),
+                Button::Paste => self.paste_from_clipboard(),
+                Button::Screenshot => self.start_screenshot(),
+                Button::Menu => {
+                    self.menu_at = if self.menu_at.is_some() {
+                        None
+                    } else {
+                        Some(out.menu_anchor)
+                    };
                 }
-            }
-            Some(Action::Tool(Tool::Export)) => self.export_markdown(),
-            Some(Action::Tool(Tool::Open)) => self.pick_and_open(),
-            Some(Action::Tool(Tool::Recent)) => {
-                self.recent_menu = if self.recent_menu.is_some() {
-                    None
-                } else {
-                    Some(out.recent_anchor.center())
-                };
-            }
+            },
         }
         if save {
             self.save_settings();
         }
-        self.recent_menu_popup(ui.ctx(), out.center);
+        if !hidden {
+            self.wheel_menu(ui.ctx(), out.center);
+        }
     }
 
-    fn recent_menu_popup(&mut self, ctx: &egui::Context, wheel_center: Pos2) {
-        let Some(anchor) = self.recent_menu else {
+    /// The menu from the wheel's ☰ button: files, export and options.
+    fn wheel_menu(&mut self, ctx: &egui::Context, wheel_center: Pos2) {
+        let Some(anchor) = self.menu_at else {
             return;
         };
         // Open the menu on the side of the wheel with more room.
         let screen = ctx.content_rect();
         let to_right = wheel_center.x < screen.center().x;
-        let pivot = if to_right {
-            Align2::LEFT_CENTER
+        let (pivot, pos) = if to_right {
+            (
+                Align2::LEFT_CENTER,
+                Pos2::new(wheel_center.x + wheel::COLOUR_ACTIVE_OUT + 10.0, anchor.y),
+            )
         } else {
-            Align2::RIGHT_CENTER
-        };
-        let pos = if to_right {
-            Pos2::new(wheel_center.x + wheel::COLOUR_ACTIVE_OUT + 8.0, anchor.y)
-        } else {
-            Pos2::new(wheel_center.x - wheel::COLOUR_ACTIVE_OUT - 8.0, anchor.y)
+            (
+                Align2::RIGHT_CENTER,
+                Pos2::new(anchor.x - wheel::BUTTON_R - 8.0, anchor.y),
+            )
         };
         let current = self.doc.as_ref().map(|d| d.doc_id.clone());
+        let has_doc = self.doc.is_some();
         let mut close = false;
-        let area = egui::Area::new(Id::unique("recent-menu"))
+        let (mut do_open, mut do_save, mut do_export) = (false, false, false);
+        let mut settings_changed = false;
+        let area = egui::Area::new(Id::unique("wheel-menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .pivot(pivot)
             .constrain(true)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(220.0);
-                    ui.label(RichText::new("Recent PDFs").strong());
+                    ui.set_min_width(240.0);
+                    if ui.button("Open PDF…").clicked() {
+                        do_open = true;
+                    }
+                    ui.add_enabled_ui(has_doc, |ui| {
+                        if ui
+                            .button("Save PDF with your marks…")
+                            .on_hover_text(
+                                "A copy that shows your highlights, lines, text boxes and \
+                                 sticky notes in any PDF app",
+                            )
+                            .clicked()
+                        {
+                            do_save = true;
+                        }
+                        if ui.button("Export notes as Markdown…").clicked() {
+                            do_export = true;
+                        }
+                    });
+                    ui.separator();
+                    ui.weak("Recent PDFs");
                     if self.recent.is_empty() {
-                        ui.weak("No recent PDFs yet");
+                        ui.weak("None yet");
                     }
                     for r in self.recent.clone() {
                         let is_current = current.as_deref() == Some(r.doc_id.as_str());
@@ -414,11 +833,28 @@ impl MarkitApp {
                             close = true;
                         }
                     }
+                    ui.separator();
+                    settings_changed |= ui
+                        .checkbox(&mut self.settings.merge, "Merge highlights")
+                        .on_hover_text(
+                            "On: new marks of the same colour and style are added to the \
+                             selected (or newest) note instead of starting a new one.",
+                        )
+                        .changed();
+                    settings_changed |= ui
+                        .checkbox(&mut self.settings.notes_visible, "Show notes panel")
+                        .changed();
                 });
             });
-        // A press on the wheel is left to the wheel (its Recent tool toggles
+        if settings_changed {
+            self.save_settings();
+        }
+        if do_open || do_save || do_export {
+            close = true;
+        }
+        // A press on the wheel is left to the wheel (its menu button toggles
         // the menu); a press anywhere else closes it.
-        let on_wheel = |p: Pos2| p.distance(wheel_center) <= wheel::COLOUR_ACTIVE_OUT;
+        let on_wheel = |p: Pos2| p.distance(wheel_center) <= wheel::reach(true, false);
         let clicked_outside = ctx.input(|i| {
             i.pointer.any_pressed()
                 && i.pointer
@@ -427,7 +863,16 @@ impl MarkitApp {
         });
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if close || esc || clicked_outside {
-            self.recent_menu = None;
+            self.menu_at = None;
+        }
+        if do_open {
+            self.pick_and_open();
+        }
+        if do_save {
+            self.save_pdf_with_marks();
+        }
+        if do_export {
+            self.export_markdown();
         }
     }
 
@@ -452,6 +897,8 @@ impl MarkitApp {
                         "s"
                     }
                 ));
+                ui.separator();
+                ui.weak(self.settings.tool.label());
                 ui.separator();
             }
             let saving = self.doc.as_ref().is_some_and(|d| d.dirty_since.is_some());
@@ -494,7 +941,7 @@ impl MarkitApp {
             ui.add_space(12.0);
             let open =
                 egui::Button::new(RichText::new("Open PDF…").color(Color32::WHITE).size(15.0))
-                    .fill(Color32::from_rgb(0x25, 0x63, 0xeb));
+                    .fill(BLUE);
             if ui.add(open).clicked() {
                 self.pick_and_open();
             }
@@ -553,19 +1000,57 @@ impl eframe::App for MarkitApp {
         } else {
             Color32::from_gray(228)
         };
+        let mut snipped = None;
+        let tools = PageTools {
+            zoom: self.zoom,
+            merge: self.settings.merge,
+            ink: self.settings.ink,
+            tool: self.settings.tool,
+            hide_overlays: !matches!(self.shot, Shot::Idle),
+        };
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::NONE.fill(page_bg))
             .show(ui, |ui| {
-                let (zoom, merge, colour) = (self.zoom, self.settings.merge, self.settings.colour);
                 if let Some(doc) = &mut self.doc {
-                    pages_view(ui, doc, zoom, merge, colour);
+                    snipped = pages_view(ui, doc, &tools);
                 } else {
                     self.empty_state(ui);
                 }
             });
+        if let Some(rect) = snipped {
+            self.status = None;
+            self.shot = Shot::Hide(rect);
+        }
 
         // On top of everything else, and movable.
         self.tool_wheel(ui);
+
+        // Screenshot: hide overlays, capture the next frame, then crop.
+        match std::mem::replace(&mut self.shot, Shot::Idle) {
+            Shot::Idle => {}
+            Shot::Hide(rect) => {
+                let slot = Arc::new(Mutex::new(None));
+                let (s, c) = (slot.clone(), ctx.clone());
+                ctx.request_screenshot(move |img| {
+                    if let Ok(mut g) = s.lock() {
+                        *g = Some(img);
+                    }
+                    c.request_repaint();
+                });
+                ctx.request_repaint();
+                self.shot = Shot::Waiting(rect, slot);
+            }
+            Shot::Waiting(rect, slot) => {
+                let img = slot.lock().ok().and_then(|mut g| g.take());
+                match img {
+                    Some(img) => self.finish_screenshot(&ctx, &img, rect),
+                    None => {
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                        self.shot = Shot::Waiting(rect, slot);
+                    }
+                }
+            }
+        }
 
         // Autosave shortly after the last change.
         if let Some(since) = self.doc.as_ref().and_then(|d| d.dirty_since) {
@@ -582,16 +1067,59 @@ impl eframe::App for MarkitApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+        }
         self.save_now();
     }
 }
 
 // ----- pages ---------------------------------------------------------------
 
-fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colour: Priority) {
+/// What the pages need to know about the wheel.
+struct PageTools {
+    zoom: f32,
+    merge: bool,
+    ink: Ink,
+    tool: Tool,
+    /// A screenshot is being taken: draw no selection boxes or editors.
+    hide_overlays: bool,
+}
+
+/// The style a text tool marks with (other tools highlight from the popup).
+fn text_style(tool: Tool) -> Style {
+    match tool {
+        Tool::Underline => Style::Underline,
+        Tool::Wavy => Style::Wavy,
+        _ => Style::Highlight,
+    }
+}
+
+fn is_text_tool(tool: Tool) -> bool {
+    matches!(tool, Tool::Highlight | Tool::Underline | Tool::Wavy)
+}
+
+/// Points of a wavy line along `y` from `x0` to `x1`.
+fn wavy_points(x0: f32, x1: f32, y: f32, amp: f32, wavelength: f32) -> Vec<Pos2> {
+    let steps = (((x1 - x0) / wavelength) * 8.0).ceil().max(2.0) as usize;
+    (0..=steps)
+        .map(|k| {
+            let x = x0 + (x1 - x0) * k as f32 / steps as f32;
+            let phase = (x - x0) / wavelength * std::f32::consts::TAU;
+            Pos2::new(x, y + phase.sin() * amp)
+        })
+        .collect()
+}
+
+/// Draws the pages and handles everything done on them. Returns the screen
+/// rect of a finished screenshot box.
+fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option<Rect> {
     let ctx = ui.ctx().clone();
+    let zoom = tools.zoom;
     let scale = zoom * BASE_SCALE;
     let ppp = ctx.pixels_per_point();
+    let tool = tools.tool;
+    let mut snipped = None;
 
     // Layout: pages stacked vertically and centred.
     let sizes: Vec<Vec2> = doc
@@ -620,7 +1148,7 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colo
     // Keyboard shortcuts that act on the selection.
     let (copy, escape, number, enter) = ctx.input_mut(|i| {
         let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
-        let esc = i.consume_key(egui::Modifiers::NONE, Key::Escape);
+        let esc = i.key_pressed(Key::Escape);
         let num = [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
             .iter()
             .position(|k| i.key_pressed(*k) && i.modifiers.is_none());
@@ -631,6 +1159,8 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colo
     if escape {
         doc.selection = None;
         doc.popup_at = None;
+        doc.snip = None;
+        doc.finish_editing();
     }
     if let Some(sel) = doc.selection {
         if copy && !typing {
@@ -641,27 +1171,37 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colo
         if let Some(n) = number
             && !typing
         {
-            add_highlight(doc, Priority::ALL[n], merge);
+            add_highlight(doc, Priority::ALL[n].into(), text_style(tool), tools.merge);
         } else if enter && !typing {
-            // Enter highlights in the colour chosen on the wheel.
-            add_highlight(doc, colour, merge);
+            // Enter marks in the colour chosen on the wheel.
+            add_highlight(doc, tools.ink, text_style(tool), tools.merge);
         }
     }
 
     let mut rendered_this_frame = 0;
+    let mut sticky_editor: Option<(String, Pos2)> = None;
     let out = area.show_viewport(ui, |ui, viewport| {
         ui.set_min_size(Vec2::new(content_w, content_h));
         let origin = ui.max_rect().min;
         let visible = viewport.expand(400.0);
 
-        // Track the page in the middle of the view for the footer.
-        let mid = viewport.center().y;
+        // Track the page in the middle of the view for the footer, and the
+        // point there for Paste.
+        let mid = viewport.center();
         if let Some(p) = tops
             .iter()
             .zip(&sizes)
-            .position(|(t, s)| mid >= *t && mid <= t + s.y + PAGE_GAP)
+            .position(|(t, s)| mid.y >= *t && mid.y <= t + s.y + PAGE_GAP)
         {
             doc.current_page = p;
+            let left = (content_w - sizes[p].x) / 2.0;
+            doc.view_center = Some((
+                p,
+                [
+                    ((mid.x - left) / scale).clamp(0.0, doc.pdf.page_sizes[p].0),
+                    ((mid.y - tops[p]) / scale).clamp(0.0, doc.pdf.page_sizes[p].1),
+                ],
+            ));
         }
 
         for (i, (&top, &size)) in tops.iter().zip(&sizes).enumerate() {
@@ -722,9 +1262,14 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colo
             if let Some(t) = doc.textures.get_mut(&i) {
                 let px_per_pt = t.width_px as f32 / doc.pdf.page_sizes[i].0;
                 let mut hls = Vec::new();
-                for ex in &doc.state.excerpts {
+                for ex in doc
+                    .state
+                    .excerpts
+                    .iter()
+                    .filter(|e| e.style == Style::Highlight)
+                {
                     let rgb =
-                        highlight_rgb(ex.priority, doc.active.as_deref() == Some(ex.id.as_str()));
+                        highlight_rgb(ex.ink(), doc.active.as_deref() == Some(ex.id.as_str()));
                     for seg in ex.segments.iter().filter(|s| s.page == i) {
                         for r in &seg.rects {
                             hls.push(PixelHighlight {
@@ -771,9 +1316,146 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colo
                     Vec2::new(r.w, r.h) * scale,
                 )
             };
+            let pt_to_screen = |p: [f32; 2]| rect.min + Vec2::new(p[0], p[1]) * scale;
+
+            // Underlines and wavy underlines, drawn over the page.
+            for ex in doc
+                .state
+                .excerpts
+                .iter()
+                .filter(|e| e.style != Style::Highlight)
+            {
+                let active = doc.active.as_deref() == Some(ex.id.as_str());
+                let col = rgb(ex.ink().accent_rgb());
+                for seg in ex.segments.iter().filter(|s| s.page == i) {
+                    for r in &seg.rects {
+                        let sr = to_screen(r);
+                        let thick =
+                            (r.h * 0.07 * scale).clamp(1.0, 4.0) * if active { 1.6 } else { 1.0 };
+                        let y = sr.bottom() - sr.height() * 0.06;
+                        if ex.style == Style::Underline {
+                            painter.line_segment(
+                                [Pos2::new(sr.left(), y), Pos2::new(sr.right(), y)],
+                                Stroke::new(thick, col),
+                            );
+                        } else {
+                            let amp = (sr.height() * 0.09).max(1.2);
+                            let wl = (sr.height() * 0.45).max(4.0);
+                            painter.add(Shape::line(
+                                wavy_points(sr.left(), sr.right(), y, amp, wl),
+                                Stroke::new(thick, col),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // Pen strokes, text boxes and sticky notes.
+            for idx in 0..doc.state.marks.len() {
+                if doc.state.marks[idx].page != i {
+                    continue;
+                }
+                let mark_id = doc.state.marks[idx].id.clone();
+                let editing = doc.editing.as_deref() == Some(mark_id.as_str());
+                let colour = rgb(doc.state.marks[idx].colour);
+                match &mut doc.state.marks[idx].kind {
+                    MarkKind::Ink { points, width } => {
+                        let pts: Vec<Pos2> = model::smooth_points(points)
+                            .into_iter()
+                            .map(pt_to_screen)
+                            .collect();
+                        let w = (*width * scale).max(1.0);
+                        if pts.len() == 1 {
+                            painter.circle_filled(pts[0], w / 2.0, colour);
+                        } else {
+                            painter.add(Shape::line(pts, Stroke::new(w, colour)));
+                        }
+                    }
+                    MarkKind::TextBox {
+                        rect: r,
+                        text,
+                        font_size,
+                    } => {
+                        let sr = to_screen(r);
+                        let font = FontId::proportional(*font_size * scale);
+                        if editing && !tools.hide_overlays {
+                            let edit = TextEdit::multiline(text)
+                                .id(Id::unique(("text-box", mark_id.as_str())))
+                                .font(font)
+                                .text_color(colour)
+                                .frame(egui::Frame::NONE)
+                                .margin(Margin::ZERO)
+                                .desired_width(sr.width())
+                                .desired_rows(1)
+                                .hint_text("Type here…");
+                            let er = ui.put(
+                                Rect::from_min_size(
+                                    sr.min,
+                                    Vec2::new(sr.width(), sr.height().max(10.0)),
+                                ),
+                                edit,
+                            );
+                            if doc.focus_editor {
+                                er.request_focus();
+                                doc.focus_editor = false;
+                            }
+                            if er.changed() {
+                                doc.dirty_since.get_or_insert_with(Instant::now);
+                            }
+                            r.h = (er.rect.height() / scale).max(*font_size * 1.2);
+                            painter.rect_stroke(
+                                to_screen(r).expand(3.0),
+                                3.0,
+                                Stroke::new(1.0, BLUE),
+                                egui::StrokeKind::Outside,
+                            );
+                        } else {
+                            let galley = painter.layout(text.clone(), font, colour, sr.width());
+                            r.h = (galley.size().y / scale).max(*font_size * 1.2);
+                            painter.galley(sr.min, galley, colour);
+                            if tool == Tool::TextBox && !tools.hide_overlays {
+                                painter.rect_stroke(
+                                    to_screen(r).expand(3.0),
+                                    3.0,
+                                    Stroke::new(1.0, Color32::from_gray(190)),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
+                        }
+                    }
+                    MarkKind::Sticky { x, y, .. } => {
+                        let sr = to_screen(&PageRect {
+                            x: *x,
+                            y: *y,
+                            w: STICKY_SIZE,
+                            h: STICKY_SIZE,
+                        });
+                        paint_sticky(&painter, sr, colour, editing && !tools.hide_overlays);
+                        if editing {
+                            sticky_editor = Some((mark_id.clone(), sr.right_top()));
+                        }
+                    }
+                }
+            }
+            // The stroke being drawn right now.
+            if let Some((p, pts)) = &doc.stroke
+                && *p == i
+            {
+                let col = rgb(tools.ink.accent_rgb());
+                let spts: Vec<Pos2> = model::smooth_points(pts)
+                    .into_iter()
+                    .map(pt_to_screen)
+                    .collect();
+                painter.add(Shape::line(
+                    spts,
+                    Stroke::new((PEN_WIDTH * scale).max(1.0), col),
+                ));
+            }
 
             // Current selection.
-            if let Some(sel) = doc.selection.filter(|s| s.page == i) {
+            if let Some(sel) = doc.selection.filter(|s| s.page == i)
+                && !tools.hide_overlays
+            {
                 let (s, e) = sel.range();
                 for r in selection::rects_for_range(doc.pdf.chars(i), s, e) {
                     painter.rect_filled(
@@ -784,59 +1466,329 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colo
                 }
             }
 
-            // Pointer: drag to select text, click a highlight to open its note.
+            // Pointer input on the page.
             let resp = ui.interact(rect, Id::unique(("page", i)), Sense::click_and_drag());
-            let to_page = |p: Pos2| ((p - rect.min) / scale).to_pos2();
-            if resp.hovered() && !doc.pdf.chars(i).is_empty() {
-                ctx.set_cursor_icon(egui::CursorIcon::Text);
-            }
-            // A drag is only recognised after the pointer has moved a little,
-            // so start the selection where the button went down.
-            if resp.drag_started()
-                && let Some(p) = ctx
-                    .input(|i| i.pointer.press_origin())
-                    .or(resp.interact_pointer_pos())
-            {
-                let pp = to_page(p);
-                doc.popup_at = None;
-                doc.selection =
-                    selection::hit_char(doc.pdf.chars(i), pp.x, pp.y, 24.0).map(|c| Selection {
-                        page: i,
-                        anchor: c,
-                        head: c,
-                    });
-            }
-            if resp.dragged()
-                && let (Some(p), Some(sel)) = (resp.interact_pointer_pos(), doc.selection.as_mut())
-                && sel.page == i
-            {
-                let pp = to_page(p);
-                if let Some(c) = selection::hit_char(doc.pdf.chars(i), pp.x, pp.y, f32::INFINITY) {
-                    sel.head = c;
+            let to_page = |p: Pos2| {
+                let v = (p - rect.min) / scale;
+                [v.x, v.y]
+            };
+            let press = ctx
+                .input(|inp| inp.pointer.press_origin())
+                .or(resp.interact_pointer_pos());
+            // (id, is a pen stroke) of the mark under the pointer.
+            let hover_mark = resp
+                .hover_pos()
+                .and_then(|p| {
+                    let pp = to_page(p);
+                    doc.state.hit_mark(i, pp[0], pp[1], 3.0)
+                })
+                .map(|m| (m.id.clone(), matches!(m.kind, MarkKind::Ink { .. })));
+
+            if let Some(snip) = &mut doc.snip {
+                // Screenshot: drag a box.
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
-                // Keep scrolling while dragging near the edge of the view.
-                ui.scroll_to_rect(Rect::from_center_size(p, Vec2::splat(40.0)), None);
+                if resp.drag_started()
+                    && let Some(p) = press
+                {
+                    snip.drag = Some((p, p));
+                }
+                if resp.dragged()
+                    && let (Some(p), Some(d)) = (resp.interact_pointer_pos(), snip.drag.as_mut())
+                {
+                    d.1 = p;
+                }
+                if resp.drag_stopped()
+                    && let Some((a, b)) = snip.drag
+                {
+                    let r = Rect::from_two_pos(a, b);
+                    if r.width() > 4.0 && r.height() > 4.0 {
+                        snipped = Some(r);
+                    }
+                    doc.snip = None;
+                }
+                continue;
             }
-            if resp.drag_stopped()
-                && let (Some(sel), Some(p)) = (doc.selection, resp.interact_pointer_pos())
-            {
-                let (s, e) = sel.range();
-                if selection::text_for_range(doc.pdf.chars(i), s, e).is_empty() {
-                    doc.selection = None;
-                } else {
-                    doc.popup_at = Some(p + Vec2::new(0.0, 12.0));
+
+            match tool {
+                Tool::Highlight | Tool::Underline | Tool::Wavy => {
+                    if resp.hovered() {
+                        let icon = if hover_mark.as_ref().is_some_and(|(_, ink)| !ink) {
+                            egui::CursorIcon::PointingHand
+                        } else if doc.pdf.chars(i).is_empty() {
+                            egui::CursorIcon::Default
+                        } else {
+                            egui::CursorIcon::Text
+                        };
+                        ctx.set_cursor_icon(icon);
+                    }
+                    // A drag is only recognised after the pointer has moved a little,
+                    // so start the selection where the button went down.
+                    if resp.drag_started()
+                        && let Some(p) = press
+                    {
+                        let pp = to_page(p);
+                        doc.finish_editing();
+                        doc.popup_at = None;
+                        doc.selection = selection::hit_char(doc.pdf.chars(i), pp[0], pp[1], 24.0)
+                            .map(|c| Selection {
+                                page: i,
+                                anchor: c,
+                                head: c,
+                            });
+                    }
+                    if resp.dragged()
+                        && let (Some(p), Some(sel)) =
+                            (resp.interact_pointer_pos(), doc.selection.as_mut())
+                        && sel.page == i
+                    {
+                        let pp = to_page(p);
+                        if let Some(c) =
+                            selection::hit_char(doc.pdf.chars(i), pp[0], pp[1], f32::INFINITY)
+                        {
+                            sel.head = c;
+                        }
+                        // Keep scrolling while dragging near the edge of the view.
+                        ui.scroll_to_rect(Rect::from_center_size(p, Vec2::splat(40.0)), None);
+                    }
+                    if resp.drag_stopped()
+                        && let (Some(sel), Some(p)) = (doc.selection, resp.interact_pointer_pos())
+                    {
+                        let (s, e) = sel.range();
+                        if selection::text_for_range(doc.pdf.chars(i), s, e).is_empty() {
+                            doc.selection = None;
+                        } else {
+                            doc.popup_at = Some(p + Vec2::new(0.0, 12.0));
+                        }
+                    }
+                    if resp.clicked()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        doc.selection = None;
+                        doc.popup_at = None;
+                        // A text box or sticky note opens for typing.
+                        if let Some((id, false)) = hover_mark.clone() {
+                            doc.start_editing(id);
+                        } else {
+                            doc.finish_editing();
+                            let hit = doc.state.hit_test(i, pp[0], pp[1]).map(|e| e.id.clone());
+                            doc.scroll_notes_to_active = hit.is_some();
+                            doc.active = hit;
+                        }
+                    }
+                }
+                Tool::Pen => {
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
+                    if resp.drag_started()
+                        && let Some(p) = press
+                    {
+                        doc.finish_editing();
+                        doc.stroke = Some((i, vec![to_page(p)]));
+                    }
+                    if resp.dragged()
+                        && let (Some(p), Some((sp, pts))) =
+                            (resp.interact_pointer_pos(), doc.stroke.as_mut())
+                        && *sp == i
+                    {
+                        let (pw, ph) = doc.pdf.page_sizes[i];
+                        let pp = to_page(p);
+                        pts.push([pp[0].clamp(0.0, pw), pp[1].clamp(0.0, ph)]);
+                    }
+                    if resp.drag_stopped()
+                        && let Some((sp, pts)) = doc.stroke.take()
+                    {
+                        let points = model::thin_points(&pts, 0.8);
+                        if !points.is_empty() {
+                            doc.checkpoint();
+                            doc.state.marks.push(Mark {
+                                id: model::new_id(),
+                                page: sp,
+                                colour: tools.ink.accent_rgb(),
+                                kind: MarkKind::Ink {
+                                    points,
+                                    width: PEN_WIDTH,
+                                },
+                                created_at: model::now_string(),
+                            });
+                            doc.mark_dirty();
+                        }
+                    }
+                    if resp.clicked()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        // A tap draws a dot.
+                        doc.finish_editing();
+                        doc.checkpoint();
+                        doc.state.marks.push(Mark {
+                            id: model::new_id(),
+                            page: i,
+                            colour: tools.ink.accent_rgb(),
+                            kind: MarkKind::Ink {
+                                points: vec![to_page(p)],
+                                width: PEN_WIDTH,
+                            },
+                            created_at: model::now_string(),
+                        });
+                        doc.mark_dirty();
+                    }
+                }
+                Tool::TextBox | Tool::Sticky => {
+                    let want_sticky = tool == Tool::Sticky;
+                    let movable = |state: &DocState, id: &str| {
+                        state.marks.iter().any(|m| {
+                            m.id == id
+                                && matches!(
+                                    (&m.kind, want_sticky),
+                                    (MarkKind::TextBox { .. }, false)
+                                        | (MarkKind::Sticky { .. }, true)
+                                )
+                        })
+                    };
+                    let over = hover_mark
+                        .as_ref()
+                        .is_some_and(|(id, _)| movable(&doc.state, id));
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(if over {
+                            egui::CursorIcon::Grab
+                        } else if want_sticky {
+                            egui::CursorIcon::Cell
+                        } else {
+                            egui::CursorIcon::Text
+                        });
+                    }
+                    // Drag a box or note to move it.
+                    if resp.drag_started()
+                        && let Some(p) = press
+                    {
+                        let pp = to_page(p);
+                        let grabbed = doc
+                            .state
+                            .hit_mark(i, pp[0], pp[1], 3.0)
+                            .filter(|m| movable(&doc.state, &m.id))
+                            .map(|m| {
+                                let origin = match &m.kind {
+                                    MarkKind::TextBox { rect: r, .. } => [r.x, r.y],
+                                    MarkKind::Sticky { x, y, .. } => [*x, *y],
+                                    MarkKind::Ink { .. } => [0.0, 0.0],
+                                };
+                                (m.id.clone(), [pp[0] - origin[0], pp[1] - origin[1]])
+                            });
+                        if let Some(g) = grabbed {
+                            doc.checkpoint();
+                            doc.moving = Some(g);
+                        }
+                    }
+                    if resp.dragged()
+                        && let (Some(p), Some((id, grab))) =
+                            (resp.interact_pointer_pos(), doc.moving.clone())
+                    {
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                        let pp = to_page(p);
+                        let (pw, ph) = doc.pdf.page_sizes[i];
+                        if let Some(m) = doc.state.find_mark_mut(&id) {
+                            let nx = (pp[0] - grab[0]).clamp(0.0, (pw - 10.0).max(0.0));
+                            let ny = (pp[1] - grab[1]).clamp(0.0, (ph - 10.0).max(0.0));
+                            match &mut m.kind {
+                                MarkKind::TextBox { rect: r, .. } => {
+                                    r.x = nx;
+                                    r.y = ny;
+                                }
+                                MarkKind::Sticky { x, y, .. } => {
+                                    *x = nx;
+                                    *y = ny;
+                                }
+                                MarkKind::Ink { .. } => {}
+                            }
+                        }
+                        doc.mark_dirty();
+                    }
+                    if resp.drag_stopped() {
+                        doc.moving = None;
+                    }
+                    if resp.clicked()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        if let Some((id, _)) = hover_mark.clone().filter(|(_, ink)| !ink) {
+                            // Open an existing text box or note.
+                            doc.start_editing(id);
+                        } else if doc.editing.is_some() {
+                            // A click outside just stops typing.
+                            doc.finish_editing();
+                        } else if want_sticky {
+                            doc.checkpoint();
+                            let id = model::new_id();
+                            let half = STICKY_SIZE / 2.0;
+                            doc.state.marks.push(Mark {
+                                id: id.clone(),
+                                page: i,
+                                colour: tools.ink.fill_rgb(),
+                                kind: MarkKind::Sticky {
+                                    x: pp[0] - half,
+                                    y: pp[1] - half,
+                                    text: String::new(),
+                                },
+                                created_at: model::now_string(),
+                            });
+                            doc.mark_dirty();
+                            doc.editing = Some(id);
+                            doc.focus_editor = true;
+                        } else {
+                            doc.checkpoint();
+                            let at = [pp[0], pp[1] - TEXT_SIZE * 0.7];
+                            let id = doc.add_text_box(i, at, String::new(), tools.ink);
+                            doc.editing = Some(id);
+                            doc.focus_editor = true;
+                        }
+                    }
+                }
+                Tool::Eraser => {
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
+                    let slop = 4.0 / zoom;
+                    if resp.drag_started() {
+                        doc.finish_editing();
+                        doc.checkpoint();
+                        doc.erased = false;
+                        if let Some(p) = press {
+                            let pp = to_page(p);
+                            doc.erased |= doc.erase_at(i, pp[0], pp[1], slop);
+                        }
+                    }
+                    if resp.dragged()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        doc.erased |= doc.erase_at(i, pp[0], pp[1], slop);
+                    }
+                    if resp.drag_stopped() && !doc.erased {
+                        doc.drop_checkpoint();
+                    }
+                    if resp.clicked()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        doc.finish_editing();
+                        doc.checkpoint();
+                        let pp = to_page(p);
+                        if !doc.erase_at(i, pp[0], pp[1], slop) {
+                            doc.drop_checkpoint();
+                        }
+                    }
                 }
             }
-            if resp.clicked()
-                && let Some(p) = resp.interact_pointer_pos()
-            {
-                let pp = to_page(p);
-                doc.selection = None;
-                doc.popup_at = None;
-                let hit = doc.state.hit_test(i, pp.x, pp.y).map(|e| e.id.clone());
-                doc.scroll_notes_to_active = hit.is_some();
-                doc.active = hit;
-            }
+        }
+
+        // Screenshot box being dragged.
+        if let Some(Snip { drag: Some((a, b)) }) = doc.snip {
+            let r = Rect::from_two_pos(a, b);
+            let p = ui.painter();
+            p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(37, 99, 235, 30));
+            p.rect_stroke(r, 0.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Middle);
         }
     });
 
@@ -852,14 +1804,123 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, merge: bool, colo
         bottom > view.start - 3000.0 && top < view.end + 3000.0
     });
 
-    selection_popup(&ctx, doc, merge, colour);
+    if !tools.hide_overlays {
+        if let Some((id, at)) = sticky_editor {
+            sticky_note_editor(&ctx, doc, &id, at);
+        }
+        selection_popup(&ctx, doc, tools);
+    }
+    snipped
 }
 
-fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, merge: bool, colour: Priority) {
+/// A sticky note's icon: a square note with a folded corner and lines.
+fn paint_sticky(painter: &egui::Painter, r: Rect, colour: Color32, open: bool) {
+    let fold = r.width() * 0.3;
+    painter.rect_filled(
+        r.translate(Vec2::new(1.0, 2.0)),
+        2.0,
+        Color32::from_black_alpha(50),
+    );
+    let body = vec![
+        r.left_top(),
+        r.right_top(),
+        Pos2::new(r.right(), r.bottom() - fold),
+        Pos2::new(r.right() - fold, r.bottom()),
+        r.left_bottom(),
+    ];
+    let edge = if open {
+        Stroke::new(2.0, BLUE)
+    } else {
+        Stroke::new(1.0, Color32::from_black_alpha(90))
+    };
+    painter.add(Shape::convex_polygon(body, colour, edge));
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(r.right(), r.bottom() - fold),
+            Pos2::new(r.right() - fold, r.bottom() - fold),
+            Pos2::new(r.right() - fold, r.bottom()),
+        ],
+        colour.gamma_multiply(0.75),
+        Stroke::new(1.0, Color32::from_black_alpha(90)),
+    ));
+    for k in 0..3 {
+        let y = r.top() + r.height() * (0.25 + 0.18 * k as f32);
+        let x1 = if k == 2 {
+            r.right() - fold - 2.0
+        } else {
+            r.right() - r.width() * 0.18
+        };
+        painter.line_segment(
+            [Pos2::new(r.left() + r.width() * 0.18, y), Pos2::new(x1, y)],
+            Stroke::new((r.height() * 0.05).max(1.0), Color32::from_black_alpha(110)),
+        );
+    }
+}
+
+/// The open sticky note: a small card next to its icon to type in.
+fn sticky_note_editor(ctx: &egui::Context, doc: &mut OpenDoc, id: &str, at: Pos2) {
+    let Some(idx) = doc.state.marks.iter().position(|m| m.id == id) else {
+        return;
+    };
+    let colour = doc.state.marks[idx].colour;
+    let focus = std::mem::take(&mut doc.focus_editor);
+    let mut delete = false;
+    let mut done = false;
+    let mut changed = false;
+    egui::Area::new(Id::unique(("sticky-editor", id)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at + Vec2::new(8.0, 0.0))
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style())
+                .fill(rgb(colour))
+                .show(ui, |ui| {
+                    ui.set_width(240.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Sticky note").strong().color(Color32::BLACK));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Done").clicked() {
+                                done = true;
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                delete = true;
+                            }
+                        });
+                    });
+                    if let MarkKind::Sticky { text, .. } = &mut doc.state.marks[idx].kind {
+                        let r = ui.add(
+                            TextEdit::multiline(text)
+                                .hint_text("Write a note…")
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY)
+                                .text_color(Color32::BLACK)
+                                .background_color(Color32::from_white_alpha(150)),
+                        );
+                        if focus {
+                            r.request_focus();
+                        }
+                        changed = r.changed();
+                    }
+                });
+        });
+    if changed {
+        doc.mark_dirty();
+    }
+    if delete {
+        doc.state.remove(id);
+        doc.editing = None;
+        doc.mark_dirty();
+    } else if done {
+        doc.finish_editing();
+    }
+}
+
+fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, tools: &PageTools) {
     let (Some(pos), Some(sel)) = (doc.popup_at, doc.selection) else {
         return;
     };
-    let mut chosen: Option<Priority> = None;
+    let style = text_style(tools.tool);
+    let mut chosen: Option<Ink> = None;
     let mut copy = false;
     egui::Area::new(Id::unique("selection-popup"))
         .order(egui::Order::Foreground)
@@ -868,25 +1929,31 @@ fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, merge: bool, colour: 
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.weak("Highlight");
-                    for (n, p) in Priority::ALL.into_iter().enumerate() {
+                    ui.weak(style.label());
+                    let mut inks: Vec<Ink> = Priority::ALL.into_iter().map(Ink::from).collect();
+                    if matches!(tools.ink, Ink::Custom(_)) {
+                        inks.push(tools.ink);
+                    }
+                    for (n, ink) in inks.into_iter().enumerate() {
                         // The wheel's colour is outlined: Enter picks it.
                         let b = egui::Button::new(
-                            RichText::new(p.short()).color(Color32::BLACK).strong(),
+                            RichText::new(ink.short()).color(Color32::BLACK).strong(),
                         )
-                        .fill(rgb(p.fill_rgb()))
-                        .stroke(if p == colour {
-                            Stroke::new(2.0, rgb(p.accent_rgb()))
+                        .fill(rgb(ink.fill_rgb()))
+                        .stroke(if ink == tools.ink {
+                            Stroke::new(2.0, rgb(ink.accent_rgb()))
                         } else {
                             Stroke::NONE
                         });
-                        let hint = if p == colour {
-                            format!("{} (key {} or Enter)", p.label(), n + 1)
-                        } else {
-                            format!("{} (key {})", p.label(), n + 1)
-                        };
+                        let mut hint = ink.label();
+                        if n < 4 {
+                            hint.push_str(&format!(" (key {})", n + 1));
+                        }
+                        if ink == tools.ink {
+                            hint.push_str(" (Enter)");
+                        }
                         if ui.add(b).on_hover_text(hint).clicked() {
-                            chosen = Some(p);
+                            chosen = Some(ink);
                         }
                     }
                     ui.separator();
@@ -902,12 +1969,12 @@ fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, merge: bool, colour: 
         ctx.copy_text(text);
         doc.popup_at = None;
     }
-    if let Some(p) = chosen {
-        add_highlight(doc, p, merge);
+    if let Some(ink) = chosen {
+        add_highlight(doc, ink, style, tools.merge);
     }
 }
 
-fn add_highlight(doc: &mut OpenDoc, priority: Priority, merge: bool) {
+fn add_highlight(doc: &mut OpenDoc, ink: Ink, style: Style, merge: bool) {
     let Some(sel) = doc.selection.take() else {
         return;
     };
@@ -938,9 +2005,10 @@ fn add_highlight(doc: &mut OpenDoc, priority: Priority, merge: bool) {
     } else {
         None
     };
+    doc.checkpoint();
     let id = doc
         .state
-        .add_highlight(segment, priority, target.as_deref(), &now);
+        .add_highlight(segment, ink, style, target.as_deref(), &now);
     doc.last_created = Some(id.clone());
     doc.active = Some(id);
     doc.scroll_notes_to_active = true;
@@ -958,13 +2026,19 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
     ui.add_space(4.0);
     if doc.state.excerpts.is_empty() {
         ui.add_space(12.0);
-        ui.weak("Select text on a page, then pick P1–P4 to highlight it. Your note for each highlight appears here and saves as you type.");
+        ui.weak(
+            "Select text on a page, then pick a colour to highlight or underline it. \
+             Your note for each one appears here and saves as you type.",
+        );
         return;
     }
 
     let mut delete: Option<String> = None;
     let mut goto: Option<(String, usize)> = None;
     let mut changed = false;
+    // The notes before this frame's change, for Undo.
+    let mut before: Option<DocState> = None;
+    let snapshot = doc.state.clone();
     let scroll_to_active = std::mem::take(&mut doc.scroll_notes_to_active);
     let dark = ui.visuals().dark_mode;
 
@@ -977,7 +2051,8 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                 let Some(ex) = doc.state.find_mut(&id) else {
                     continue;
                 };
-                let accent = rgb(ex.priority.accent_rgb());
+                let ink = ex.ink();
+                let accent = rgb(ink.accent_rgb());
                 let card_bg = if dark {
                     Color32::from_gray(if is_active { 52 } else { 38 })
                 } else if is_active {
@@ -1002,21 +2077,31 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                 let card = frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let mut p = ex.priority;
+                        let mut choice = ex.priority;
+                        let label = match ex.priority {
+                            Some(p) => p.label().to_string(),
+                            None => "No priority".into(),
+                        };
                         egui::ComboBox::from_id_salt(("prio", &id))
-                            .selected_text(RichText::new(p.label()).color(accent).strong())
+                            .selected_text(RichText::new(label).color(accent).strong())
                             .width(120.0)
                             .show_ui(ui, |ui| {
                                 for opt in Priority::ALL {
                                     ui.selectable_value(
-                                        &mut p,
-                                        opt,
+                                        &mut choice,
+                                        Some(opt),
                                         RichText::new(opt.label()).color(rgb(opt.accent_rgb())),
                                     );
                                 }
+                                ui.selectable_value(&mut choice, None, "No priority");
                             });
-                        if p != ex.priority {
-                            ex.priority = p;
+                        if choice != ex.priority {
+                            before.get_or_insert_with(|| snapshot.clone());
+                            match choice {
+                                Some(p) => ex.set_ink(Ink::Priority(p)),
+                                // Keep the colour it has, without a priority.
+                                None => ex.set_ink(Ink::Custom(ink.fill_rgb())),
+                            }
                             ex.updated_at = model::now_string();
                             changed = true;
                         }
@@ -1030,14 +2115,17 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .small_button("Delete")
-                                .on_hover_text("Delete highlight and note")
+                                .on_hover_text("Delete this mark and its note")
                                 .clicked()
                             {
                                 delete = Some(id.clone());
                             }
                         });
                     });
-                    let quote = ex.merged_text();
+                    let mut quote = ex.merged_text();
+                    if ex.style != Style::Highlight {
+                        quote = format!("{} · {quote}", ex.style.label());
+                    }
                     let quote_label = egui::Label::new(
                         RichText::new(truncate(&quote, 320))
                             .italics()
@@ -1058,12 +2146,14 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                         .desired_rows(1)
                         .desired_width(f32::INFINITY);
                     let r = ui.add(edit);
+                    if r.gained_focus() {
+                        // One undo step for each round of typing in a note.
+                        before.get_or_insert_with(|| snapshot.clone());
+                        goto = goto.take().or(Some((id.clone(), usize::MAX)));
+                    }
                     if r.changed() {
                         ex.updated_at = model::now_string();
                         changed = true;
-                    }
-                    if r.gained_focus() {
-                        goto = goto.take().or(Some((id.clone(), usize::MAX)));
                     }
                 });
                 // Accent strip on the left edge of the card.
@@ -1095,6 +2185,7 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
         }
     }
     if let Some(id) = delete {
+        before.get_or_insert_with(|| snapshot.clone());
         doc.state.remove(&id);
         if doc.active.as_deref() == Some(id.as_str()) {
             doc.active = None;
@@ -1103,6 +2194,9 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
             doc.last_created = None;
         }
         changed = true;
+    }
+    if let Some(b) = before {
+        push_undo(&mut doc.undo, &mut doc.redo, b);
     }
     if changed {
         doc.mark_dirty();
@@ -1154,5 +2248,24 @@ mod tests {
     fn file_names_are_safe_on_windows_and_mac() {
         assert_eq!(sanitize_file_name("a/b:c*?"), "a_b_c__");
         assert_eq!(sanitize_file_name("..."), "MarkitPDF");
+    }
+
+    #[test]
+    fn wavy_line_spans_the_width() {
+        let pts = wavy_points(10.0, 50.0, 100.0, 2.0, 8.0);
+        assert_eq!(pts.first().unwrap().x, 10.0);
+        assert!((pts.last().unwrap().x - 50.0).abs() < 1e-3);
+        assert!(pts.iter().all(|p| (p.y - 100.0).abs() <= 2.0 + 1e-3));
+        assert!(pts.iter().any(|p| p.y > 101.5) && pts.iter().any(|p| p.y < 98.5));
+    }
+
+    #[test]
+    fn undo_history_is_capped_and_new_changes_clear_redo() {
+        let (mut undo, mut redo) = (Vec::new(), vec![DocState::new()]);
+        for _ in 0..MAX_UNDO + 5 {
+            push_undo(&mut undo, &mut redo, DocState::new());
+        }
+        assert_eq!(undo.len(), MAX_UNDO);
+        assert!(redo.is_empty());
     }
 }
