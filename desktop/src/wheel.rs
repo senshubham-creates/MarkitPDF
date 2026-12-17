@@ -34,6 +34,8 @@ pub const COLOUR_ACTIVE_OUT: f32 = 153.0;
 pub const CLOSED_R: f32 = 31.0;
 /// Space kept between the wheel and the window edge.
 const EDGE: f32 = 6.0;
+/// How long opening or closing takes.
+const OPEN_SECS: f32 = 0.34;
 /// Gap between two colour arcs, in radians.
 const COLOUR_GAP: f32 = 0.05;
 
@@ -235,7 +237,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut WheelState, view: &WheelView) -> Whee
     let bounds = ctx.content_rect();
     let id = Id::unique("tool-wheel");
 
-    let t = ctx.animate_bool_with_time(id.with("open"), state.open, 0.16);
+    let t = ctx.animate_bool_with_time(id.with("open"), state.open, OPEN_SECS);
     let radius = CLOSED_R + (COLOUR_ACTIVE_OUT - CLOSED_R) * t;
     let start = state
         .center
@@ -396,6 +398,21 @@ fn tool_label(t: Tool, view: &WheelView) -> &'static str {
     }
 }
 
+/// Progress of a part of the animation that runs while `t` goes from `from`
+/// to `to`, smoothed at both ends.
+fn phase(t: f32, from: f32, to: f32) -> f32 {
+    let x = ((t - from) / (to - from)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Ease out with a small overshoot (about 4%), so the wheel lands softly.
+fn soft_back_out(x: f32) -> f32 {
+    let c1 = 0.9;
+    let c3 = c1 + 1.0;
+    let y = x - 1.0;
+    1.0 + c3 * y * y * y + c1 * y * y
+}
+
 fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<Part>) {
     let colour = view.colour;
     let fill = rgb(colour.fill_rgb());
@@ -405,7 +422,8 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
         // Closed: a small white disc with the colour in the middle and the
         // four colours as a thin band around it.
         let mut p = painter.clone();
-        p.set_opacity(1.0 - t);
+        // The dot fades quickly while the open wheel grows out of it.
+        p.set_opacity(1.0 - phase(t, 0.0, 0.35));
         shadow(&p, c, CLOSED_R, 1.0);
         p.circle_filled(c, CLOSED_R, RING_BG);
         for (i, pr) in Priority::ALL.into_iter().enumerate() {
@@ -441,10 +459,11 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
         return;
     }
 
-    // Open: grows out from the middle.
+    // Open: grows out from the middle with a soft overshoot, then the tools
+    // and colours appear one after another, clockwise.
     let mut p = painter.clone();
-    p.set_opacity(t);
-    let k = CLOSED_R / RING_R + (1.0 - CLOSED_R / RING_R) * t;
+    p.set_opacity(phase(t, 0.0, 0.4));
+    let k = CLOSED_R / RING_R + (1.0 - CLOSED_R / RING_R) * soft_back_out(phase(t, 0.0, 0.8));
     let r = |v: f32| v * k;
 
     shadow(&p, c, r(RING_R), 1.0);
@@ -452,7 +471,14 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
     // Colour arcs around the outside.
     for (i, pr) in Priority::ALL.into_iter().enumerate() {
         let a = colour_angle(i);
-        let w = PI / 4.0 - COLOUR_GAP;
+        let grow = phase(t, 0.2 + 0.08 * i as f32, 0.75 + 0.08 * i as f32);
+        if grow <= 0.0 {
+            continue;
+        }
+        let mut p = p.clone();
+        p.multiply_opacity(grow);
+        // Each arc sweeps open from its middle.
+        let w = (PI / 4.0 - COLOUR_GAP) * egui::emath::easing::cubic_out(grow);
         let active = pr == colour;
         let is_hover = hovered == Some(Part::Colour(pr));
         let out = if active || is_hover {
@@ -499,6 +525,8 @@ fn paint(painter: &Painter, c: Pos2, t: f32, view: &WheelView, hovered: Option<P
     let slice = TAU / n as f32;
     for (i, tool) in Tool::ALL.into_iter().enumerate() {
         let a = tool_angle(i);
+        let mut p = p.clone();
+        p.multiply_opacity(phase(t, 0.25 + 0.06 * i as f32, 0.6 + 0.06 * i as f32));
         let enabled = view.tool_enabled(tool);
         let is_on = tool == Tool::Merge && view.merge;
         let is_hover = hovered == Some(Part::Tool(tool)) && enabled;

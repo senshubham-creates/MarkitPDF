@@ -36,23 +36,25 @@ impl Priority {
         }
     }
 
-    /// Fill colour of the highlight (RGB), same palette as the web app.
+    /// Fill colour of the highlight (RGB). Red, blue, yellow and purple
+    /// differ in hue *and* lightness, so they stay apart for common kinds of
+    /// colour blindness too; the P number is also always shown with them.
     pub fn fill_rgb(self) -> [u8; 3] {
         match self {
-            Priority::P1 => [0xfe, 0xca, 0xca],
-            Priority::P2 => [0xfe, 0xd7, 0xaa],
-            Priority::P3 => [0xfe, 0xf0, 0x8a],
-            Priority::P4 => [0xbb, 0xf7, 0xd0],
+            Priority::P1 => [0xff, 0x8a, 0x8a],
+            Priority::P2 => [0x9c, 0xc4, 0xff],
+            Priority::P3 => [0xff, 0xe8, 0x4d],
+            Priority::P4 => [0xd6, 0xb0, 0xff],
         }
     }
 
     /// Stronger accent colour, used for labels and the note card strip.
     pub fn accent_rgb(self) -> [u8; 3] {
         match self {
-            Priority::P1 => [0xef, 0x44, 0x44],
-            Priority::P2 => [0xf9, 0x73, 0x16],
-            Priority::P3 => [0xca, 0x8a, 0x04],
-            Priority::P4 => [0x16, 0xa3, 0x4a],
+            Priority::P1 => [0xe1, 0x1d, 0x2e],
+            Priority::P2 => [0x1d, 0x5b, 0xd8],
+            Priority::P3 => [0xc2, 0x8a, 0x00],
+            Priority::P4 => [0x7e, 0x22, 0xce],
         }
     }
 }

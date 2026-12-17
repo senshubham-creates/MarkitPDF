@@ -30,14 +30,14 @@ fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// Highlighter colour. The selected note's highlight is a little deeper.
+/// Highlighter colour. The selected note's highlight is a little deeper,
+/// without changing its hue (mixing in the accent turned yellow orange).
 fn highlight_rgb(p: Priority, strong: bool) -> [u8; 3] {
     let fill = p.fill_rgb();
     if !strong {
         return fill;
     }
-    let accent = p.accent_rgb();
-    std::array::from_fn(|i| ((fill[i] as u16 * 3 + accent[i] as u16) / 4) as u8)
+    fill.map(|v| (v as u16 * 88 / 100) as u8)
 }
 
 /// A text selection on one page, as character indexes.
