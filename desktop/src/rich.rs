@@ -441,6 +441,9 @@ pub struct Look {
     pub faint: Color32,
     pub accent: Color32,
     pub highlight: Color32,
+    /// Leave out the marks (`#`, `**`…) and show only the styled text, for
+    /// text that isn't being edited.
+    pub hide_marks: bool,
 }
 
 /// Lays out a note's text with its formatting. Every character of `text`
@@ -467,7 +470,7 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
         };
         let chars: Vec<char> = line.chars().collect();
         // Heading marks.
-        if plen > 0 {
+        if plen > 0 && !look.hide_marks {
             let s: String = chars[..plen].iter().collect();
             job.append(&s, 0.0, faint(size * 0.7));
         }
@@ -542,7 +545,9 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
                 });
             if let Some(m) = mark {
                 flush(&mut run, &mut job, bold, italic, under, hl);
-                job.append(m, 0.0, faint(size * 0.75));
+                if !look.hide_marks {
+                    job.append(m, 0.0, faint(size * 0.75));
+                }
                 match m {
                     "**" => bold = !bold,
                     "++" => under = !under,
@@ -638,6 +643,29 @@ pub enum List {
 }
 
 impl List {
+    pub const ALL: [List; 3] = [List::Dot, List::Dash, List::Number];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            List::Dot => "• Bullets",
+            List::Dash => "– Dashes",
+            List::Number => "1. Numbers",
+        }
+    }
+
+    /// The list a line belongs to (after any heading mark).
+    pub fn of_line(line: &str) -> Option<List> {
+        let (_, plen) = Block::of_line(line);
+        let rest: String = line.chars().skip(plen).collect();
+        if rest.starts_with("• ") {
+            Some(List::Dot)
+        } else if rest.starts_with("- ") {
+            Some(List::Dash)
+        } else {
+            numbered(&rest).map(|_| List::Number)
+        }
+    }
+
     fn mark(self) -> &'static str {
         match self {
             List::Dot => "• ",
@@ -686,6 +714,64 @@ pub fn toggle_list(text: &mut String, a: usize, b: usize, kind: List) -> isize {
         }
     }
     shift
+}
+
+/// Makes the line(s) of `a..b` a list of `kind`, or plain lines for
+/// `None`, whatever they were before. Returns how far the cursor moves.
+pub fn set_list(text: &mut String, a: usize, b: usize, kind: Option<List>) -> isize {
+    let mut shift = 0isize;
+    let starts = line_starts(text, a, b);
+    for (n, start) in starts.iter().enumerate().rev() {
+        let line = text[byte_at(text, *start)..]
+            .split('\n')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let (_, plen) = Block::of_line(&line);
+        let at = start + plen;
+        let rest: String = line.chars().skip(plen).collect();
+        let old = match List::of_line(&line) {
+            Some(List::Number) => numbered(&rest).unwrap_or(0),
+            Some(_) => 2,
+            None => 0,
+        };
+        let new = match kind {
+            Some(List::Number) => format!("{}. ", n + 1),
+            Some(k) => k.mark().to_string(),
+            None => String::new(),
+        };
+        text.replace_range(byte_at(text, at)..byte_at(text, at + old), &new);
+        shift += new.chars().count() as isize - old as isize;
+    }
+    shift
+}
+
+/// The text without its marks (headings, bold…), for places that can't
+/// show formatting. Bullets are kept.
+pub fn plain(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            let (_, plen) = Block::of_line(line);
+            let mut s: String = line.chars().skip(plen).collect();
+            for m in MARKS {
+                if m == "*" {
+                    // Lone stars that wrap words.
+                    s = s
+                        .split(' ')
+                        .map(|w| {
+                            let w = w.strip_prefix('*').unwrap_or(w);
+                            w.strip_suffix('*').unwrap_or(w).to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                } else {
+                    s = s.replace(m, "");
+                }
+            }
+            s
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn line_starts(text: &str, a: usize, b: usize) -> Vec<usize> {
@@ -819,6 +905,7 @@ mod tests {
             faint: Color32::GRAY,
             accent: Color32::RED,
             highlight: Color32::YELLOW,
+            hide_marks: false,
         };
         let t = "# Title\n• **bold** and *it* ++u++ ==h==\n2. x * y";
         let job = layout(t, &look);
@@ -837,6 +924,22 @@ mod tests {
                 assert!(axes.iter().any(|a| a.tag.to_be_bytes() == *b"wght"));
             }
         }
+    }
+
+    #[test]
+    fn lists_switch_kind_and_plain_text() {
+        let mut t = "• a\n- b\nc".to_string();
+        set_list(&mut t, 0, 8, Some(List::Number));
+        assert_eq!(t, "1. a\n2. b\n3. c");
+        set_list(&mut t, 0, 3, Some(List::Dash));
+        assert_eq!(t, "- a\n2. b\n3. c");
+        set_list(&mut t, 0, 20, None);
+        assert_eq!(t, "a\nb\nc");
+        assert_eq!(List::of_line("## - x"), Some(List::Dash));
+        assert_eq!(
+            plain("# Hi **there** *you* ==x==\n• y"),
+            "Hi there you x\n• y"
+        );
     }
 
     #[test]

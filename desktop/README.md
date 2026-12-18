@@ -79,7 +79,8 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   annotation comments) and text boxes as text on the page.
 - **Note formatting**: click a note to show its formatting bar: font, size,
   paragraph style (Heading 1 to 3, Subheading), bold, italic, underline,
-  highlight, dot (`• `) and dash (`- `) bullets and numbered lists (Enter
+  highlight, and one List menu for dot (`• `) and dash (`- `) bullets and
+  numbered lists (Enter
   carries a list on; Enter on an empty item ends it). Lines are spaced out,
   with extra room around headings. Notes are stored as Markdown-style text
   (`# `, `**bold**`, `*italic*`, `++underline++`, `==highlight==`), so
@@ -93,12 +94,19 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   Baskerville, Marker Felt and Noteworthy on a Mac, Georgia, Calibri,
   Cambria and Garamond on Windows (they are read from the system, not
   bundled).
-- **Glass look**: panels float as frosted glass over a soft colour wash, with
-  rounded corners, a bright rim and soft shadows, in the spirit of macOS
-  Liquid Glass. On a Mac the title bar is see-through. The menu has
-  Look: Auto / Light / Dark. The app's own text uses San Francisco on a Mac,
-  Segoe UI on Windows and Inter elsewhere. (egui can't blur what's behind the
-  window, so the glass is painted rather than live-blurred.)
+- **Themes** (menu → Theme): **Glass** (the default: clear, see-through
+  panels and wheel over a soft colour wash, bright rims), **Frosted glass**
+  (milkier panels, a white wheel) and **Classic** (solid panels). Themes live
+  in `src/glass.rs`; a new one is a `ThemeName` plus its `Look` (light and
+  dark) and `WheelColours`. Mode: Auto / Light / Dark. On a Mac the title bar
+  is see-through. The app's own text uses San Francisco on a Mac, Segoe UI
+  on Windows and Inter elsewhere. (egui can't blur what's behind the window,
+  so the glass is painted rather than live-blurred.)
+- **Text boxes** have the same formatting bar as notes while you type in
+  them (font, size 8–48, headings, bold, italic, underline, highlight,
+  lists), plus text colour, background colour (on/off) and a border
+  (on/off). Save PDF with marks draws the background and border, and the
+  text without its formatting.
 - **Notes**: each highlight, underline or screenshot gets a card on the
   right. Its note box starts three lines tall and always keeps two empty lines
   below your text, so it grows as soon as you start a new line. It saves

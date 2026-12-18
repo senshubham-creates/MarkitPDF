@@ -197,7 +197,29 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                     rect,
                     text,
                     font_size,
+                    border,
+                    fill,
+                    ..
                 } => {
+                    if *border || fill.is_some() {
+                        let bx = PageRect {
+                            x: rect.x - 3.0,
+                            y: rect.y - 3.0,
+                            w: rect.w + 6.0,
+                            h: rect.h + 6.0,
+                        };
+                        let obj = PdfPagePathObject::new_rect(
+                            &doc,
+                            pdf_rect(&bx, page_h),
+                            border.then(|| colour(mark.colour)),
+                            border.then(|| PdfPoints::new(1.0)),
+                            fill.map(|[r, g, b, a]| PdfColor::new(r, g, b, a)),
+                        )
+                        .map_err(e)?;
+                        page.objects_mut().add_path_object(obj).map_err(e)?;
+                    }
+                    // PDF text can't carry the formatting; the words go in plain.
+                    let text = &crate::rich::plain(text);
                     let size = PdfPoints::new(*font_size);
                     let lines = wrap(text, rect.w, |s| {
                         PdfPageTextObject::new(&doc, s, font, size)
@@ -336,8 +358,11 @@ mod tests {
                 w: 150.0,
                 h: 40.0,
             },
-            text: "Typed here and wrapped onto lines".into(),
+            text: "Typed here and **wrapped** onto lines".into(),
             font_size: 12.0,
+            font: Default::default(),
+            border: true,
+            fill: Some([255, 240, 160, 255]),
         }));
 
         let bytes = with_marks(&original, &state).unwrap();

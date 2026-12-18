@@ -36,6 +36,21 @@ const MAX_UNDO: usize = 100;
 const PEN_WIDTH: f32 = 2.0;
 /// Text box font size and default width, in PDF points.
 const TEXT_SIZE: f32 = 12.0;
+/// Text sizes offered for text boxes (points on the page).
+const TEXT_SIZES: [(&str, f32); 12] = [
+    ("8", 8.0),
+    ("10", 10.0),
+    ("12", 12.0),
+    ("14", 14.0),
+    ("16", 16.0),
+    ("18", 18.0),
+    ("20", 20.0),
+    ("24", 24.0),
+    ("28", 28.0),
+    ("32", 32.0),
+    ("40", 40.0),
+    ("48", 48.0),
+];
 const TEXT_WIDTH: f32 = 220.0;
 const BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xeb);
 
@@ -263,6 +278,9 @@ impl OpenDoc {
                 },
                 text,
                 font_size: TEXT_SIZE,
+                font: Default::default(),
+                border: false,
+                fill: None,
             },
             created_at: model::now_string(),
         });
@@ -346,7 +364,6 @@ impl MarkitApp {
         // Ctrl +/- zoom the PDF, not the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         crate::rich::install_fonts(&cc.egui_ctx);
-        crate::glass::install(&cc.egui_ctx);
 
         let (store, status) = match Store::open_default() {
             Ok(s) => (Some(s), None),
@@ -355,6 +372,7 @@ impl MarkitApp {
         let recent = store.as_ref().map(|s| s.recent()).unwrap_or_default();
         let settings = store.as_ref().map(|s| s.settings()).unwrap_or_default();
         cc.egui_ctx.set_theme(settings.appearance.theme());
+        glass::install(&cc.egui_ctx, settings.theme);
         let wheel = WheelState {
             center: settings.wheel_center.map(|[x, y]| Pos2::new(x, y)),
             open: settings.wheel_open,
@@ -1032,7 +1050,19 @@ impl MarkitApp {
                         .checkbox(&mut self.settings.notes_visible, "Show notes panel")
                         .changed();
                     ui.horizontal(|ui| {
-                        ui.label("Look");
+                        ui.label("Theme");
+                        for t in glass::ThemeName::ALL {
+                            if ui
+                                .selectable_value(&mut self.settings.theme, t, t.label())
+                                .changed()
+                            {
+                                glass::install(ui.ctx(), t);
+                                settings_changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Mode");
                         for a in store::Appearance::ALL {
                             if ui
                                 .selectable_value(&mut self.settings.appearance, a, a.label())
@@ -1180,6 +1210,7 @@ impl eframe::App for MarkitApp {
 
         // Everything floats on a soft wash of colour, as panes of glass.
         let dark = ctx.global_style().visuals.dark_mode;
+        glass::set_current(self.settings.theme, dark);
         glass::backdrop(ui.painter(), ui.max_rect(), dark);
         let inset = glass::INSET;
         egui::Panel::bottom("footer")
@@ -1666,6 +1697,7 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                 let mark_id = doc.state.marks[idx].id.clone();
                 let editing = doc.editing.as_deref() == Some(mark_id.as_str());
                 let colour = rgb(doc.state.marks[idx].colour);
+                let mut new_colour = None;
                 match &mut doc.state.marks[idx].kind {
                     MarkKind::Ink { points, width } => {
                         let pts: Vec<Pos2> = model::smooth_points(points)
@@ -1683,18 +1715,133 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                         rect: r,
                         text,
                         font_size,
+                        font,
+                        border,
+                        fill,
                     } => {
                         let sr = to_screen(r);
-                        let font = FontId::proportional(*font_size * scale);
+                        let look =
+                            |hide_marks: bool, font: &rich::NoteFont, size: f32| rich::Look {
+                                font: font.clone(),
+                                size: size * scale,
+                                text: colour,
+                                strong: colour,
+                                faint: colour.gamma_multiply(0.45),
+                                accent: colour,
+                                highlight: Color32::from_rgba_unmultiplied(255, 214, 0, 120),
+                                hide_marks,
+                            };
+                        let paint_box =
+                            |painter: &egui::Painter,
+                             rr: Rect,
+                             border: bool,
+                             fill: Option<[u8; 4]>| {
+                                let bx = rr.expand(3.0 * scale.max(0.5));
+                                if let Some([fr, fg, fb, fa]) = fill {
+                                    painter.rect_filled(
+                                        bx,
+                                        2.0,
+                                        Color32::from_rgba_unmultiplied(fr, fg, fb, fa),
+                                    );
+                                }
+                                if border {
+                                    painter.rect_stroke(
+                                        bx,
+                                        2.0,
+                                        Stroke::new((1.0 * scale).max(1.0), colour),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            };
                         if editing && !tools.hide_overlays {
+                            let te_id = Id::unique(("text-box", mark_id.as_str()));
+                            // Formatting bar above the box.
+                            let mut bar_sel = None;
+                            let mut picked = colour;
+                            let mut changed = false;
+                            egui::Area::new(Id::unique(("text-box-bar", mark_id.as_str())))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(sr.left_top() - Vec2::new(4.0, 8.0))
+                                .pivot(egui::Align2::LEFT_BOTTOM)
+                                .constrain(true)
+                                .show(&ctx, |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.set_max_width(430.0);
+                                        let (f0, s0) = (font.clone(), *font_size);
+                                        bar_sel = format_bar(
+                                            ui,
+                                            &mark_id,
+                                            text,
+                                            te_id,
+                                            font,
+                                            font_size,
+                                            &TEXT_SIZES,
+                                        );
+                                        changed |=
+                                            bar_sel.is_some() || f0 != *font || s0 != *font_size;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
+                                            ui.label("Text");
+                                            let mut c = [picked.r(), picked.g(), picked.b()];
+                                            if egui::color_picker::color_edit_button_srgb(
+                                                ui, &mut c,
+                                            )
+                                            .on_hover_text("Text colour")
+                                            .changed()
+                                            {
+                                                picked = Color32::from_rgb(c[0], c[1], c[2]);
+                                                changed = true;
+                                            }
+                                            ui.separator();
+                                            let mut has_fill = fill.is_some();
+                                            if ui.checkbox(&mut has_fill, "Background").changed() {
+                                                *fill = has_fill.then_some([255, 246, 190, 255]);
+                                                changed = true;
+                                            }
+                                            if let Some([fr, fg, fb, fa]) = fill {
+                                                let mut c = Color32::from_rgba_unmultiplied(
+                                                    *fr, *fg, *fb, *fa,
+                                                );
+                                                if egui::color_picker::color_edit_button_srgba(
+                                                    ui,
+                                                    &mut c,
+                                                    egui::color_picker::Alpha::OnlyBlend,
+                                                )
+                                                .on_hover_text("Background colour")
+                                                .changed()
+                                                {
+                                                    *fill = Some(c.to_srgba_unmultiplied());
+                                                    changed = true;
+                                                }
+                                            }
+                                            ui.separator();
+                                            changed |= ui.checkbox(border, "Border").changed();
+                                        });
+                                    });
+                                });
+                            if picked != colour {
+                                new_colour = Some([picked.r(), picked.g(), picked.b()]);
+                            }
+                            if changed {
+                                doc.dirty_since.get_or_insert_with(Instant::now);
+                            }
+                            paint_box(&painter, sr, *border, *fill);
+                            let lk = look(false, font, *font_size);
+                            let mut layouter =
+                                |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                    let mut job = rich::layout(buf.as_str(), &lk);
+                                    job.wrap.max_width = wrap;
+                                    ui.fonts_mut(|f| f.layout_job(job))
+                                };
                             let edit = TextEdit::multiline(text)
-                                .id(Id::unique(("text-box", mark_id.as_str())))
-                                .font(font)
+                                .id(te_id)
+                                .font(FontId::new(*font_size * scale, font.family(false)))
                                 .text_color(colour)
                                 .frame(egui::Frame::NONE)
                                 .margin(Margin::ZERO)
                                 .desired_width(sr.width())
                                 .desired_rows(1)
+                                .layouter(&mut layouter)
                                 .hint_text("Type here…");
                             let er = ui.put(
                                 Rect::from_min_size(
@@ -1707,24 +1854,37 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                                 er.request_focus();
                                 doc.focus_editor = false;
                             }
+                            if let Some((x, y)) = bar_sel {
+                                let mut st = egui::text_edit::TextEditState::load(&ctx, te_id)
+                                    .unwrap_or_default();
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(x),
+                                    egui::text::CCursor::new(y),
+                                )));
+                                st.store(&ctx, te_id);
+                                ctx.memory_mut(|m| m.request_focus(te_id));
+                            }
                             if er.changed() {
                                 doc.dirty_since.get_or_insert_with(Instant::now);
                             }
                             r.h = (er.rect.height() / scale).max(*font_size * 1.2);
                             painter.rect_stroke(
-                                to_screen(r).expand(3.0),
-                                3.0,
+                                to_screen(r).expand(6.0),
+                                4.0,
                                 Stroke::new(1.0, BLUE),
                                 egui::StrokeKind::Outside,
                             );
                         } else {
-                            let galley = painter.layout(text.clone(), font, colour, sr.width());
+                            let mut job = rich::layout(text, &look(true, font, *font_size));
+                            job.wrap.max_width = sr.width();
+                            let galley = painter.layout_job(job);
                             r.h = (galley.size().y / scale).max(*font_size * 1.2);
+                            paint_box(&painter, to_screen(r), *border, *fill);
                             painter.galley(sr.min, galley, colour);
                             if tool == Tool::TextBox && !tools.hide_overlays {
                                 painter.rect_stroke(
-                                    to_screen(r).expand(3.0),
-                                    3.0,
+                                    to_screen(r).expand(6.0),
+                                    4.0,
                                     Stroke::new(1.0, Color32::from_gray(190)),
                                     egui::StrokeKind::Outside,
                                 );
@@ -1743,6 +1903,9 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                             sticky_editor = Some((mark_id.clone(), sr.right_top()));
                         }
                     }
+                }
+                if let Some(c) = new_colour {
+                    doc.state.marks[idx].colour = c;
                 }
             }
             // The stroke being drawn right now.
@@ -2350,6 +2513,150 @@ fn add_highlight(doc: &mut OpenDoc, ink: Ink, style: Style, merge: bool) {
     doc.mark_dirty();
 }
 
+/// The formatting bar for rich text (notes and text boxes): font, size,
+/// paragraph style, bold, italic, underline, highlight and lists. Edits
+/// `text` around the selection of the text box `te_id`; returns the
+/// selection to put back when something changed.
+fn format_bar(
+    ui: &mut egui::Ui,
+    salt: &str,
+    text: &mut String,
+    te_id: Id,
+    font: &mut rich::NoteFont,
+    size: &mut f32,
+    sizes: &[(&str, f32)],
+) -> Option<(usize, usize)> {
+    let state = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+    let (ca, cb) = state
+        .cursor
+        .char_range()
+        .map(|r| (r.secondary.index.0, r.primary.index.0))
+        .unwrap_or_else(|| {
+            let n = text.chars().count();
+            (n, n)
+        });
+    let (lo, hi) = (ca.min(cb), ca.max(cb));
+    let mut new_sel: Option<(usize, usize)> = None;
+    let moved = |d: isize| {
+        let mv = |c: usize| (c as isize + d).max(0) as usize;
+        Some((mv(lo), mv(hi)))
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
+        egui::ComboBox::from_id_salt(("fmt-font", salt))
+            .selected_text(font.label().to_string())
+            .width(112.0)
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                let mut header = None;
+                for c in rich::choices() {
+                    let group = if c.bundled {
+                        "Included"
+                    } else {
+                        "On this computer"
+                    };
+                    if header != Some(group) {
+                        if header.is_some() {
+                            ui.separator();
+                        }
+                        ui.weak(group);
+                        header = Some(group);
+                    }
+                    let f = rich::NoteFont(c.key.to_string());
+                    let label = RichText::new(c.label).family(f.family(false)).size(15.0);
+                    ui.selectable_value(font, f, label);
+                }
+            })
+            .response
+            .on_hover_text("Font");
+        let size_name = sizes
+            .iter()
+            .find(|(_, v)| (*v - *size).abs() < 0.1)
+            .map_or_else(|| format!("{size:.0}"), |(n, _)| n.to_string());
+        egui::ComboBox::from_id_salt(("fmt-size", salt))
+            .selected_text(size_name)
+            .width(66.0)
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                for (n, v) in sizes {
+                    ui.selectable_value(size, *v, *n);
+                }
+            })
+            .response
+            .on_hover_text("Text size");
+        // The line the cursor is on.
+        let line_start = rich::line_start(text, lo);
+        let line: String = text
+            .chars()
+            .skip(line_start)
+            .take_while(|c| *c != '\n')
+            .collect();
+        let current = Block::of_line(&line).0;
+        let mut block = current;
+        egui::ComboBox::from_id_salt(("fmt-block", salt))
+            .selected_text(block.label())
+            .width(96.0)
+            .show_ui(ui, |ui| {
+                for b in Block::ALL {
+                    ui.selectable_value(&mut block, b, b.label());
+                }
+            });
+        if block != current {
+            new_sel = moved(rich::set_block(text, lo, hi, block));
+        }
+        let fmt_button = |ui: &mut egui::Ui, label: RichText, hint: &str| {
+            ui.add(egui::Button::new(label).min_size(Vec2::new(24.0, 0.0)))
+                .on_hover_text(hint)
+                .clicked()
+        };
+        let mut mark = None;
+        if fmt_button(ui, RichText::new("B").strong(), "Bold (wraps in **)") {
+            mark = Some("**");
+        }
+        if fmt_button(ui, RichText::new("I").italics(), "Italic (wraps in *)") {
+            mark = Some("*");
+        }
+        if fmt_button(
+            ui,
+            RichText::new("U").underline(),
+            "Underline (wraps in ++)",
+        ) {
+            mark = Some("++");
+        }
+        if fmt_button(
+            ui,
+            RichText::new("H")
+                .background_color(Color32::from_rgba_unmultiplied(255, 214, 0, 140))
+                .color(Color32::BLACK),
+            "Highlight (wraps in ==)",
+        ) {
+            mark = Some("==");
+        }
+        if let Some(m) = mark {
+            new_sel = Some(rich::toggle_mark(text, lo, hi, m));
+        }
+        // Lists: one menu for bullets, dashes and numbers.
+        let current = rich::List::of_line(&line);
+        let mut list = current;
+        egui::ComboBox::from_id_salt(("fmt-list", salt))
+            .selected_text(list.map_or("List", |l| l.label()))
+            .width(92.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut list, None, "No list");
+                for l in rich::List::ALL {
+                    ui.selectable_value(&mut list, Some(l), l.label());
+                }
+            })
+            .response
+            .on_hover_text("Bullets, dashes or a numbered list");
+        if list != current {
+            new_sel = moved(rich::set_list(text, lo, hi, list));
+        }
+    });
+    new_sel
+}
+
 // ----- notes panel ---------------------------------------------------------
 
 fn notes_panel(
@@ -2547,139 +2854,15 @@ fn notes_panel(
                     let mut refocus: Option<(usize, usize)> = None;
                     // Formatting bar for the selected note.
                     if is_active {
-                        let state = egui::text_edit::TextEditState::load(ui.ctx(), te_id)
-                            .unwrap_or_default();
-                        let (ca, cb) = state
-                            .cursor
-                            .char_range()
-                            .map(|r| (r.secondary.index.0, r.primary.index.0))
-                            .unwrap_or_else(|| {
-                                let n = ex.note.chars().count();
-                                (n, n)
-                            });
-                        let (lo, hi) = (ca.min(cb), ca.max(cb));
-                        let mut new_sel: Option<(usize, usize)> = None;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
-                            egui::ComboBox::from_id_salt(("note-font", &id))
-                                .selected_text(fmt.0.label().to_string())
-                                .width(112.0)
-                                .height(420.0)
-                                .show_ui(ui, |ui| {
-                                    let mut header = None;
-                                    for c in rich::choices() {
-                                        let group = if c.bundled {
-                                            "Included"
-                                        } else {
-                                            "On this computer"
-                                        };
-                                        if header != Some(group) {
-                                            if header.is_some() {
-                                                ui.separator();
-                                            }
-                                            ui.weak(group);
-                                            header = Some(group);
-                                        }
-                                        let f = rich::NoteFont(c.key.to_string());
-                                        let text = RichText::new(c.label)
-                                            .family(f.family(false))
-                                            .size(15.0);
-                                        ui.selectable_value(&mut fmt.0, f, text);
-                                    }
-                                })
-                                .response
-                                .on_hover_text("Font for notes");
-                            let size_name = rich::SIZES
-                                .iter()
-                                .find(|(_, v)| (*v - fmt.1).abs() < 0.1)
-                                .map_or("Medium", |(n, _)| n);
-                            egui::ComboBox::from_id_salt(("note-size", &id))
-                                .selected_text(size_name)
-                                .width(66.0)
-                                .show_ui(ui, |ui| {
-                                    for (n, v) in rich::SIZES {
-                                        ui.selectable_value(&mut fmt.1, v, n);
-                                    }
-                                })
-                                .response
-                                .on_hover_text("Text size in notes");
-                            let line: String = ex
-                                .note
-                                .chars()
-                                .take(lo)
-                                .collect::<String>()
-                                .rsplit('\n')
-                                .next()
-                                .unwrap_or("")
-                                .to_string();
-                            let line_full: String = line
-                                + &ex
-                                    .note
-                                    .chars()
-                                    .skip(lo)
-                                    .take_while(|c| *c != '\n')
-                                    .collect::<String>();
-                            let current = Block::of_line(&line_full).0;
-                            let mut block = current;
-                            egui::ComboBox::from_id_salt(("note-block", &id))
-                                .selected_text(block.label())
-                                .width(96.0)
-                                .show_ui(ui, |ui| {
-                                    for b in Block::ALL {
-                                        ui.selectable_value(&mut block, b, b.label());
-                                    }
-                                });
-                            if block != current {
-                                let d = rich::set_block(&mut ex.note, lo, hi, block);
-                                let mv = |c: usize| (c as isize + d).max(0) as usize;
-                                new_sel = Some((mv(lo), mv(hi)));
-                            }
-                            let fmt_button = |ui: &mut egui::Ui, text: RichText, hint: &str| {
-                                ui.add(egui::Button::new(text).min_size(Vec2::new(24.0, 0.0)))
-                                    .on_hover_text(hint)
-                                    .clicked()
-                            };
-                            let mut mark = None;
-                            if fmt_button(ui, RichText::new("B").strong(), "Bold (wraps in **)") {
-                                mark = Some("**");
-                            }
-                            if fmt_button(ui, RichText::new("I").italics(), "Italic (wraps in *)") {
-                                mark = Some("*");
-                            }
-                            if fmt_button(
-                                ui,
-                                RichText::new("U").underline(),
-                                "Underline (wraps in ++)",
-                            ) {
-                                mark = Some("++");
-                            }
-                            if fmt_button(
-                                ui,
-                                RichText::new("H")
-                                    .background_color(Color32::from_rgba_unmultiplied(
-                                        255, 214, 0, 140,
-                                    ))
-                                    .color(Color32::BLACK),
-                                "Highlight (wraps in ==)",
-                            ) {
-                                mark = Some("==");
-                            }
-                            if let Some(m) = mark {
-                                new_sel = Some(rich::toggle_mark(&mut ex.note, lo, hi, m));
-                            }
-                            for (label, kind, hint) in [
-                                ("• List", rich::List::Dot, "Bullet points"),
-                                ("– List", rich::List::Dash, "Dash bullets"),
-                                ("1. List", rich::List::Number, "Numbered list"),
-                            ] {
-                                if fmt_button(ui, RichText::new(label), hint) {
-                                    let d = rich::toggle_list(&mut ex.note, lo, hi, kind);
-                                    let mv = |c: usize| (c as isize + d).max(0) as usize;
-                                    new_sel = Some((mv(lo), mv(hi)));
-                                }
-                            }
-                        });
+                        let new_sel = format_bar(
+                            ui,
+                            &id,
+                            &mut ex.note,
+                            te_id,
+                            &mut fmt.0,
+                            &mut fmt.1,
+                            &rich::SIZES,
+                        );
                         if new_sel.is_some() {
                             before.get_or_insert_with(|| snapshot.clone());
                             ex.updated_at = model::now_string();
@@ -2692,6 +2875,7 @@ fn notes_panel(
                     let rows_id = Id::unique(("note-rows", &id));
                     let rows: usize = ui.data(|d| d.get_temp(rows_id)).unwrap_or(1);
                     let look = rich::Look {
+                        hide_marks: false,
                         font: fmt.0.clone(),
                         size: fmt.1,
                         text: ui.visuals().text_color(),
@@ -2769,19 +2953,15 @@ fn notes_panel(
                         request = Some(NotesRequest::Screenshot(id.clone()));
                     }
                 });
-                // Accent strip on the left edge of the card.
+                // Accent bar just inside the card's left edge, kept clear of
+                // its rounded corners.
                 let r = card.response.rect;
                 ui.painter().rect_filled(
                     Rect::from_min_max(
-                        r.min + Vec2::new(1.0, 1.0),
-                        Pos2::new(r.min.x + 5.0, r.max.y - 1.0),
+                        Pos2::new(r.min.x + 5.0, r.min.y + 14.0),
+                        Pos2::new(r.min.x + 9.0, (r.max.y - 14.0).max(r.min.y + 18.0)),
                     ),
-                    CornerRadius {
-                        nw: 6,
-                        sw: 6,
-                        ne: 0,
-                        se: 0,
-                    },
+                    CornerRadius::same(2),
                     accent,
                 );
                 if is_active && scroll_to_active {

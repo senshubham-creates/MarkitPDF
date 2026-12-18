@@ -275,8 +275,17 @@ pub enum MarkKind {
     /// Text typed onto the page. The box grows downwards with the text.
     TextBox {
         rect: PageRect,
+        /// Formatted like notes (`# `, `**bold**`, lists…).
         text: String,
         font_size: f32,
+        #[serde(default)]
+        font: crate::rich::NoteFont,
+        /// A thin line round the box, in the text colour.
+        #[serde(default)]
+        border: bool,
+        /// Background colour (RGBA); none is see-through.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<[u8; 4]>,
     },
     /// A small note icon at (x, y), top-left corner, that opens to show text.
     Sticky { x: f32, y: f32, text: String },
@@ -814,6 +823,9 @@ mod tests {
                 },
                 text: "Typed here".into(),
                 font_size: 12.0,
+                font: Default::default(),
+                border: false,
+                fill: None,
             },
             created_at: "t".into(),
         });

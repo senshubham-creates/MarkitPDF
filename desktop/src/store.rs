@@ -44,6 +44,8 @@ pub struct Settings {
     pub note_size: f32,
     /// Light, dark, or as the computer is set.
     pub appearance: Appearance,
+    /// Glass (the default), frosted glass or classic.
+    pub theme: crate::glass::ThemeName,
 }
 
 /// Light or dark look.
@@ -87,6 +89,7 @@ impl Default for Settings {
             note_font: crate::rich::NoteFont::default(),
             note_size: 14.0,
             appearance: Appearance::System,
+            theme: crate::glass::ThemeName::default(),
         }
     }
 }

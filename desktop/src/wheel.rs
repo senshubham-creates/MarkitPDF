@@ -762,29 +762,34 @@ fn sector(
 }
 
 fn shadow(painter: &Painter, c: Pos2, r: f32) {
+    let alpha = wc().shadow;
+    if alpha < 40 {
+        // Clear glass: the shadow only falls outside the disc (a filled
+        // shadow would show through the glass).
+        for k in 0..10 {
+            let f = 1.0 - k as f32 / 10.0;
+            painter.circle_stroke(
+                c + Vec2::new(0.0, 3.0),
+                r + 0.5 + k as f32 * 1.4,
+                Stroke::new(1.5, Color32::from_black_alpha((alpha as f32 * f * f) as u8)),
+            );
+        }
+        return;
+    }
     let s = Shadow {
         offset: [0, 4],
         blur: 18,
         spread: 0,
-        color: Color32::from_black_alpha(60),
+        color: Color32::from_black_alpha(alpha),
     };
     let rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
     painter.add(s.as_shape(rect, CornerRadius::same(r.min(255.0) as u8)));
 }
 
-// Frosted glass: mostly white, a little of the page shows through.
-const RING_BG: Color32 = Color32::from_rgba_unmultiplied_const(0xfb, 0xfb, 0xfd, 222);
-const LAYER_BG: Color32 = Color32::from_rgba_unmultiplied_const(0xf4, 0xf4, 0xf7, 214);
-const BAND_BG: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x2e);
-const INNER_BG: Color32 = Color32::from_rgba_unmultiplied_const(0xec, 0xee, 0xf4, 200);
-/// The bright edge of the glass.
-const RIM: Color32 = Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 235);
-const LINE: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xe2);
-const INK: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
-const MUTED: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x93);
-const DISABLED: Color32 = Color32::from_rgb(0xc4, 0xc4, 0xc8);
-const HOVER: Color32 = Color32::from_rgb(0xe8, 0xee, 0xfb);
-const ACTIVE_BG: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x23);
+/// The wheel's colours come from the theme.
+fn wc() -> crate::glass::WheelColours {
+    crate::glass::wheel()
+}
 
 /// Progress of a part of the animation that runs while `t` goes from `from`
 /// to `to`, smoothed at both ends.
@@ -935,7 +940,8 @@ fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
                 Rect::from_center_size(c + Vec2::new(-s * 0.08, -s * 0.08), Vec2::splat(s * 0.42));
             let b2 = a.translate(Vec2::splat(s * 0.16));
             p.rect_stroke(a, 2.0, stroke, egui::StrokeKind::Middle);
-            p.rect_filled(b2, 2.0, Color32::WHITE);
+            let [br, bg, bb, _] = wc().ring.to_srgba_unmultiplied();
+            p.rect_filled(b2, 2.0, Color32::from_rgb(br, bg, bb));
             p.rect_stroke(b2, 2.0, stroke, egui::StrokeKind::Middle);
         }
         Button::Paste => {
@@ -1026,8 +1032,8 @@ fn paint(
         // The dot fades quickly while the open wheel grows out of it.
         p.set_opacity(1.0 - phase(t, 0.0, 0.35));
         shadow(&p, c, CLOSED_R);
-        p.circle_filled(c, CLOSED_R, RING_BG);
-        p.circle_stroke(c, CLOSED_R - 0.75, Stroke::new(1.2, RIM));
+        p.circle_filled(c, CLOSED_R, wc().ring);
+        p.circle_stroke(c, CLOSED_R - 0.75, Stroke::new(1.2, wc().rim));
         for (i, pr) in Priority::ALL.into_iter().enumerate() {
             let a = -3.0 * PI / 4.0 + i as f32 * PI / 2.0;
             let w = PI / 4.0 - 0.06;
@@ -1051,7 +1057,7 @@ fn paint(
                 ink.short().to_string()
             },
             FontId::proportional(13.0),
-            INK,
+            wc().ink,
         );
         if hovered == Some(Part::Hub) {
             p.circle_stroke(
@@ -1099,20 +1105,20 @@ fn paint(
                 bc,
                 br,
                 if on {
-                    ACTIVE_BG
+                    wc().active_bg
                 } else if is_hover {
-                    HOVER
+                    wc().hover
                 } else {
-                    RING_BG
+                    wc().ring
                 },
-                Stroke::new(1.0, LINE),
+                Stroke::new(1.0, wc().line),
             );
             let icon_ink = if on {
                 Color32::WHITE
             } else if enabled {
-                INK
+                wc().ink
             } else {
-                DISABLED
+                wc().disabled
             };
             button_icon(&bp, b, bc, br * 1.8, icon_ink);
         }
@@ -1160,7 +1166,7 @@ fn paint(
                         Align2::CENTER_CENTER,
                         pr.short(),
                         FontId::proportional(11.0),
-                        INK,
+                        wc().ink,
                     );
                 }
                 _ => {
@@ -1185,7 +1191,7 @@ fn paint(
                 }
             }
             let stroke = if chosen {
-                Stroke::new(2.0, INK)
+                Stroke::new(2.0, wc().ink)
             } else {
                 Stroke::new(1.0, Color32::from_black_alpha(40))
             };
@@ -1194,9 +1200,9 @@ fn paint(
     }
 
     // White ring of tools.
-    p.circle_filled(c, r(RING_R), RING_BG);
-    p.circle_stroke(c, r(RING_R) - 1.0, Stroke::new(1.5, RIM));
-    p.circle_stroke(c, r(RING_R), Stroke::new(1.0, LINE));
+    p.circle_filled(c, r(RING_R), wc().ring);
+    p.circle_stroke(c, r(RING_R) - 1.0, Stroke::new(1.5, wc().rim));
+    p.circle_stroke(c, r(RING_R), Stroke::new(1.0, wc().line));
     let n = Tool::ALL.len();
     let slice = TAU / n as f32;
     for (i, tool) in Tool::ALL.into_iter().enumerate() {
@@ -1213,7 +1219,7 @@ fn paint(
                 c,
                 (r(INNER_R), r(RING_R + 4.0)),
                 (a - slice / 2.0, a + slice / 2.0),
-                ACTIVE_BG,
+                wc().active_bg,
                 Stroke::NONE,
             );
         } else if is_hover {
@@ -1222,11 +1228,11 @@ fn paint(
                 c,
                 (r(INNER_R), r(RING_R)),
                 (a - slice / 2.0, a + slice / 2.0),
-                HOVER,
+                wc().hover,
                 Stroke::NONE,
             );
         }
-        let ink_col = if is_on { Color32::WHITE } else { INK };
+        let ink_col = if is_on { Color32::WHITE } else { wc().ink };
         let mid = c + Vec2::angled(a) * r((INNER_R + RING_R) / 2.0);
         // Marking tools show the chosen colour in their icon.
         let colour = match tool {
@@ -1244,7 +1250,7 @@ fn paint(
         let label_ink = if is_on {
             Color32::from_gray(0xdd)
         } else {
-            MUTED
+            wc().muted
         };
         p.text(
             mid + Vec2::new(0.0, r(13.0)),
@@ -1262,7 +1268,7 @@ fn paint(
                 c + Vec2::angled(a) * r(INNER_R + 6.0),
                 c + Vec2::angled(a) * r(RING_R - 6.0),
             ],
-            Stroke::new(1.0, LINE),
+            Stroke::new(1.0, wc().line),
         );
     }
 
@@ -1270,10 +1276,14 @@ fn paint(
     p.circle(
         c,
         r(INNER_R),
-        INNER_BG,
+        wc().inner,
         Stroke::new(1.5, accent.gamma_multiply(0.7)),
     );
-    let zoom_ink = if view.has_doc { INK } else { DISABLED };
+    let zoom_ink = if view.has_doc {
+        wc().ink
+    } else {
+        wc().disabled
+    };
     for (part, a) in [
         (Part::ZoomReset, -PI / 2.0),
         (Part::ZoomIn, 0.0),
@@ -1285,7 +1295,7 @@ fn paint(
                 c,
                 (r(HUB_R + 2.0), r(INNER_R - 2.0)),
                 (a - PI / 4.0 + 0.02, a + PI / 4.0 - 0.02),
-                HOVER,
+                wc().hover,
                 Stroke::NONE,
             );
         }
@@ -1321,14 +1331,14 @@ fn paint(
         Align2::CENTER_CENTER,
         name,
         FontId::proportional(r(10.0)),
-        MUTED,
+        wc().muted,
     );
     // Short dividers between the four quarters, like the reference wheel.
     for q in 0..4 {
         let a = PI / 4.0 + q as f32 * PI / 2.0;
         p.line_segment(
             [at(a, HUB_R + 10.0), at(a, INNER_R - 8.0)],
-            Stroke::new(1.0, LINE),
+            Stroke::new(1.0, wc().line),
         );
     }
 
@@ -1344,7 +1354,7 @@ fn paint(
             ink.short().to_string()
         },
         FontId::proportional(r(14.0)),
-        INK,
+        wc().ink,
     );
 }
 
@@ -1387,8 +1397,8 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
     lp.multiply_opacity(phase(tp, 0.0, 0.25));
     let disc_r = RING_R + (DISC_R - RING_R) * grow;
     shadow(&lp, c, disc_r);
-    lp.circle(c, disc_r, LAYER_BG, Stroke::new(1.0, LINE));
-    lp.circle_stroke(c, disc_r - 1.5, Stroke::new(1.5, RIM));
+    lp.circle(c, disc_r, wc().layer, Stroke::new(1.0, wc().line));
+    lp.circle_stroke(c, disc_r - 1.5, Stroke::new(1.5, wc().rim));
 
     // The band's dark backing sweeps open both ways from the top.
     let sweep = egui::emath::easing::cubic_out(phase(tp, 0.08, 0.5));
@@ -1398,7 +1408,7 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
             c,
             (BAND_IN - 2.0, BAND_OUT + 2.0),
             (-PI / 2.0 - PI * sweep, -PI / 2.0 + PI * sweep),
-            BAND_BG,
+            wc().band,
             Stroke::NONE,
         );
     }
@@ -1451,7 +1461,7 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
                             Align2::CENTER_CENTER,
                             &cell.label,
                             FontId::proportional(13.0),
-                            INK,
+                            wc().ink,
                         );
                     }
                 }
@@ -1487,7 +1497,7 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
         let scale = 0.45 + 0.55 * egui::emath::easing::cubic_out(local);
         cp.multiply_opacity(phase(local, 0.0, 0.35));
         let (stroke, lift) = if is_hover || chosen {
-            (Stroke::new(1.5, INK), 4.0)
+            (Stroke::new(1.5, wc().ink), 4.0)
         } else {
             (Stroke::NONE, 0.0)
         };
@@ -1536,14 +1546,14 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
             Align2::CENTER_TOP,
             name,
             FontId::proportional(11.0),
-            INK,
+            wc().ink,
         );
         ip.text(
             c + Vec2::new(0.0, (RING_R + DISC_R) / 2.0 + 8.0),
             Align2::CENTER_CENTER,
             "Drag to turn · tap a colour",
             FontId::proportional(10.5),
-            MUTED,
+            wc().muted,
         );
     }
 }
