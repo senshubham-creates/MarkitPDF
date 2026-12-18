@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 
 use crate::composite::{self, PixelHighlight};
+use crate::glass;
 use crate::model::{
     self, DocState, Ink, Mark, MarkKind, PageRect, Priority, STICKY_SIZE, Segment, Style,
 };
@@ -345,10 +346,7 @@ impl MarkitApp {
         // Ctrl +/- zoom the PDF, not the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         crate::rich::install_fonts(&cc.egui_ctx);
-        cc.egui_ctx.global_style_mut(|s| {
-            s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-            s.spacing.button_padding = Vec2::new(10.0, 5.0);
-        });
+        crate::glass::install(&cc.egui_ctx);
 
         let (store, status) = match Store::open_default() {
             Ok(s) => (Some(s), None),
@@ -356,6 +354,7 @@ impl MarkitApp {
         };
         let recent = store.as_ref().map(|s| s.recent()).unwrap_or_default();
         let settings = store.as_ref().map(|s| s.settings()).unwrap_or_default();
+        cc.egui_ctx.set_theme(settings.appearance.theme());
         let wheel = WheelState {
             center: settings.wheel_center.map(|[x, y]| Pos2::new(x, y)),
             open: settings.wheel_open,
@@ -1032,6 +1031,18 @@ impl MarkitApp {
                     settings_changed |= ui
                         .checkbox(&mut self.settings.notes_visible, "Show notes panel")
                         .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("Look");
+                        for a in store::Appearance::ALL {
+                            if ui
+                                .selectable_value(&mut self.settings.appearance, a, a.label())
+                                .changed()
+                            {
+                                ui.ctx().set_theme(a.theme());
+                                settings_changed = true;
+                            }
+                        }
+                    });
                 });
             });
         if settings_changed {
@@ -1167,8 +1178,22 @@ impl eframe::App for MarkitApp {
             self.window_title = title;
         }
 
+        // Everything floats on a soft wash of colour, as panes of glass.
+        let dark = ctx.global_style().visuals.dark_mode;
+        glass::backdrop(ui.painter(), ui.max_rect(), dark);
+        let inset = glass::INSET;
         egui::Panel::bottom("footer")
-            .exact_size(26.0)
+            .exact_size(32.0 + inset as f32)
+            .frame(glass::panel_frame(
+                dark,
+                Margin {
+                    left: inset,
+                    right: inset,
+                    top: 0,
+                    bottom: inset,
+                },
+                Margin::symmetric(14, 0),
+            ))
             .show(ui, |ui| self.footer(ui));
 
         let mut notes_request = None;
@@ -1177,13 +1202,29 @@ impl eframe::App for MarkitApp {
         if self.doc.is_some() && self.settings.notes_visible {
             let panel = egui::Panel::right("notes")
                 .resizable(true)
-                .default_size(340.0)
-                .min_size(240.0)
+                .default_size(360.0)
+                .min_size(260.0)
+                .frame(glass::panel_frame(
+                    dark,
+                    Margin {
+                        left: 0,
+                        right: inset,
+                        top: inset,
+                        bottom: inset,
+                    },
+                    Margin::symmetric(12, 6),
+                ))
                 .show(ui, |ui| {
+                    glass::sheen(
+                        ui.painter(),
+                        ui.max_rect().expand2(Vec2::new(12.0, 6.0)),
+                        glass::RADIUS as f32,
+                        dark,
+                    );
                     if let Some(doc) = &mut self.doc {
-                        let mut fmt = (self.settings.note_font, self.settings.note_size);
+                        let mut fmt = (self.settings.note_font.clone(), self.settings.note_size);
                         notes_request = notes_panel(ui, doc, &mut fmt);
-                        if fmt != (self.settings.note_font, self.settings.note_size) {
+                        if fmt != (self.settings.note_font.clone(), self.settings.note_size) {
                             (self.settings.note_font, self.settings.note_size) = fmt;
                             settings_dirty = true;
                         }
@@ -1202,11 +1243,9 @@ impl eframe::App for MarkitApp {
             None => {}
         }
 
-        let page_bg = if ctx.global_style().visuals.dark_mode {
-            Color32::from_gray(40)
-        } else {
-            Color32::from_gray(228)
-        };
+        // On a Mac the window's title bar is see-through (the traffic
+        // lights sit over the backdrop), so pages start below it.
+        let top = if cfg!(target_os = "macos") { 28 } else { 0 };
         let mut snipped = None;
         let tools = PageTools {
             zoom: self.zoom,
@@ -1216,7 +1255,10 @@ impl eframe::App for MarkitApp {
             hide_overlays: !matches!(self.shot, Shot::Idle),
         };
         egui::CentralPanel::default_margins()
-            .frame(egui::Frame::NONE.fill(page_bg))
+            .frame(egui::Frame::NONE.inner_margin(Margin {
+                top,
+                ..Margin::ZERO
+            }))
             .show(ui, |ui| {
                 if let Some(doc) = &mut self.doc {
                     snipped = pages_view(ui, doc, &tools);
@@ -2374,20 +2416,13 @@ fn notes_panel(
                 };
                 let ink = ex.ink();
                 let accent = rgb(ink.accent_rgb());
-                let card_bg = if dark {
-                    Color32::from_gray(if is_active { 52 } else { 38 })
-                } else if is_active {
-                    Color32::from_gray(246)
-                } else {
-                    Color32::WHITE
-                };
                 let frame = egui::Frame::NONE
-                    .fill(card_bg)
-                    .corner_radius(CornerRadius::same(6))
+                    .fill(glass::inner_fill(dark, is_active))
+                    .corner_radius(CornerRadius::same(14))
                     .stroke(if is_active {
                         Stroke::new(1.5, accent)
                     } else {
-                        Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
+                        glass::rim(dark)
                     })
                     .inner_margin(Margin {
                         left: 14,
@@ -2528,11 +2563,29 @@ fn notes_panel(
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
                             egui::ComboBox::from_id_salt(("note-font", &id))
-                                .selected_text(fmt.0.label())
-                                .width(58.0)
+                                .selected_text(fmt.0.label().to_string())
+                                .width(112.0)
+                                .height(420.0)
                                 .show_ui(ui, |ui| {
-                                    for f in rich::NoteFont::ALL {
-                                        ui.selectable_value(&mut fmt.0, f, f.label());
+                                    let mut header = None;
+                                    for c in rich::choices() {
+                                        let group = if c.bundled {
+                                            "Included"
+                                        } else {
+                                            "On this computer"
+                                        };
+                                        if header != Some(group) {
+                                            if header.is_some() {
+                                                ui.separator();
+                                            }
+                                            ui.weak(group);
+                                            header = Some(group);
+                                        }
+                                        let f = rich::NoteFont(c.key.to_string());
+                                        let text = RichText::new(c.label)
+                                            .family(f.family(false))
+                                            .size(15.0);
+                                        ui.selectable_value(&mut fmt.0, f, text);
                                     }
                                 })
                                 .response
@@ -2615,12 +2668,13 @@ fn notes_panel(
                             if let Some(m) = mark {
                                 new_sel = Some(rich::toggle_mark(&mut ex.note, lo, hi, m));
                             }
-                            for (label, numbered, hint) in [
-                                ("• List", false, "Bullet points"),
-                                ("1. List", true, "Numbered list"),
+                            for (label, kind, hint) in [
+                                ("• List", rich::List::Dot, "Bullet points"),
+                                ("– List", rich::List::Dash, "Dash bullets"),
+                                ("1. List", rich::List::Number, "Numbered list"),
                             ] {
                                 if fmt_button(ui, RichText::new(label), hint) {
-                                    let d = rich::toggle_list(&mut ex.note, lo, hi, numbered);
+                                    let d = rich::toggle_list(&mut ex.note, lo, hi, kind);
                                     let mv = |c: usize| (c as isize + d).max(0) as usize;
                                     new_sel = Some((mv(lo), mv(hi)));
                                 }
@@ -2638,7 +2692,7 @@ fn notes_panel(
                     let rows_id = Id::unique(("note-rows", &id));
                     let rows: usize = ui.data(|d| d.get_temp(rows_id)).unwrap_or(1);
                     let look = rich::Look {
-                        font: fmt.0,
+                        font: fmt.0.clone(),
                         size: fmt.1,
                         text: ui.visuals().text_color(),
                         strong: ui.visuals().strong_text_color(),

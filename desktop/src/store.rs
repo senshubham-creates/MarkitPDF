@@ -42,6 +42,37 @@ pub struct Settings {
     /// Font and text size in notes.
     pub note_font: crate::rich::NoteFont,
     pub note_size: f32,
+    /// Light, dark, or as the computer is set.
+    pub appearance: Appearance,
+}
+
+/// Light or dark look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "Auto",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+
+    pub fn theme(self) -> eframe::egui::ThemePreference {
+        match self {
+            Appearance::System => eframe::egui::ThemePreference::System,
+            Appearance::Light => eframe::egui::ThemePreference::Light,
+            Appearance::Dark => eframe::egui::ThemePreference::Dark,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -55,6 +86,7 @@ impl Default for Settings {
             notes_visible: true,
             note_font: crate::rich::NoteFont::default(),
             note_size: 14.0,
+            appearance: Appearance::System,
         }
     }
 }

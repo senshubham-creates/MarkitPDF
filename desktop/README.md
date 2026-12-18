@@ -77,13 +77,28 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   highlights, underlines, pen strokes and sticky notes as standard PDF
   annotations (they show in Acrobat, Preview and browsers, and notes appear as
   annotation comments) and text boxes as text on the page.
-- **Note formatting**: click a note to show its formatting bar: font (Sans,
-  Serif, Mono), size, paragraph style (Heading 1 to 3, Subheading), bold,
-  italic, underline, highlight, bullets and numbered lists (Enter carries a
-  list on; Enter on an empty item ends it). Notes are stored as Markdown-style
-  text (`# `, `**bold**`, `*italic*`, `++underline++`, `==highlight==`), so
-  Markdown export keeps the formatting. Fonts: Noto Sans and Noto Serif (SIL
-  Open Font License, in `assets/fonts`).
+- **Note formatting**: click a note to show its formatting bar: font, size,
+  paragraph style (Heading 1 to 3, Subheading), bold, italic, underline,
+  highlight, dot (`• `) and dash (`- `) bullets and numbered lists (Enter
+  carries a list on; Enter on an empty item ends it). Lines are spaced out,
+  with extra room around headings. Notes are stored as Markdown-style text
+  (`# `, `**bold**`, `*italic*`, `++underline++`, `==highlight==`), so
+  Markdown export keeps the formatting.
+- **Fonts for notes**: bundled with the app (all SIL Open Font License,
+  except Special Elite under Apache 2.0; licences in `assets/fonts`): Noto
+  Sans and Serif, Fredericka the Great, Special Elite ("Typewriter"),
+  Courier Prime, Playfair Display, Lora, Montserrat, Caveat, Dancing Script,
+  Patrick Hand and Comic Neue. Fonts that come with the computer are offered
+  too when present, e.g. American Typewriter, Avenir Next, Futura, Didot,
+  Baskerville, Marker Felt and Noteworthy on a Mac, Georgia, Calibri,
+  Cambria and Garamond on Windows (they are read from the system, not
+  bundled).
+- **Glass look**: panels float as frosted glass over a soft colour wash, with
+  rounded corners, a bright rim and soft shadows, in the spirit of macOS
+  Liquid Glass. On a Mac the title bar is see-through. The menu has
+  Look: Auto / Light / Dark. The app's own text uses San Francisco on a Mac,
+  Segoe UI on Windows and Inter elsewhere. (egui can't blur what's behind the
+  window, so the glass is painted rather than live-blurred.)
 - **Notes**: each highlight, underline or screenshot gets a card on the
   right. Its note box starts three lines tall and always keeps two empty lines
   below your text, so it grows as soon as you start a new line. It saves

@@ -772,10 +772,13 @@ fn shadow(painter: &Painter, c: Pos2, r: f32) {
     painter.add(s.as_shape(rect, CornerRadius::same(r.min(255.0) as u8)));
 }
 
-const RING_BG: Color32 = Color32::from_rgb(0xfb, 0xfb, 0xfb);
-const LAYER_BG: Color32 = Color32::from_rgb(0xf3, 0xf3, 0xf2);
+// Frosted glass: mostly white, a little of the page shows through.
+const RING_BG: Color32 = Color32::from_rgba_unmultiplied_const(0xfb, 0xfb, 0xfd, 222);
+const LAYER_BG: Color32 = Color32::from_rgba_unmultiplied_const(0xf4, 0xf4, 0xf7, 214);
 const BAND_BG: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x2e);
-const INNER_BG: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf2);
+const INNER_BG: Color32 = Color32::from_rgba_unmultiplied_const(0xec, 0xee, 0xf4, 200);
+/// The bright edge of the glass.
+const RIM: Color32 = Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 235);
 const LINE: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xe2);
 const INK: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
 const MUTED: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x93);
@@ -1024,6 +1027,7 @@ fn paint(
         p.set_opacity(1.0 - phase(t, 0.0, 0.35));
         shadow(&p, c, CLOSED_R);
         p.circle_filled(c, CLOSED_R, RING_BG);
+        p.circle_stroke(c, CLOSED_R - 0.75, Stroke::new(1.2, RIM));
         for (i, pr) in Priority::ALL.into_iter().enumerate() {
             let a = -3.0 * PI / 4.0 + i as f32 * PI / 2.0;
             let w = PI / 4.0 - 0.06;
@@ -1191,6 +1195,7 @@ fn paint(
 
     // White ring of tools.
     p.circle_filled(c, r(RING_R), RING_BG);
+    p.circle_stroke(c, r(RING_R) - 1.0, Stroke::new(1.5, RIM));
     p.circle_stroke(c, r(RING_R), Stroke::new(1.0, LINE));
     let n = Tool::ALL.len();
     let slice = TAU / n as f32;
@@ -1383,6 +1388,7 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
     let disc_r = RING_R + (DISC_R - RING_R) * grow;
     shadow(&lp, c, disc_r);
     lp.circle(c, disc_r, LAYER_BG, Stroke::new(1.0, LINE));
+    lp.circle_stroke(c, disc_r - 1.5, Stroke::new(1.5, RIM));
 
     // The band's dark backing sweeps open both ways from the top.
     let sweep = egui::emath::easing::cubic_out(phase(tp, 0.08, 0.5));

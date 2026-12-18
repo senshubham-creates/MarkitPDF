@@ -14,6 +14,13 @@ fn main() -> eframe::Result {
         .with_inner_size([1280.0, 860.0])
         .with_min_inner_size([720.0, 480.0])
         .with_drag_and_drop(true);
+    // On a Mac the backdrop runs up under a see-through title bar, as in
+    // the system's own apps.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
 
     // Draw with the GPU through wgpu (DirectX/Vulkan on Windows, Metal on
     // macOS). If that can't start, e.g. in a virtual machine without GPU

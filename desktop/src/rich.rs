@@ -2,7 +2,7 @@
 //! so notes stay readable anywhere (and export as Markdown):
 //!
 //! - `# `, `## `, `### ` start headings 1–3, `#### ` a subheading.
-//! - `• ` starts a bullet, `1. ` a numbered item (Enter continues the list).
+//! - `• ` or `- ` starts a bullet, `1. ` a numbered item (Enter continues the list).
 //! - `**bold**`, `*italic*`, `++underline++`, `==highlight==`.
 //!
 //! The note box draws the text styled (the marks themselves are shown small
@@ -13,36 +13,61 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
-/// Font for notes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NoteFont {
-    #[default]
-    Sans,
-    Serif,
-    Mono,
+/// Font for notes, by name. Bundled fonts work everywhere; a few fonts
+/// that come with macOS or Windows (American Typewriter, Futura, Georgia…)
+/// are offered when this computer has them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NoteFont(pub String);
+
+impl Default for NoteFont {
+    fn default() -> Self {
+        NoteFont("Sans".into())
+    }
+}
+
+/// One font in the notes' font menu.
+#[derive(Clone, Debug)]
+pub struct FontChoice {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// Bundled with the app (false: found on this computer).
+    pub bundled: bool,
+}
+
+static CHOICES: OnceLock<Vec<FontChoice>> = OnceLock::new();
+
+/// The fonts the notes can use, bundled ones first.
+pub fn choices() -> &'static [FontChoice] {
+    CHOICES.get().map_or(&[], |v| v.as_slice())
 }
 
 impl NoteFont {
-    pub const ALL: [NoteFont; 3] = [NoteFont::Sans, NoteFont::Serif, NoteFont::Mono];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            NoteFont::Sans => "Sans",
-            NoteFont::Serif => "Serif",
-            NoteFont::Mono => "Mono",
-        }
+    pub fn label(&self) -> &str {
+        choices()
+            .iter()
+            .find(|c| c.key == self.0)
+            .map_or(self.0.as_str(), |c| c.label)
     }
 
-    pub fn family(self, bold: bool) -> FontFamily {
-        match (self, bold) {
-            (NoteFont::Sans, false) => FontFamily::Name("sans".into()),
-            (NoteFont::Sans, true) => FontFamily::Name("sans-bold".into()),
-            (NoteFont::Serif, false) => FontFamily::Name("serif".into()),
-            (NoteFont::Serif, true) => FontFamily::Name("serif-bold".into()),
-            (NoteFont::Mono, _) => FontFamily::Monospace,
+    pub fn family(&self, bold: bool) -> FontFamily {
+        // A font that isn't on this computer (settings from another one)
+        // falls back to Sans.
+        let known = CHOICES
+            .get()
+            .is_none_or(|v| v.iter().any(|c| c.key == self.0));
+        let key = if known { self.0.as_str() } else { "Sans" };
+        if key == "Mono" {
+            return FontFamily::Monospace;
         }
+        FontFamily::Name(family_name(key, bold).into())
     }
+}
+
+fn family_name(key: &str, bold: bool) -> String {
+    format!("note:{key}{}", if bold { ":bold" } else { "" })
 }
 
 /// Text sizes for notes.
@@ -53,8 +78,220 @@ pub const SIZES: [(&str, f32); 4] = [
     ("Huge", 19.0),
 ];
 
-/// Adds the note fonts (Noto Sans and Noto Serif, regular and bold) to the
-/// app, with egui's own fonts behind them for anything they lack.
+/// How a bundled font's bold is made.
+enum Bold {
+    /// A separate bold file.
+    File(&'static [u8]),
+    /// A variable font: the same file at weight 700.
+    Weight,
+    /// No bold: the regular face is used.
+    None,
+}
+
+macro_rules! font {
+    ($f:literal) => {
+        include_bytes!(concat!("../assets/fonts/", $f)) as &[u8]
+    };
+}
+
+const BUNDLED: [(&str, &str, &[u8], Bold); 13] = [
+    (
+        "Sans",
+        "Sans",
+        font!("NotoSans-Regular.ttf"),
+        Bold::File(font!("NotoSans-Bold.ttf")),
+    ),
+    (
+        "Serif",
+        "Serif",
+        font!("NotoSerif-Regular.ttf"),
+        Bold::File(font!("NotoSerif-Bold.ttf")),
+    ),
+    ("Mono", "Mono", &[], Bold::None),
+    (
+        "Fredericka",
+        "Fredericka the Great",
+        font!("FrederickatheGreat-Regular.ttf"),
+        Bold::None,
+    ),
+    (
+        "Typewriter",
+        "Typewriter",
+        font!("SpecialElite-Regular.ttf"),
+        Bold::None,
+    ),
+    (
+        "Courier Prime",
+        "Courier Prime",
+        font!("CourierPrime-Regular.ttf"),
+        Bold::File(font!("CourierPrime-Bold.ttf")),
+    ),
+    (
+        "Playfair",
+        "Playfair Display",
+        font!("PlayfairDisplay-Variable.ttf"),
+        Bold::Weight,
+    ),
+    ("Lora", "Lora", font!("Lora-Variable.ttf"), Bold::Weight),
+    (
+        "Montserrat",
+        "Montserrat",
+        font!("Montserrat-Variable.ttf"),
+        Bold::Weight,
+    ),
+    (
+        "Caveat",
+        "Caveat (handwriting)",
+        font!("Caveat-Variable.ttf"),
+        Bold::Weight,
+    ),
+    (
+        "Dancing Script",
+        "Dancing Script",
+        font!("DancingScript-Variable.ttf"),
+        Bold::Weight,
+    ),
+    (
+        "Patrick Hand",
+        "Patrick Hand",
+        font!("PatrickHand-Regular.ttf"),
+        Bold::None,
+    ),
+    (
+        "Comic Neue",
+        "Comic Neue",
+        font!("ComicNeue-Regular.ttf"),
+        Bold::File(font!("ComicNeue-Bold.ttf")),
+    ),
+];
+
+/// Fonts that come with macOS or Windows: name, then the files to try.
+/// A collection (.ttc) holds the bold too; a single .ttf names its bold
+/// file after a `|`.
+const SYSTEM: [(&str, &[&str]); 21] = [
+    (
+        "American Typewriter",
+        &[
+            "/System/Library/Fonts/Supplemental/AmericanTypewriter.ttc",
+            "/Library/Fonts/AmericanTypewriter.ttc",
+        ],
+    ),
+    ("Avenir Next", &["/System/Library/Fonts/Avenir Next.ttc"]),
+    (
+        "Baskerville",
+        &["/System/Library/Fonts/Supplemental/Baskerville.ttc"],
+    ),
+    (
+        "Chalkboard SE",
+        &[
+            "/System/Library/Fonts/Supplemental/ChalkboardSE.ttc",
+            "/System/Library/Fonts/ChalkboardSE.ttc",
+        ],
+    ),
+    ("Didot", &["/System/Library/Fonts/Supplemental/Didot.ttc"]),
+    ("Futura", &["/System/Library/Fonts/Supplemental/Futura.ttc"]),
+    (
+        "Gill Sans",
+        &["/System/Library/Fonts/Supplemental/GillSans.ttc"],
+    ),
+    (
+        "Helvetica Neue",
+        &["/System/Library/Fonts/HelveticaNeue.ttc"],
+    ),
+    ("Marker Felt", &["/System/Library/Fonts/MarkerFelt.ttc"]),
+    ("Noteworthy", &["/System/Library/Fonts/Noteworthy.ttc"]),
+    ("Optima", &["/System/Library/Fonts/Optima.ttc"]),
+    ("Palatino", &["/System/Library/Fonts/Palatino.ttc"]),
+    (
+        "Snell Roundhand",
+        &["/System/Library/Fonts/Supplemental/SnellRoundhand.ttc"],
+    ),
+    (
+        "Georgia",
+        &[
+            "/System/Library/Fonts/Supplemental/Georgia.ttf|/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
+            "C:\\Windows\\Fonts\\georgia.ttf|C:\\Windows\\Fonts\\georgiab.ttf",
+        ],
+    ),
+    (
+        "Times New Roman",
+        &[
+            "/System/Library/Fonts/Supplemental/Times New Roman.ttf|/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
+            "C:\\Windows\\Fonts\\times.ttf|C:\\Windows\\Fonts\\timesbd.ttf",
+        ],
+    ),
+    (
+        "Comic Sans MS",
+        &[
+            "/System/Library/Fonts/Supplemental/Comic Sans MS.ttf|/System/Library/Fonts/Supplemental/Comic Sans MS Bold.ttf",
+            "C:\\Windows\\Fonts\\comic.ttf|C:\\Windows\\Fonts\\comicbd.ttf",
+        ],
+    ),
+    (
+        "Segoe UI",
+        &["C:\\Windows\\Fonts\\segoeui.ttf|C:\\Windows\\Fonts\\segoeuib.ttf"],
+    ),
+    (
+        "Calibri",
+        &["C:\\Windows\\Fonts\\calibri.ttf|C:\\Windows\\Fonts\\calibrib.ttf"],
+    ),
+    (
+        "Cambria",
+        &["C:\\Windows\\Fonts\\cambria.ttc|C:\\Windows\\Fonts\\cambriab.ttf"],
+    ),
+    (
+        "Garamond",
+        &["C:\\Windows\\Fonts\\GARA.TTF|C:\\Windows\\Fonts\\GARABD.TTF"],
+    ),
+    (
+        "Bookman Old Style",
+        &["C:\\Windows\\Fonts\\BOOKOS.TTF|C:\\Windows\\Fonts\\BOOKOSB.TTF"],
+    ),
+];
+
+/// The app's own text: San Francisco on a Mac, Segoe UI on Windows, the
+/// bundled Inter elsewhere.
+const UI_FONTS: [&str; 2] = [
+    "/System/Library/Fonts/SFNS.ttf",
+    "C:\\Windows\\Fonts\\segoeui.ttf",
+];
+
+fn read_static(path: &str) -> Option<&'static [u8]> {
+    let bytes = std::fs::read(path).ok()?;
+    // Kept for the life of the app (fonts are loaded once).
+    Some(Box::leak(bytes.into_boxed_slice()))
+}
+
+/// Picks the regular and bold faces in a font file (a .ttc holds several).
+fn faces(bytes: &[u8]) -> (u32, Option<u32>) {
+    use skrifa::MetadataProvider;
+    let Ok(file) = skrifa::raw::FileRef::new(bytes) else {
+        return (0, None);
+    };
+    let names: Vec<String> = file
+        .fonts()
+        .map(|f| {
+            f.ok()
+                .and_then(|f| {
+                    f.localized_strings(skrifa::string::StringId::SUBFAMILY_NAME)
+                        .english_or_first()
+                        .map(|s| s.to_string().to_lowercase())
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let find = |want: &[&str]| {
+        want.iter()
+            .find_map(|w| names.iter().position(|n| n == w))
+            .map(|i| i as u32)
+    };
+    let regular = find(&["regular", "roman", "book", "medium"]).unwrap_or(0);
+    let bold = find(&["bold", "demibold", "semibold"]);
+    (regular, bold)
+}
+
+/// Adds the note fonts and the app's text font, with egui's own fonts
+/// behind them for anything they lack.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts
@@ -62,31 +299,79 @@ pub fn install_fonts(ctx: &egui::Context) {
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    for (name, bytes) in [
-        (
-            "sans",
-            &include_bytes!("../assets/fonts/NotoSans-Regular.ttf")[..],
-        ),
-        (
-            "sans-bold",
-            &include_bytes!("../assets/fonts/NotoSans-Bold.ttf")[..],
-        ),
-        (
-            "serif",
-            &include_bytes!("../assets/fonts/NotoSerif-Regular.ttf")[..],
-        ),
-        (
-            "serif-bold",
-            &include_bytes!("../assets/fonts/NotoSerif-Bold.ttf")[..],
-        ),
-    ] {
-        fonts
-            .font_data
-            .insert(name.into(), FontData::from_static(bytes).into());
-        let mut list = vec![name.to_string()];
+    let add = |fonts: &mut FontDefinitions, family: String, data: FontData| {
+        fonts.font_data.insert(family.clone(), data.into());
+        let mut list = vec![family.clone()];
         list.extend(fallback.iter().cloned());
-        fonts.families.insert(FontFamily::Name(name.into()), list);
+        fonts.families.insert(FontFamily::Name(family.into()), list);
+    };
+    let weight = |w: f32| egui::FontTweak {
+        coords: egui::epaint::text::VariationCoords::new([(b"wght", w)]),
+        ..Default::default()
+    };
+    let mut choices = Vec::new();
+    for (key, label, regular, bold) in BUNDLED {
+        choices.push(FontChoice {
+            key,
+            label,
+            bundled: true,
+        });
+        if regular.is_empty() {
+            continue;
+        }
+        let (r, b) = match bold {
+            Bold::File(b) => (FontData::from_static(regular), FontData::from_static(b)),
+            Bold::Weight => (
+                FontData::from_static(regular).tweak(weight(400.0)),
+                FontData::from_static(regular).tweak(weight(700.0)),
+            ),
+            Bold::None => (
+                FontData::from_static(regular),
+                FontData::from_static(regular),
+            ),
+        };
+        add(&mut fonts, family_name(key, false), r);
+        add(&mut fonts, family_name(key, true), b);
     }
+    for (name, paths) in SYSTEM {
+        let found = paths.iter().find_map(|p| {
+            let (reg, bold) = p.split_once('|').map_or((*p, None), |(a, b)| (a, Some(b)));
+            Some((read_static(reg)?, bold.and_then(read_static)))
+        });
+        let Some((bytes, bold_file)) = found else {
+            continue;
+        };
+        let (ri, bi) = faces(bytes);
+        let mut r = FontData::from_static(bytes);
+        r.index = ri;
+        let b = match (bold_file, bi) {
+            (Some(file), _) => FontData::from_static(file),
+            (None, Some(i)) => {
+                let mut b = FontData::from_static(bytes);
+                b.index = i;
+                b
+            }
+            (None, None) => r.clone(),
+        };
+        add(&mut fonts, family_name(name, false), r);
+        add(&mut fonts, family_name(name, true), b);
+        choices.push(FontChoice {
+            key: name,
+            label: name,
+            bundled: false,
+        });
+    }
+    // The app's own text.
+    let ui = UI_FONTS
+        .iter()
+        .find_map(|p| read_static(p))
+        .map(FontData::from_static)
+        .unwrap_or_else(|| FontData::from_static(font!("Inter-Variable.ttf")));
+    fonts.font_data.insert("ui".into(), ui.into());
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+        list.insert(0, "ui".into());
+    }
+    let _ = CHOICES.set(choices);
     ctx.set_fonts(fonts);
 }
 
@@ -167,6 +452,8 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
         let (block, plen) = Block::of_line(line);
         let size = look.size * block.scale();
         let heading = block != Block::Normal;
+        // Roomy lines; headings get extra air above and below.
+        let lh = size * if heading { 2.1 } else { 1.7 };
         let line_colour = if block == Block::Sub {
             look.faint
         } else {
@@ -175,6 +462,7 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
         let faint = |sz: f32| TextFormat {
             font_id: FontId::new(sz, look.font.family(false)),
             color: look.faint,
+            line_height: Some(lh),
             ..Default::default()
         };
         let chars: Vec<char> = line.chars().collect();
@@ -186,13 +474,14 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
         let mut i = plen;
         // List marks.
         let rest: String = chars[i..].iter().collect();
-        if rest.starts_with("• ") {
+        if let Some(m) = ["• ", "- "].into_iter().find(|m| rest.starts_with(*m)) {
             job.append(
-                "• ",
+                m,
                 0.0,
                 TextFormat {
                     font_id: FontId::new(size, look.font.family(true)),
                     color: look.accent,
+                    line_height: Some(lh),
                     ..Default::default()
                 },
             );
@@ -205,6 +494,7 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
                 TextFormat {
                     font_id: FontId::new(size, look.font.family(true)),
                     color: look.accent,
+                    line_height: Some(lh),
                     ..Default::default()
                 },
             );
@@ -234,6 +524,7 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
                     } else {
                         Color32::TRANSPARENT
                     },
+                    line_height: Some(lh),
                     ..Default::default()
                 },
             );
@@ -272,6 +563,7 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
                 TextFormat {
                     font_id: FontId::new(size, look.font.family(false)),
                     color: look.text,
+                    line_height: Some(lh),
                     ..Default::default()
                 },
             );
@@ -337,9 +629,28 @@ pub fn set_block(text: &mut String, a: usize, b: usize, block: Block) -> isize {
     shift
 }
 
-/// Turns the line(s) of `a..b` into a bulleted (or numbered) list, or back
-/// to plain lines if they already are. Returns how far the cursor moves.
-pub fn toggle_list(text: &mut String, a: usize, b: usize, numbered_list: bool) -> isize {
+/// Kinds of list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    Dot,
+    Dash,
+    Number,
+}
+
+impl List {
+    fn mark(self) -> &'static str {
+        match self {
+            List::Dot => "• ",
+            List::Dash => "- ",
+            List::Number => "1. ",
+        }
+    }
+}
+
+/// Turns the line(s) of `a..b` into a list of `kind`, or back to plain
+/// lines if they already are. Returns how far the cursor moves.
+pub fn toggle_list(text: &mut String, a: usize, b: usize, kind: List) -> isize {
+    let numbered_list = kind == List::Number;
     let starts = line_starts(text, a, b);
     let is_list = |t: &str, s: usize| {
         let rest = &t[byte_at(t, s)..];
@@ -349,7 +660,7 @@ pub fn toggle_list(text: &mut String, a: usize, b: usize, numbered_list: bool) -
         if numbered_list {
             numbered(&rest)
         } else {
-            rest.starts_with("• ").then_some(2)
+            rest.starts_with(kind.mark()).then_some(2)
         }
         .map(|k| (plen, k))
     };
@@ -368,7 +679,7 @@ pub fn toggle_list(text: &mut String, a: usize, b: usize, numbered_list: bool) -
             let mark = if numbered_list {
                 format!("{}. ", n + 1)
             } else {
-                "• ".to_string()
+                kind.mark().to_string()
             };
             text.insert_str(byte_at(text, start + plen), &mark);
             shift += mark.chars().count() as isize;
@@ -401,8 +712,9 @@ pub fn continue_list(text: &mut String, at: usize) -> usize {
     }
     let prev = line_start(text, at - 1);
     let prev_line: String = text.chars().skip(prev).take(at - 1 - prev).collect();
-    let next = if prev_line.starts_with("• ") {
-        Some(("• ".to_string(), prev_line == "• "))
+    let bullet = ["• ", "- "].into_iter().find(|m| prev_line.starts_with(*m));
+    let next = if let Some(m) = bullet {
+        Some((m.to_string(), prev_line == m))
     } else if let Some(k) = numbered(&prev_line) {
         let n: usize = prev_line[..k - 2].parse().unwrap_or(0);
         Some((format!("{}. ", n + 1), prev_line.chars().count() == k))
@@ -468,11 +780,17 @@ mod tests {
     #[test]
     fn lists_toggle_over_lines() {
         let mut t = "a\nb\nc".to_string();
-        toggle_list(&mut t, 0, 3, false);
+        toggle_list(&mut t, 0, 3, List::Dot);
         assert_eq!(t, "• a\n• b\nc");
-        toggle_list(&mut t, 0, 5, false);
+        toggle_list(&mut t, 0, 5, List::Dot);
         assert_eq!(t, "a\nb\nc");
-        toggle_list(&mut t, 0, 5, true);
+        toggle_list(&mut t, 0, 3, List::Dash);
+        assert_eq!(t, "- a\n- b\nc");
+        let mut d = "- x\n".to_string();
+        continue_list(&mut d, 4);
+        assert_eq!(d, "- x\n- ");
+        toggle_list(&mut t, 0, 5, List::Dash);
+        toggle_list(&mut t, 0, 5, List::Number);
         assert_eq!(t, "1. a\n2. b\n3. c");
     }
 
@@ -494,7 +812,7 @@ mod tests {
     #[test]
     fn layout_keeps_every_character() {
         let look = Look {
-            font: NoteFont::Sans,
+            font: NoteFont::default(),
             size: 14.0,
             text: Color32::WHITE,
             strong: Color32::WHITE,
@@ -505,6 +823,20 @@ mod tests {
         let t = "# Title\n• **bold** and *it* ++u++ ==h==\n2. x * y";
         let job = layout(t, &look);
         assert_eq!(job.text, t);
+    }
+
+    #[test]
+    fn bundled_fonts_load() {
+        for (_, _, bytes, bold) in BUNDLED {
+            if bytes.is_empty() {
+                continue;
+            }
+            assert_eq!(faces(bytes).0, 0);
+            if matches!(bold, Bold::Weight) {
+                let axes = FontData::from_static(bytes).variation_axes();
+                assert!(axes.iter().any(|a| a.tag.to_string() == "wght"));
+            }
+        }
     }
 
     #[test]
