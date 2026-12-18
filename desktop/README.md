@@ -42,9 +42,12 @@ System Settings, Privacy & Security, and click **Open Anyway**).
     to open it again. Drag the wheel to move it.
   - The ring holds the tools: Highlight (H), Underline (U), Wavy underline
     (W), Pen (P), Text box (T), Sticky note (N) and Eraser (E).
-  - Round buttons on the left: menu (Open, Save PDF with your marks, Export
-    Markdown, Recent, Merge highlights, Show notes panel), Screenshot, Paste,
-    Copy, Redo and Undo.
+  - **Right-click** anywhere (or tap with two fingers on a trackpad) to bring
+    the wheel to the pointer and open it; right-click again to fold it.
+  - Round buttons on the left, bottom to top: Undo, Redo, Copy, Paste,
+    Screenshot, Merge highlights (dark when on), Export notes, and the menu
+    (Open, Save PDF with your marks, Export Markdown, Recent, Merge
+    highlights, Show notes panel).
   - Where the wheel is, whether it is open, the tool, the colour, Merge and
     Notes are remembered the next time you open the app.
 - **Open a PDF** from the wheel's menu, Ctrl+O (Cmd+O on a Mac), by dropping a
@@ -82,7 +85,8 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   note. The note shows the merged text with `[...]` between parts.
 - Click a mark on the page to find its note, or click a note's page link
   or quote to go to the page. Change a note's priority from its P label.
-- **Export Markdown** writes all notes, grouped by priority, plus text boxes
+- **Export**: the wheel's Export button, or "Export notes" and "Save PDF
+  with marks" at the bottom of the notes panel. Export Markdown writes all notes, grouped by priority, plus text boxes
   and sticky notes, to a `.md` file.
 - Zoom with the wheel's − and +, Ctrl/Cmd + and −, Ctrl/Cmd 0, or a pinch.
 - Copy selected text with Ctrl/Cmd+C, the popup's Copy button or the wheel's

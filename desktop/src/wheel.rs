@@ -143,16 +143,22 @@ pub enum Button {
     Copy,
     Paste,
     Screenshot,
+    /// Merge highlights on or off.
+    Merge,
+    /// Export notes as Markdown.
+    Export,
     Menu,
 }
 
 impl Button {
-    pub const ALL: [Button; 6] = [
+    pub const ALL: [Button; 8] = [
         Button::Undo,
         Button::Redo,
         Button::Copy,
         Button::Paste,
         Button::Screenshot,
+        Button::Merge,
+        Button::Export,
         Button::Menu,
     ];
 }
@@ -456,6 +462,20 @@ pub struct WheelState {
     pub turn: f32,
 }
 
+impl WheelState {
+    /// Right-click: open the wheel where the pointer is, or close it if it
+    /// is open.
+    pub fn summon_or_close(&mut self, at: Pos2) {
+        self.palette_open = false;
+        if self.open {
+            self.open = false;
+        } else {
+            self.center = Some(at);
+            self.open = true;
+        }
+    }
+}
+
 /// What the wheel shows; read from the app each frame.
 pub struct WheelView {
     pub has_doc: bool,
@@ -465,6 +485,8 @@ pub struct WheelView {
     pub can_copy: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Merge highlights is on.
+    pub merge: bool,
 }
 
 impl WheelView {
@@ -473,7 +495,7 @@ impl WheelView {
             Part::Button(Button::Undo) => self.can_undo,
             Part::Button(Button::Redo) => self.can_redo,
             Part::Button(Button::Copy) => self.can_copy,
-            Part::Button(Button::Paste | Button::Screenshot) => self.has_doc,
+            Part::Button(Button::Paste | Button::Screenshot | Button::Export) => self.has_doc,
             Part::ZoomIn | Part::ZoomOut | Part::ZoomReset => self.has_doc,
             _ => true,
         }
@@ -508,7 +530,12 @@ impl WheelView {
                 Button::Copy => "Copy the selected text (Ctrl/Cmd C)",
                 Button::Paste => "Paste copied text as a text box",
                 Button::Screenshot => "Screenshot: drag a box over the page",
-                Button::Menu => "Open, recent PDFs, save PDF, export",
+                Button::Merge if self.merge => {
+                    "Merge highlights is ON: new marks join the selected note"
+                }
+                Button::Merge => "Merge highlights is off (tap to turn on)",
+                Button::Export => "Export notes as Markdown",
+                Button::Menu => "Open, recent PDFs, save PDF with marks",
             }
             .into(),
             Part::Body => "Drag to move".into(),
@@ -937,6 +964,33 @@ fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
             }
             p.circle_filled(c, s * 0.08, ink);
         }
+        Button::Merge => {
+            // Two lines joining into one arrow.
+            let j = c + Vec2::new(s * 0.02, 0.0);
+            p.line_segment([c + Vec2::new(-s * 0.28, -s * 0.2), j], stroke);
+            p.line_segment([c + Vec2::new(-s * 0.28, s * 0.2), j], stroke);
+            let tip = c + Vec2::new(s * 0.3, 0.0);
+            p.line_segment([j, tip], stroke);
+            p.line_segment([tip, tip + Vec2::new(-s * 0.12, -s * 0.1)], stroke);
+            p.line_segment([tip, tip + Vec2::new(-s * 0.12, s * 0.1)], stroke);
+        }
+        Button::Export => {
+            // An arrow up out of a tray.
+            let top = c + Vec2::new(0.0, -s * 0.3);
+            let bottom = c + Vec2::new(0.0, s * 0.08);
+            p.line_segment([bottom, top], stroke);
+            p.line_segment([top, top + Vec2::new(-s * 0.12, s * 0.12)], stroke);
+            p.line_segment([top, top + Vec2::new(s * 0.12, s * 0.12)], stroke);
+            p.add(Shape::line(
+                vec![
+                    c + Vec2::new(-s * 0.26, -s * 0.02),
+                    c + Vec2::new(-s * 0.26, s * 0.26),
+                    c + Vec2::new(s * 0.26, s * 0.26),
+                    c + Vec2::new(s * 0.26, -s * 0.02),
+                ],
+                stroke,
+            ));
+        }
         Button::Menu => {
             for k in -1..=1 {
                 let y = c.y + k as f32 * s * 0.16;
@@ -1035,14 +1089,28 @@ fn paint(
             let enabled = view.part_enabled(Part::Button(b));
             let is_hover = hovered == Some(Part::Button(b)) && enabled;
             let br = r(BUTTON_R) * (0.6 + 0.4 * ti);
+            let on = b == Button::Merge && view.merge;
             shadow(&bp, bc, br);
             bp.circle(
                 bc,
                 br,
-                if is_hover { HOVER } else { RING_BG },
+                if on {
+                    ACTIVE_BG
+                } else if is_hover {
+                    HOVER
+                } else {
+                    RING_BG
+                },
                 Stroke::new(1.0, LINE),
             );
-            button_icon(&bp, b, bc, br * 1.8, if enabled { INK } else { DISABLED });
+            let icon_ink = if on {
+                Color32::WHITE
+            } else if enabled {
+                INK
+            } else {
+                DISABLED
+            };
+            button_icon(&bp, b, bc, br * 1.8, icon_ink);
         }
         for i in 0..CHIPS {
             let ti = phase(side_t, 0.1 + i as f32 * 0.06, 0.7 + i as f32 * 0.06);

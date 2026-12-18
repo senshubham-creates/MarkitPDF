@@ -97,6 +97,8 @@ enum NotesRequest {
     Screenshot(String),
     /// Save this picture (file name) somewhere.
     SavePicture(String),
+    ExportMarkdown,
+    SavePdf,
 }
 
 /// A finished screenshot box.
@@ -873,6 +875,7 @@ impl MarkitApp {
             can_copy: self.doc.as_ref().is_some_and(|d| d.selection.is_some()),
             can_undo: self.doc.as_ref().is_some_and(|d| !d.undo.is_empty()),
             can_redo: self.doc.as_ref().is_some_and(|d| !d.redo.is_empty()),
+            merge: self.settings.merge,
         };
         let hidden = !matches!(self.shot, Shot::Idle);
         let out = wheel::show(ui, &mut self.wheel, &view, hidden);
@@ -910,6 +913,19 @@ impl MarkitApp {
                 Button::Copy => self.copy(ui.ctx()),
                 Button::Paste => self.paste_from_clipboard(),
                 Button::Screenshot => self.start_screenshot(),
+                Button::Merge => {
+                    self.settings.merge = !self.settings.merge;
+                    save = true;
+                    self.status = Some((
+                        if self.settings.merge {
+                            "Merge highlights is on: new marks join the selected note".into()
+                        } else {
+                            "Merge highlights is off".into()
+                        },
+                        false,
+                    ));
+                }
+                Button::Export => self.export_markdown(),
                 Button::Menu => {
                     self.menu_at = if self.menu_at.is_some() {
                         None
@@ -1159,6 +1175,8 @@ impl eframe::App for MarkitApp {
         match notes_request {
             Some(NotesRequest::Screenshot(id)) => self.start_screenshot_for(Some(id)),
             Some(NotesRequest::SavePicture(name)) => self.save_picture_as(&name),
+            Some(NotesRequest::ExportMarkdown) => self.export_markdown(),
+            Some(NotesRequest::SavePdf) => self.save_pdf_with_marks(),
             None => {}
         }
 
@@ -1191,6 +1209,24 @@ impl eframe::App for MarkitApp {
 
         // On top of everything else, and movable.
         self.tool_wheel(ui);
+
+        // Right-click (or a two-finger tap) anywhere brings the wheel to the
+        // pointer, or folds it if it is open. Not when that click opened a
+        // menu of its own (a picture's menu, say).
+        let right = ctx.input(|i| {
+            i.pointer
+                .button_clicked(egui::PointerButton::Secondary)
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(at) = right
+            && !egui::Popup::is_any_open(&ctx)
+            && matches!(self.shot, Shot::Idle)
+        {
+            self.wheel.summon_or_close(at);
+            self.menu_at = None;
+            self.save_settings();
+        }
 
         // Screenshot: hide overlays, capture the next frame, then crop.
         match std::mem::replace(&mut self.shot, Shot::Idle) {
@@ -2234,6 +2270,27 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) -> Option<NotesRequest> {
     }
     let mut request = None;
     let image_dir = doc.image_dir.clone();
+    // Export, always in reach at the bottom of the notes.
+    egui::Panel::bottom("notes-export")
+        .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .button("⬆ Export notes")
+                    .on_hover_text("Save all notes as a Markdown file")
+                    .clicked()
+                {
+                    request = Some(NotesRequest::ExportMarkdown);
+                }
+                if ui
+                    .button("Save PDF with marks")
+                    .on_hover_text("Save a copy of the PDF with your highlights and notes in it")
+                    .clicked()
+                {
+                    request = Some(NotesRequest::SavePdf);
+                }
+            });
+        });
 
     let mut delete: Option<String> = None;
     let mut goto: Option<(String, usize)> = None;
