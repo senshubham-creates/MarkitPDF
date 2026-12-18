@@ -303,9 +303,22 @@ pub enum MarkKind {
         fill: Option<[u8; 4]>,
     },
     /// A small note icon at (x, y), top-left corner, that opens to show text.
-    Sticky { x: f32, y: f32, text: String },
+    Sticky {
+        x: f32,
+        y: f32,
+        text: String,
+        /// Font and text size inside the open note (formatted like notes).
+        #[serde(default)]
+        font: crate::rich::NoteFont,
+        #[serde(default = "sticky_text_size")]
+        font_size: f32,
+    },
     /// A sticker or stamp (see `stickers`), drawn to fill `rect`.
     Sticker { rect: PageRect, art: String },
+}
+
+fn sticky_text_size() -> f32 {
+    14.0
 }
 
 /// Size of a sticky note's icon, in PDF points.
@@ -879,6 +892,8 @@ mod tests {
                 x: 300.0,
                 y: 40.0,
                 text: "Ask about this".into(),
+                font: Default::default(),
+                font_size: 14.0,
             },
             created_at: "t".into(),
         });

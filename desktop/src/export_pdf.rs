@@ -179,10 +179,10 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                     annot.set_creator("MarkitPDF").map_err(e)?;
                     annot.objects_mut().add_path_object(path).map_err(e)?;
                 }
-                MarkKind::Sticky { x, y, text } => {
+                MarkKind::Sticky { x, y, text, .. } => {
                     let mut annot = page
                         .annotations_mut()
-                        .create_text_annotation(text)
+                        .create_text_annotation(&crate::rich::plain(text))
                         .map_err(e)?;
                     let r = PageRect {
                         x: *x,
@@ -371,6 +371,8 @@ mod tests {
             x: 400.0,
             y: 300.0,
             text: "Sticky text".into(),
+            font: Default::default(),
+            font_size: 14.0,
         }));
         state.marks.push(mark(MarkKind::TextBox {
             rect: PageRect {

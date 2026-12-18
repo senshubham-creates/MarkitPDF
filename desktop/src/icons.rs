@@ -25,6 +25,8 @@ pub const CAMERA: &str = icon!("camera");
 /// The note card's "draw a diagram" button.
 pub const DIAGRAM: &str = icon!("tree-structure");
 /// The sticker tray and rings.
+/// Delete (a bin).
+pub const TRASH: &str = icon!("trash");
 pub const STICKER: &str = icon!("smiley-sticker");
 
 pub fn tool_svg(tool: Tool) -> &'static str {

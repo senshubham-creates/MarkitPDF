@@ -3022,6 +3022,8 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                                     x: pp[0] - half,
                                     y: pp[1] - half,
                                     text: String::new(),
+                                    font: Default::default(),
+                                    font_size: 14.0,
                                 },
                                 created_at: model::now_string(),
                             });
@@ -3169,31 +3171,79 @@ fn sticky_note_editor(ctx: &egui::Context, doc: &mut OpenDoc, id: &str, at: Pos2
             egui::Frame::popup(ui.style())
                 .fill(rgb(colour))
                 .show(ui, |ui| {
-                    ui.set_width(240.0);
+                    ui.set_width(300.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Sticky note").strong().color(Color32::BLACK));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Done").clicked() {
                                 done = true;
                             }
-                            if ui.small_button("Delete").clicked() {
+                            if bin_button(ui, "Delete this sticky note").clicked() {
                                 delete = true;
                             }
                         });
                     });
-                    if let MarkKind::Sticky { text, .. } = &mut doc.state.marks[idx].kind {
-                        let r = ui.add(
-                            TextEdit::multiline(text)
-                                .hint_text("Write a note…")
-                                .desired_rows(4)
-                                .desired_width(f32::INFINITY)
-                                .text_color(Color32::BLACK)
-                                .background_color(Color32::from_white_alpha(150)),
-                        );
+                    if let MarkKind::Sticky {
+                        text,
+                        font,
+                        font_size,
+                        ..
+                    } = &mut doc.state.marks[idx].kind
+                    {
+                        // Font, size, headings, bold… as in notes and text
+                        // boxes, on a light strip so it reads on any colour.
+                        let te_id = Id::unique(("sticky-text", id));
+                        let mut refocus = None;
+                        egui::Frame::NONE
+                            .fill(Color32::from_white_alpha(170))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::same(4))
+                            .show(ui, |ui| {
+                                ui.visuals_mut().override_text_color = Some(Color32::BLACK);
+                                let (f0, s0) = (font.clone(), *font_size);
+                                refocus =
+                                    format_bar(ui, id, text, te_id, font, font_size, &TEXT_SIZES);
+                                changed |= refocus.is_some() || f0 != *font || s0 != *font_size;
+                            });
+                        let look = rich::Look {
+                            hide_marks: false,
+                            font: font.clone(),
+                            size: *font_size,
+                            text: Color32::BLACK,
+                            strong: Color32::BLACK,
+                            faint: Color32::from_black_alpha(110),
+                            accent: Color32::from_rgb(0x1d, 0x5b, 0xd8),
+                            highlight: Color32::from_rgba_unmultiplied(255, 220, 0, 150),
+                        };
+                        let mut layouter =
+                            |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                let mut job = rich::layout(buf.as_str(), &look);
+                                job.wrap.max_width = wrap;
+                                ui.fonts_mut(|f| f.layout_job(job))
+                            };
+                        let out = TextEdit::multiline(text)
+                            .id(te_id)
+                            .hint_text("Write a note…")
+                            .font(FontId::new(*font_size, font.family(false)))
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .text_color(Color32::BLACK)
+                            .background_color(Color32::from_white_alpha(150))
+                            .layouter(&mut layouter)
+                            .show(ui);
                         if focus {
-                            r.request_focus();
+                            out.response.request_focus();
                         }
-                        changed = r.changed();
+                        if let Some((x, y)) = refocus {
+                            let mut st = out.state.clone();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(x),
+                                egui::text::CCursor::new(y),
+                            )));
+                            st.store(ui.ctx(), te_id);
+                            ui.memory_mut(|m| m.request_focus(te_id));
+                        }
+                        changed |= out.response.changed();
                     }
                 });
         });
@@ -3540,22 +3590,26 @@ fn notes_panel(
                     ui.horizontal(|ui| {
                         let mut choice = ex.priority;
                         let label = match ex.priority {
-                            Some(p) => p.label().to_string(),
-                            None => "No priority".into(),
+                            Some(p) => p.short(),
+                            None => "–",
                         };
                         egui::ComboBox::from_id_salt(("prio", &id))
                             .selected_text(RichText::new(label).color(accent).strong())
-                            .width(120.0)
+                            .width(52.0)
                             .show_ui(ui, |ui| {
                                 for opt in Priority::ALL {
                                     ui.selectable_value(
                                         &mut choice,
                                         Some(opt),
-                                        RichText::new(opt.label()).color(rgb(opt.accent_rgb())),
+                                        RichText::new(opt.short())
+                                            .color(rgb(opt.accent_rgb()))
+                                            .strong(),
                                     );
                                 }
-                                ui.selectable_value(&mut choice, None, "No priority");
-                            });
+                                ui.selectable_value(&mut choice, None, "None");
+                            })
+                            .response
+                            .on_hover_text("Priority");
                         if choice != ex.priority {
                             before.get_or_insert_with(|| snapshot.clone());
                             match choice {
@@ -3566,28 +3620,16 @@ fn notes_panel(
                             ex.updated_at = model::now_string();
                             changed = true;
                         }
-                        if ui
-                            .link(ex.page_summary())
-                            .on_hover_text("Go to page")
-                            .clicked()
-                        {
-                            goto = Some((id.clone(), ex.first_page()));
-                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .small_button("Delete")
-                                .on_hover_text("Delete this mark and its note")
-                                .clicked()
-                            {
+                            if bin_button(ui, "Delete this mark and its note").clicked() {
                                 delete = Some(id.clone());
                             }
                         });
                     });
                     let mut quote = ex.merged_text();
+                    // Just the text (not "Underline ·" and so on).
                     if quote.is_empty() {
                         quote = ex.style.label().to_string();
-                    } else if ex.style != Style::Highlight {
-                        quote = format!("{} · {quote}", ex.style.label());
                     }
                     // The whole highlighted text; past QUOTE_LINES lines it
                     // folds, with an arrow to open it all.
@@ -3955,6 +3997,39 @@ fn load_picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle>
     let size = [img.width() as usize, img.height() as usize];
     let colour = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     Some(ctx.load_texture(path.to_string_lossy(), colour, egui::TextureOptions::LINEAR))
+}
+
+/// A small bin icon button for deleting.
+fn bin_button(ui: &mut egui::Ui, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hovered = resp.hovered();
+        if hovered {
+            p.rect_filled(rect, 7.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        let colour = if hovered {
+            Color32::from_rgb(0xe1, 0x1d, 0x2e)
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let s = if resp.is_pointer_button_down_on() {
+            15.0
+        } else {
+            18.0
+        };
+        if !crate::icons::paint(p, crate::icons::TRASH, rect.center(), s, colour) {
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "🗑",
+                FontId::proportional(14.0),
+                colour,
+            );
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
 }
 
 /// A small camera icon button (no words) that starts a screenshot for a note.
