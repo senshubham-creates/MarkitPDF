@@ -23,7 +23,7 @@ pub const REACTOR_CORE: &str = include_str!("../assets/icons/reactor-core.svg");
 /// The note card's "add a screenshot" button.
 pub const CAMERA: &str = icon!("camera");
 /// The sticker tray and rings.
-pub const STICKER: &str = icon!("sticker");
+pub const STICKER: &str = icon!("smiley-sticker");
 
 pub fn tool_svg(tool: Tool) -> &'static str {
     match tool {
@@ -47,7 +47,7 @@ pub fn button_svg(b: Button) -> &'static str {
         Button::Screenshot => icon!("selection-plus"),
         Button::Merge => icon!("git-merge"),
         Button::Export => icon!("export"),
-        Button::Stickers => icon!("sticker"),
+        Button::Stickers => icon!("smiley-sticker"),
         Button::Menu => icon!("list"),
     }
 }
