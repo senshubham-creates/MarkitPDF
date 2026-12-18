@@ -22,6 +22,12 @@ pub struct RecentDoc {
     pub title: String,
     pub path: PathBuf,
     pub opened_at: String,
+    /// The page you were on (zero-based), to pick up where you left off.
+    #[serde(default)]
+    pub last_page: usize,
+    /// Pages in the PDF (0 if not known yet).
+    #[serde(default)]
+    pub page_count: usize,
 }
 
 /// Window settings kept between runs: where the tool wheel is, whether it is
@@ -211,6 +217,14 @@ impl Store {
         )
     }
 
+    /// Saves the recent list as it is (after the page you're on changed).
+    pub fn save_recent(&self, list: &[RecentDoc]) -> Result<()> {
+        write_atomic(
+            &self.root.join("recent.json"),
+            &serde_json::to_vec_pretty(list)?,
+        )
+    }
+
     /// Puts the document at the top of the recent list.
     pub fn touch_recent(&self, doc: RecentDoc) -> Result<Vec<RecentDoc>> {
         let mut list = self.recent();
@@ -288,6 +302,8 @@ mod tests {
             title: id.into(),
             path: PathBuf::from(format!("/{id}.pdf")),
             opened_at: "t".into(),
+            last_page: 0,
+            page_count: 0,
         };
         store.touch_recent(mk("a")).unwrap();
         store.touch_recent(mk("b")).unwrap();
@@ -295,6 +311,25 @@ mod tests {
         let ids: Vec<_> = list.iter().map(|d| d.doc_id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b"]);
         assert_eq!(store.recent(), list);
+    }
+
+    #[test]
+    fn older_recent_lists_load_and_page_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        // A list saved before the page was remembered.
+        fs::write(
+            dir.path().join("recent.json"),
+            r#"[{"doc_id":"a","title":"A","path":"/a.pdf","opened_at":"t"}]"#,
+        )
+        .unwrap();
+        let mut list = store.recent();
+        assert_eq!(list[0].last_page, 0);
+        list[0].last_page = 41;
+        list[0].page_count = 448;
+        store.save_recent(&list).unwrap();
+        assert_eq!(store.recent()[0].last_page, 41);
+        assert_eq!(store.recent()[0].page_count, 448);
     }
 
     #[test]

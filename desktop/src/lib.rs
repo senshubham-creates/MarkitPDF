@@ -4,6 +4,7 @@ pub mod diagram;
 pub mod export_pdf;
 pub mod glass;
 pub mod haptics;
+pub mod home;
 pub mod icons;
 pub mod model;
 pub mod pdf;

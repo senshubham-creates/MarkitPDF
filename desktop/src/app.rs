@@ -353,6 +353,13 @@ enum Shot {
 pub struct MarkitApp {
     store: Option<Store>,
     recent: Vec<RecentDoc>,
+    /// The start screen's contents, worked out when it is first shown.
+    home: Option<crate::home::Home>,
+    /// Open the next PDF at this page (a note on the start screen).
+    pending_page: Option<usize>,
+    /// The wheel folds to its dot on the start screen, out of the way; it
+    /// opens again with the next PDF if it was open.
+    wheel_was_open: bool,
     doc: Option<OpenDoc>,
     zoom: f32,
     /// Colour, tool, Merge highlights, notes panel and wheel position; saved.
@@ -652,6 +659,9 @@ impl MarkitApp {
         MarkitApp {
             store,
             recent,
+            home: None,
+            pending_page: None,
+            wheel_was_open: false,
             doc: None,
             zoom: 1.0,
             settings,
@@ -682,10 +692,14 @@ impl MarkitApp {
         // The diagram is saved as it is drawn; its picture stays as it was.
         self.close_diagram_now();
         self.save_now();
+        self.home = None;
         match self.try_open(path) {
             Ok(doc) => {
                 self.status = None;
                 self.doc = Some(doc);
+                if std::mem::take(&mut self.wheel_was_open) {
+                    self.wheel.open = true;
+                }
             }
             Err(e) => {
                 self.status = Some((format!("Could not open {}: {e:#}", path.display()), true))
@@ -707,12 +721,26 @@ impl MarkitApp {
             .as_ref()
             .map(|s| s.load_doc(&doc_id))
             .unwrap_or_default();
+        // Pick up where you left off, or at the note chosen on the start screen.
+        let pages = pdf.page_count();
+        let left_off = self
+            .recent
+            .iter()
+            .find(|r| r.doc_id == doc_id)
+            .map_or(0, |r| r.last_page);
+        let start = self
+            .pending_page
+            .take()
+            .unwrap_or(left_off)
+            .min(pages.saturating_sub(1));
         if let Some(store) = &self.store {
             match store.touch_recent(RecentDoc {
                 doc_id: doc_id.clone(),
                 title: title.clone(),
                 path: path.to_path_buf(),
                 opened_at: model::now_string(),
+                last_page: start,
+                page_count: pages,
             }) {
                 Ok(list) => self.recent = list,
                 Err(e) => self.status = Some((format!("{e:#}"), true)),
@@ -732,9 +760,9 @@ impl MarkitApp {
             popup_at: None,
             active: None,
             last_created: None,
-            scroll_to_page: Some(0),
+            scroll_to_page: Some(start),
             scroll_notes_to_active: false,
-            current_page: 0,
+            current_page: start,
             view_center: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1749,9 +1777,9 @@ impl MarkitApp {
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.25).max(24.0));
-            if let Some(err) = &self.fatal {
+        if let Some(err) = &self.fatal {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.25).max(24.0));
                 ui.label(RichText::new("PDF engine not found").size(20.0).strong());
                 ui.add_space(8.0);
                 ui.label(
@@ -1760,32 +1788,46 @@ impl MarkitApp {
                 );
                 ui.add_space(8.0);
                 ui.weak(err);
-                return;
+            });
+            return;
+        }
+        if self.home.is_none() {
+            self.wheel_was_open |= self.wheel.open;
+            self.wheel.open = false;
+            self.home = Some(crate::home::Home::build(
+                ui.ctx(),
+                self.store.as_ref(),
+                &self.recent,
+            ));
+        }
+        let action = self.home.as_ref().and_then(|h| h.show(ui));
+        match action {
+            Some(crate::home::HomeAction::Open(path, page)) => {
+                self.pending_page = page;
+                self.pending_open = Some(path);
             }
-            ui.label(glass::title("Open a PDF to start highlighting", 20.0));
-            ui.add_space(6.0);
-            ui.weak("Or drop a PDF onto this window.");
-            ui.add_space(12.0);
-            let open =
-                egui::Button::new(RichText::new("Open PDF…").color(Color32::WHITE).size(15.0))
-                    .fill(BLUE);
-            if ui.add(open).clicked() {
-                self.pick_and_open();
-            }
-            if !self.recent.is_empty() {
-                ui.add_space(24.0);
-                ui.label(glass::title("Recent", 14.0));
-                for r in self.recent.clone() {
-                    if ui
-                        .link(truncate(&r.title, 70))
-                        .on_hover_text(r.path.display().to_string())
-                        .clicked()
-                    {
-                        self.pending_open = Some(r.path.clone());
-                    }
-                }
-            }
-        });
+            Some(crate::home::HomeAction::Pick) => self.pick_and_open(),
+            None => {}
+        }
+    }
+
+    /// Remembers the page you're on in the recent list, so the start screen
+    /// can offer to carry on from there.
+    fn remember_page(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let Some(r) = self.recent.iter_mut().find(|r| r.doc_id == doc.doc_id) else {
+            return;
+        };
+        if r.last_page == doc.current_page && r.page_count == doc.pdf.page_count() {
+            return;
+        }
+        r.last_page = doc.current_page;
+        r.page_count = doc.pdf.page_count();
+        if let Some(store) = &self.store
+            && let Err(e) = store.save_recent(&self.recent)
+        {
+            self.status = Some((format!("{e:#}"), true));
+        }
     }
 }
 
@@ -1907,6 +1949,7 @@ impl eframe::App for MarkitApp {
                     self.empty_state(ui);
                 }
             });
+        self.remember_page();
         if let Some(snip) = snipped {
             self.status = None;
             self.shot = Shot::Hide(snip);
