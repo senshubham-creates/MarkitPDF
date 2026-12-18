@@ -197,8 +197,22 @@ pub struct Excerpt {
     /// Pictures in the note: PNG file names in the document's image folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// A draw.io diagram drawn for this note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagram: Option<Diagram>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// A diagram in a note, made with draw.io.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Diagram {
+    /// The diagram as draw.io saves it (mxfile XML).
+    pub xml: String,
+    /// Its picture, a PNG file name in the document's image folder. `None`
+    /// until the editor first closes, or while the diagram is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 impl Excerpt {
@@ -471,6 +485,7 @@ impl DocState {
             segments: vec![segment],
             note: String::new(),
             images: Vec::new(),
+            diagram: None,
             created_at: now.to_string(),
             updated_at: now.to_string(),
         };
@@ -506,6 +521,7 @@ impl DocState {
             }],
             note: String::new(),
             images: vec![image],
+            diagram: None,
             created_at: now.to_string(),
             updated_at: now.to_string(),
         };
@@ -596,6 +612,9 @@ pub fn export_markdown(title: &str, state: &DocState) -> String {
             }
             for img in &e.images {
                 out.push_str(&format!("![Screenshot](images/{img})\n\n"));
+            }
+            if let Some(pic) = e.diagram.as_ref().and_then(|d| d.preview.as_ref()) {
+                out.push_str(&format!("![Diagram](images/{pic})\n\n"));
             }
             let note = crate::rich::to_markdown(e.note.trim());
             if !note.is_empty() {
@@ -947,5 +966,28 @@ mod tests {
         // Saved and loaded again.
         let back: DocState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.find(&b).unwrap().images, vec!["b.png".to_string()]);
+    }
+
+    #[test]
+    fn notes_keep_their_diagram() {
+        let mut s = DocState::new();
+        let id = s.add_highlight(
+            seg(0, 0, "hello"),
+            Priority::P1,
+            Style::Highlight,
+            None,
+            "t",
+        );
+        // Older files have no diagram field.
+        let old = serde_json::to_string(&s).unwrap();
+        assert!(!old.contains("diagram"));
+        s.find_mut(&id).unwrap().diagram = Some(Diagram {
+            xml: "<mxfile><diagram/></mxfile>".into(),
+            preview: Some("d.png".into()),
+        });
+        let back: DocState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        let md = export_markdown("Doc", &s);
+        assert!(md.contains("![Diagram](images/d.png)"), "{md}");
     }
 }

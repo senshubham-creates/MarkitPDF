@@ -165,6 +165,22 @@ impl Store {
         Ok(name)
     }
 
+    /// Saves PNG bytes (a diagram's picture) in the PDF's image folder and
+    /// returns its file name.
+    pub fn save_png(&self, doc_id: &str, png: &[u8]) -> Result<String> {
+        anyhow::ensure!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "not a PNG picture");
+        let dir = self.image_dir(doc_id);
+        fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+        let name = format!("{}.png", crate::model::new_id());
+        write_atomic(&dir.join(&name), png)?;
+        Ok(name)
+    }
+
+    /// Where the diagram editor keeps its browser data.
+    pub fn webview_dir(&self) -> PathBuf {
+        self.root.join("webview")
+    }
+
     pub fn save_doc(&self, doc_id: &str, state: &DocState) -> Result<()> {
         write_atomic(&self.doc_path(doc_id), &serde_json::to_vec_pretty(state)?)
     }
@@ -321,5 +337,19 @@ mod tests {
         assert!(name.ends_with(".png"));
         let back = image::open(store.image_dir("abc").join(&name)).unwrap();
         assert_eq!((back.width(), back.height()), (3, 2));
+    }
+
+    #[test]
+    fn diagram_pictures_must_be_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::new(4, 3)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let name = store.save_png("abc", &png).unwrap();
+        let back = image::open(store.image_dir("abc").join(&name)).unwrap();
+        assert_eq!((back.width(), back.height()), (4, 3));
+        assert!(store.save_png("abc", b"<svg/>").is_err());
     }
 }

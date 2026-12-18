@@ -12,7 +12,7 @@ run on the repository's Actions tab and download the file for your computer:
 
 | Computer | Download | Then |
 | --- | --- | --- |
-| Windows 10/11 | `MarkitPDF-windows-x64` | Unzip, then double-click `MarkitPDF.exe`. Keep `pdfium.dll` in the same folder. |
+| Windows 10/11 | `MarkitPDF-windows-x64` | Unzip, then double-click `MarkitPDF.exe`. Keep `pdfium.dll` and the `drawio` folder next to it. |
 | Mac with Apple silicon (M1 and later) | `MarkitPDF-macos-apple-silicon` | Unzip, then drag `MarkitPDF.app` to Applications. |
 | Mac with Intel | `MarkitPDF-macos-intel` | Same as above. |
 
@@ -78,6 +78,17 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   click the note and press its "Add screenshot" button. You can also paste a
   copied picture (Ctrl/Cmd+V) into the selected note. Right-click a picture to
   save it as a PNG or remove it.
+- **Diagrams** (draw.io): click a note, then its diagram button (next to
+  the camera) to draw a diagram for that note. [draw.io](https://www.drawio.com)
+  opens in a panel beside the notes, with all its shapes, arrows, text and
+  styles, and runs offline from files inside the app (nothing is sent over
+  the internet). It saves into the note as you draw. **Done** (or draw.io's
+  "Save & Exit") closes the panel and puts a picture of the diagram in the
+  note; click the picture to edit it again, or right-click it to save it as
+  a PNG or remove it. Each note has its own diagram, kept with the note, and
+  Markdown export includes the pictures. A diagram left empty is dropped.
+  On Windows this uses Microsoft Edge WebView2, which Windows 10 and 11
+  already have; on a Mac it uses the system's WebKit.
 - **Undo and redo**: the wheel's buttons, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y.
 - **Save PDF with your marks** (menu) writes a copy of the PDF with
   highlights, underlines, pen strokes and sticky notes as standard PDF
@@ -161,16 +172,21 @@ a PDF keeps its notes:
 
 ## Build from source
 
-1. Install Rust from <https://rustup.rs> (1.88 or newer). On Windows also
+1. Install Rust from <https://rustup.rs> (1.92 or newer). On Windows also
    install the "Desktop development with C++" tools from Visual Studio, as
    rustup suggests.
 2. Get the PDF engine (PDFium) for your computer, from this `desktop` folder:
    - Windows (PowerShell): `.\scripts\fetch-pdfium.ps1`
    - macOS: `scripts/fetch-pdfium.sh`
-3. Run it: `cargo run --release`
-4. Run the tests: `cargo test`
+3. Get draw.io for the Diagram button (about 90 MB, needs `git`):
+   - Windows (PowerShell): `.\scripts\fetch-drawio.ps1`
+   - macOS: `scripts/fetch-drawio.sh`
+   Without it the app works, but diagrams can't open.
+4. Run it: `cargo run --release`
+5. Run the tests: `cargo test`
 
-On Linux, also install `libgtk-3-dev` and `libxkbcommon-dev` first.
+On Linux, also install `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` and
+`libxkbcommon-dev` first. Diagrams need X11 there (not Wayland).
 
 ## How it's built
 
@@ -180,6 +196,7 @@ On Linux, also install `libgtk-3-dev` and `libxkbcommon-dev` first.
 | PDF engine | [PDFium](https://pdfium.googlesource.com/pdfium/) via `pdfium-render` | The engine inside Chrome: renders real-world PDFs accurately and gives the position of every character, which highlighting needs. Ships as one library file next to the app. |
 | Saving | JSON files in the app-data folder | No server or database needed. Files are written atomically, and an unreadable file is set aside rather than overwritten. |
 | File dialogs | `rfd` | Uses the system's own Open/Save dialogs. |
+| Diagrams | [draw.io](https://github.com/jgraph/drawio) (Apache License 2.0) in a [wry](https://github.com/tauri-apps/wry) web view | The full diagram editor, unchanged, in its official embed mode. The app serves its files from the `drawio` folder and talks to it with draw.io's JSON messages. |
 
 Source layout:
 
@@ -191,6 +208,12 @@ Source layout:
 - `src/app.rs`: the window: pages, selection popup, notes panel.
 - `src/wheel.rs`: the round, movable tool wheel (drawing, animation and hit testing).
 - `src/export_pdf.rs`: saving a copy of the PDF with marks as annotations.
+- `src/diagram.rs` and `src/diagram_bridge.js`: the draw.io panel (web view, file serving, messages).
+
+draw.io is © JGraph Ltd and draw.io AG, licensed under the Apache License
+2.0 (a copy ships as `drawio/LICENSE`). MarkitPDF bundles it unmodified;
+"draw.io" and "diagrams.net" are their trademarks, and MarkitPDF is not
+made or endorsed by them.
 
 ## What's in this first version, and what's next
 

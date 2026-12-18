@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 
 use crate::composite::{self, PixelHighlight};
+use crate::diagram::{self, FromDrawio};
 use crate::glass;
 use crate::model::{
     self, DocState, Ink, Mark, MarkKind, PageRect, Priority, STICKY_SIZE, Segment, Style,
@@ -114,6 +115,10 @@ enum NotesRequest {
     Screenshot(String),
     /// Save this picture (file name) somewhere.
     SavePicture(String),
+    /// Open the diagram panel for this note.
+    Diagram(String),
+    /// Take the diagram out of this note.
+    RemoveDiagram(String),
     ExportMarkdown,
     SavePdf,
 }
@@ -366,6 +371,12 @@ pub struct MarkitApp {
     /// The custom background picture, loaded.
     background: Option<(PathBuf, Option<TextureHandle>)>,
     tray: Tray,
+    /// draw.io, open for one note in the diagram panel.
+    diagram: Option<diagram::Editor>,
+    /// A note whose diagram opens once the open one has closed.
+    diagram_next: Option<String>,
+    /// The open diagram has changed (one undo step each time it opens).
+    diagram_changed: bool,
 }
 
 /// The sticker tray: the whole sticker library, stamps and favourites.
@@ -656,6 +667,9 @@ impl MarkitApp {
                 group: Some(""),
                 ..Default::default()
             },
+            diagram: None,
+            diagram_next: None,
+            diagram_changed: false,
         }
     }
 
@@ -665,6 +679,8 @@ impl MarkitApp {
         if let Some(doc) = &mut self.doc {
             doc.finish_editing();
         }
+        // The diagram is saved as it is drawn; its picture stays as it was.
+        self.close_diagram_now();
         self.save_now();
         match self.try_open(path) {
             Ok(doc) => {
@@ -773,8 +789,16 @@ impl MarkitApp {
         {
             // Pictures go in an "images" folder next to the file.
             let copy_pictures = || -> std::io::Result<()> {
-                let names: Vec<&String> =
-                    doc.state.excerpts.iter().flat_map(|e| &e.images).collect();
+                let names: Vec<&String> = doc
+                    .state
+                    .excerpts
+                    .iter()
+                    .flat_map(|e| {
+                        e.images
+                            .iter()
+                            .chain(e.diagram.as_ref().and_then(|d| d.preview.as_ref()))
+                    })
+                    .collect();
                 if let (false, Some(src), Some(dir)) =
                     (names.is_empty(), doc.image_dir.as_ref(), path.parent())
                 {
@@ -1073,6 +1097,273 @@ impl MarkitApp {
                 Ok(_) => (format!("Saved {}", path.display()), false),
                 Err(e) => (format!("Picture not saved: {e}"), true),
             });
+        }
+    }
+
+    // ----- diagrams --------------------------------------------------------
+
+    /// Opens draw.io in the diagram panel for note `id`. If another note's
+    /// diagram is open, that one is saved and closed first.
+    fn open_diagram(&mut self, ctx: &egui::Context, window: &eframe::EmbeddedViews, id: String) {
+        if let Some(ed) = &mut self.diagram {
+            if ed.note_id != id {
+                self.diagram_next = Some(id);
+                ed.start_closing();
+            }
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let Some(ex) = doc.state.find(&id) else {
+            return;
+        };
+        let xml = ex
+            .diagram
+            .as_ref()
+            .map(|d| d.xml.clone())
+            .unwrap_or_default();
+        let data_dir = self
+            .store
+            .as_ref()
+            .map(|s| s.webview_dir())
+            .unwrap_or_else(|| std::env::temp_dir().join("markitpdf-webview"));
+        let dark = ctx.global_style().visuals.dark_mode;
+        match diagram::Editor::open(window, &data_dir, &doc.doc_id, &id, &xml, dark, ctx.clone()) {
+            Ok(ed) => {
+                self.diagram = Some(ed);
+                self.diagram_changed = false;
+                self.status = Some((
+                    "Diagram: it saves as you draw. Done puts its picture in the note.".into(),
+                    false,
+                ));
+            }
+            Err(e) => self.status = Some((format!("The diagram editor can't open: {e:#}"), true)),
+        }
+    }
+
+    /// Closes the diagram panel straight away (its drawing is already
+    /// saved; the note keeps its last picture).
+    fn close_diagram_now(&mut self) {
+        if let Some(ed) = self.diagram.take() {
+            ed.release_focus();
+        }
+        self.diagram_next = None;
+    }
+
+    /// Handles what draw.io sent. Returns a note whose diagram should open
+    /// next.
+    fn diagram_tick(&mut self, ctx: &egui::Context) -> Option<String> {
+        // The note (or its PDF) went away: nothing left to save into.
+        let gone = self.diagram.as_ref().is_some_and(|ed| {
+            !self
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.doc_id == ed.doc_id && d.state.find(&ed.note_id).is_some())
+        });
+        if gone {
+            self.close_diagram_now();
+            return None;
+        }
+        let ed = self.diagram.as_mut()?;
+        let events = ed.poll();
+        let (doc_id, note_id) = (ed.doc_id.clone(), ed.note_id.clone());
+        let mut close = false;
+        for ev in events {
+            match ev {
+                FromDrawio::Changed { xml, exit } => {
+                    self.set_diagram_xml(&doc_id, &note_id, xml);
+                    if exit && let Some(ed) = &mut self.diagram {
+                        ed.start_closing();
+                    }
+                }
+                FromDrawio::Exported { png, xml } => {
+                    self.set_diagram_picture(&doc_id, &note_id, png, xml);
+                    close |= self
+                        .diagram
+                        .as_ref()
+                        .is_some_and(|e| matches!(e.stage, diagram::Stage::Closing(_)));
+                }
+                FromDrawio::Exit => {
+                    if let Some(ed) = &mut self.diagram {
+                        ed.start_closing();
+                    }
+                }
+                FromDrawio::Init | FromDrawio::Other => {}
+            }
+        }
+        if let Some(diagram::Stage::Closing(since)) = self.diagram.as_ref().map(|e| e.stage) {
+            // Don't wait for ever for the picture.
+            if since.elapsed() > Duration::from_secs(5) {
+                close = true;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+        if cfg!(target_os = "linux") && self.diagram.is_some() {
+            // WebKitGTK runs its events when the app does.
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        if close {
+            if let Some(ed) = self.diagram.take() {
+                ed.release_focus();
+            }
+            self.status = Some(("Diagram saved in the note".into(), false));
+            return self.diagram_next.take();
+        }
+        None
+    }
+
+    /// The open note's diagram as draw.io last saved it.
+    fn set_diagram_xml(&mut self, doc_id: &str, note_id: &str, xml: String) {
+        let Some(doc) = self.doc.as_mut().filter(|d| d.doc_id == doc_id) else {
+            return;
+        };
+        if doc.state.find(note_id).is_none() || xml.is_empty() {
+            return;
+        }
+        if doc
+            .state
+            .find(note_id)
+            .and_then(|e| e.diagram.as_ref())
+            .is_some_and(|d| d.xml == xml)
+        {
+            return;
+        }
+        if !self.diagram_changed {
+            // One undo step for each time the diagram is open.
+            doc.checkpoint();
+            self.diagram_changed = true;
+        }
+        if let Some(ex) = doc.state.find_mut(note_id) {
+            ex.diagram.get_or_insert_default().xml = xml;
+            ex.updated_at = model::now_string();
+        }
+        doc.mark_dirty();
+    }
+
+    /// The picture of the open note's diagram. An empty diagram is taken out
+    /// of the note.
+    fn set_diagram_picture(
+        &mut self,
+        doc_id: &str,
+        note_id: &str,
+        png: Option<Vec<u8>>,
+        xml: String,
+    ) {
+        if !xml.is_empty() {
+            self.set_diagram_xml(doc_id, note_id, xml);
+        }
+        let saved = match (&png, &self.store) {
+            (Some(png), Some(store)) => match store.save_png(doc_id, png) {
+                Ok(name) => Some(name),
+                Err(e) => {
+                    self.status = Some((format!("Diagram picture not saved: {e:#}"), true));
+                    return;
+                }
+            },
+            _ => None,
+        };
+        let Some(doc) = self.doc.as_mut().filter(|d| d.doc_id == doc_id) else {
+            return;
+        };
+        if doc.state.find(note_id).is_none() {
+            return;
+        }
+        match saved {
+            Some(name) => {
+                if let Some(ex) = doc.state.find_mut(note_id) {
+                    ex.diagram.get_or_insert_default().preview = Some(name);
+                }
+            }
+            // Nothing drawn: no diagram.
+            None if png.is_none() => {
+                if doc.state.find(note_id).is_some_and(|e| e.diagram.is_none()) {
+                    return;
+                }
+                if !self.diagram_changed {
+                    doc.checkpoint();
+                    self.diagram_changed = true;
+                }
+                if let Some(ex) = doc.state.find_mut(note_id) {
+                    ex.diagram = None;
+                }
+            }
+            None => return,
+        }
+        if let Some(ex) = doc.state.find_mut(note_id) {
+            ex.updated_at = model::now_string();
+        }
+        doc.mark_dirty();
+    }
+
+    /// Takes the diagram out of a note (with Undo).
+    fn remove_diagram(&mut self, id: &str) {
+        if self.diagram.as_ref().is_some_and(|e| e.note_id == id) {
+            self.close_diagram_now();
+        }
+        let Some(doc) = &mut self.doc else { return };
+        if doc.state.find(id).is_some_and(|e| e.diagram.is_some()) {
+            doc.checkpoint();
+            if let Some(ex) = doc.state.find_mut(id) {
+                ex.diagram = None;
+                ex.updated_at = model::now_string();
+            }
+            doc.mark_dirty();
+        }
+    }
+
+    /// The diagram panel, left of the notes: draw.io in a web view under a
+    /// small title bar.
+    fn diagram_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(ed) = &self.diagram else { return };
+        let closing = matches!(ed.stage, diagram::Stage::Closing(_));
+        let note = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.state.find(&ed.note_id))
+            .map(|e| e.page_summary())
+            .unwrap_or_default();
+        let dark = ui.visuals().dark_mode;
+        let inset = glass::INSET;
+        let mut done = false;
+        let full = ui.max_rect().width();
+        egui::Panel::right("diagram")
+            .resizable(true)
+            .default_size((full * 0.45).max(420.0))
+            .min_size(360.0)
+            .frame(glass::panel_frame(
+                dark,
+                Margin {
+                    left: 0,
+                    right: inset,
+                    top: inset,
+                    bottom: inset,
+                },
+                Margin::symmetric(8, 6),
+            ))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(glass::title("Diagram", 15.0));
+                    ui.weak(format!("for the note on {}", note.to_lowercase()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let label = if closing { "Saving…" } else { "Done" };
+                        if ui
+                            .add_enabled(!closing, egui::Button::new(label))
+                            .on_hover_text("Save the diagram's picture in the note and close")
+                            .clicked()
+                        {
+                            done = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let rect = ui.available_rect_before_wrap();
+                egui::EmbeddedView::new(diagram::view_id())
+                    .above()
+                    .show_in(ui, rect);
+                ui.allocate_rect(rect, Sense::hover());
+            });
+        if done && let Some(ed) = &mut self.diagram {
+            ed.start_closing();
         }
     }
 
@@ -1499,10 +1790,13 @@ impl MarkitApp {
 }
 
 impl eframe::App for MarkitApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(p) = self.pending_open.take() {
             self.open_path(&p);
+        }
+        if let Some(next) = self.diagram_tick(&ctx) {
+            self.open_diagram(&ctx, frame.embedded_views(), next);
         }
         self.handle_input(&ctx);
 
@@ -1539,6 +1833,7 @@ impl eframe::App for MarkitApp {
         let mut notes_request = None;
         let mut notes_rect = None;
         let mut settings_dirty = false;
+        let diagram_note = self.diagram.as_ref().map(|e| e.note_id.clone());
         if self.doc.is_some() && self.settings.notes_visible {
             let panel = egui::Panel::right("notes")
                 .resizable(true)
@@ -1563,7 +1858,7 @@ impl eframe::App for MarkitApp {
                     );
                     if let Some(doc) = &mut self.doc {
                         let mut fmt = (self.settings.note_font.clone(), self.settings.note_size);
-                        notes_request = notes_panel(ui, doc, &mut fmt);
+                        notes_request = notes_panel(ui, doc, &mut fmt, diagram_note.as_deref());
                         if fmt != (self.settings.note_font.clone(), self.settings.note_size) {
                             (self.settings.note_font, self.settings.note_size) = fmt;
                             settings_dirty = true;
@@ -1578,10 +1873,16 @@ impl eframe::App for MarkitApp {
         match notes_request {
             Some(NotesRequest::Screenshot(id)) => self.start_screenshot_for(Some(id)),
             Some(NotesRequest::SavePicture(name)) => self.save_picture_as(&name),
+            Some(NotesRequest::Diagram(id)) => {
+                self.open_diagram(&ctx, frame.embedded_views(), id);
+            }
+            Some(NotesRequest::RemoveDiagram(id)) => self.remove_diagram(&id),
             Some(NotesRequest::ExportMarkdown) => self.export_markdown(),
             Some(NotesRequest::SavePdf) => self.save_pdf_with_marks(),
             None => {}
         }
+
+        self.diagram_panel(ui);
 
         // On a Mac the window's title bar is see-through (the traffic
         // lights sit over the backdrop), so pages start below it.
@@ -1688,7 +1989,21 @@ impl eframe::App for MarkitApp {
         if let Some(doc) = &mut self.doc {
             doc.finish_editing();
         }
+        self.close_diagram_now();
         self.save_now();
+    }
+
+    /// Moves the diagram editor's web view to where the panel put it.
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if let Some(ed) = &mut self.diagram {
+            let view = output
+                .platform_output
+                .embedded_views
+                .iter()
+                .find(|v| v.id == diagram::view_id())
+                .map(|v| v.visible);
+            ed.place(view, ctx.pixels_per_point());
+        }
     }
 }
 
@@ -3144,6 +3459,7 @@ fn notes_panel(
     ui: &mut egui::Ui,
     doc: &mut OpenDoc,
     fmt: &mut (rich::NoteFont, f32),
+    diagram_open: Option<&str>,
 ) -> Option<NotesRequest> {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -3368,6 +3684,90 @@ fn notes_panel(
                         ex.updated_at = model::now_string();
                         changed = true;
                     }
+                    // The note's diagram: its picture, or a line saying it
+                    // is open in the diagram panel.
+                    if diagram_open == Some(id.as_str()) {
+                        ui.label(
+                            RichText::new("Drawing in the diagram panel")
+                                .color(accent)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                    } else if let Some(d) = &ex.diagram {
+                        let tex = d.preview.as_ref().and_then(|name| {
+                            doc.pictures
+                                .entry(name.clone())
+                                .or_insert_with(|| {
+                                    image_dir
+                                        .as_ref()
+                                        .and_then(|dir| load_picture(ui.ctx(), &dir.join(name)))
+                                })
+                                .clone()
+                        });
+                        let resp = match tex {
+                            Some(tex) => {
+                                let size = tex.resolution_vec2() / 2.0;
+                                let w = ui.available_width().min(size.x);
+                                let h = (size.y * w / size.x.max(1.0)).min(360.0);
+                                let w = size.x * h / size.y.max(1.0);
+                                // On a white card, so dark lines show in dark mode.
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), h + 12.0),
+                                    Sense::click(),
+                                );
+                                let card = Rect::from_center_size(
+                                    rect.center(),
+                                    Vec2::new(w + 12.0, h + 12.0),
+                                );
+                                ui.painter().rect_filled(card, 6.0, Color32::WHITE);
+                                ui.painter().image(
+                                    tex.id(),
+                                    Rect::from_center_size(rect.center(), Vec2::new(w, h)),
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                if resp.hovered() {
+                                    ui.painter().rect_stroke(
+                                        card,
+                                        6.0,
+                                        Stroke::new(2.0, accent),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                                resp
+                            }
+                            None => ui.add(
+                                egui::Label::new(
+                                    RichText::new("Diagram (empty) · open").color(accent),
+                                )
+                                .sense(Sense::click()),
+                            ),
+                        };
+                        let resp = resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Click to edit the diagram; right-click for more");
+                        if resp.clicked() {
+                            request = Some(NotesRequest::Diagram(id.clone()));
+                        }
+                        let preview = d.preview.clone();
+                        resp.context_menu(|ui| {
+                            if ui.button("Edit diagram").clicked() {
+                                request = Some(NotesRequest::Diagram(id.clone()));
+                                ui.close();
+                            }
+                            if let Some(name) = &preview
+                                && ui.button("Save picture…").clicked()
+                            {
+                                request = Some(NotesRequest::SavePicture(name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Remove diagram").clicked() {
+                                request = Some(NotesRequest::RemoveDiagram(id.clone()));
+                                ui.close();
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
                     // The note box starts three lines tall and grows with its
                     // text; edits save automatically.
                     let te_id = Id::unique(("note-edit", &id));
@@ -3464,8 +3864,23 @@ fn notes_panel(
                         ex.updated_at = model::now_string();
                         changed = true;
                     }
-                    if is_active && camera_button(ui).clicked() {
-                        request = Some(NotesRequest::Screenshot(id.clone()));
+                    if is_active {
+                        ui.horizontal(|ui| {
+                            if camera_button(ui).clicked() {
+                                request = Some(NotesRequest::Screenshot(id.clone()));
+                            }
+                            let tip = if ex.diagram.is_some() {
+                                "Edit this note's diagram (draw.io)"
+                            } else {
+                                "Draw a diagram for this note (draw.io)"
+                            };
+                            if icon_button(ui, crate::icons::DIAGRAM, "◇", 2)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                request = Some(NotesRequest::Diagram(id.clone()));
+                            }
+                        });
                     }
                 });
                 // Accent bar just inside the card's left edge, kept clear of
@@ -3544,6 +3959,17 @@ fn load_picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle>
 
 /// A small camera icon button (no words) that starts a screenshot for a note.
 fn camera_button(ui: &mut egui::Ui) -> egui::Response {
+    icon_button(ui, crate::icons::CAMERA, "📷", 1)
+        .on_hover_text("Add a screenshot: drag a box over the page; the picture goes in this note")
+}
+
+/// A small icon button (no words) on a note card.
+fn icon_button(
+    ui: &mut egui::Ui,
+    svg: &'static str,
+    fallback: &str,
+    tone: usize,
+) -> egui::Response {
     let size = Vec2::new(34.0, 26.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let dark = ui.visuals().dark_mode;
@@ -3553,7 +3979,7 @@ fn camera_button(ui: &mut egui::Ui) -> egui::Response {
         if hovered {
             p.rect_filled(rect, 7.0, ui.visuals().widgets.hovered.weak_bg_fill);
         }
-        let colour = crate::icons::colour(1, dark);
+        let colour = crate::icons::colour(tone, dark);
         let s = if resp.is_pointer_button_down_on() {
             18.0
         } else if hovered {
@@ -3561,18 +3987,17 @@ fn camera_button(ui: &mut egui::Ui) -> egui::Response {
         } else {
             20.0
         };
-        if !crate::icons::paint(p, crate::icons::CAMERA, rect.center(), s, colour) {
+        if !crate::icons::paint(p, svg, rect.center(), s, colour) {
             p.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "📷",
+                fallback,
                 FontId::proportional(16.0),
                 colour,
             );
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Add a screenshot: drag a box over the page; the picture goes in this note")
 }
 
 /// What a click on a tray tile did.

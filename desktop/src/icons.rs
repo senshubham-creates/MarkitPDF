@@ -22,6 +22,8 @@ pub const REACTOR_CORE: &str = include_str!("../assets/icons/reactor-core.svg");
 
 /// The note card's "add a screenshot" button.
 pub const CAMERA: &str = icon!("camera");
+/// The note card's "draw a diagram" button.
+pub const DIAGRAM: &str = icon!("tree-structure");
 /// The sticker tray and rings.
 pub const STICKER: &str = icon!("smiley-sticker");
 

@@ -1,5 +1,6 @@
 pub mod app;
 pub mod composite;
+pub mod diagram;
 pub mod export_pdf;
 pub mod glass;
 pub mod haptics;
