@@ -115,6 +115,7 @@ jobs:
           cp target/${{ matrix.target }}/release/markitpdf "$app/Contents/MacOS/markitpdf"
           cp pdfium/lib/libpdfium.dylib "$app/Contents/Frameworks/"
           cp -R drawio "$app/Contents/Resources/drawio"
+          cp assets/icon/markitpdf.icns "$app/Contents/Resources/markitpdf.icns"
           cp drawio/LICENSE "dist/${{ matrix.artifact }}/drawio-LICENSE.txt"
           sed "s/__VERSION__/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           cp pdfium/LICENSE "dist/${{ matrix.artifact }}/PDFium-LICENSE.txt"

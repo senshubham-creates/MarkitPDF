@@ -142,6 +142,10 @@ System Settings, Privacy & Security, and click **Open Anyway**).
 - **Icons**: the wheel's tools and buttons use [Phosphor Icons](https://phosphoricons.com)
   (duotone, MIT licence, in `assets/icons`), drawn from SVG with resvg at
   the exact pixel size so they stay sharp, each in its own colour.
+- **App icon**: a tilted page with a highlight, a wavy underline and a
+  blue sticky note with a small "m" (our own drawing, `assets/icon/markitpdf.svg`).
+  The Mac .app uses `markitpdf.icns`, the Windows .exe has `markitpdf.ico`
+  built in (`build.rs`), and the window sets it too.
 - **Text boxes** have the same formatting bar as notes while you type in
   them (font, size 8–48, headings, bold, italic, underline, highlight,
   lists), plus text colour, background colour (on/off) and a border
