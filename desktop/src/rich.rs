@@ -66,6 +66,11 @@ impl NoteFont {
     }
 }
 
+/// Bangers, the comic lettering used for headings in the Shōnen Burst theme.
+pub fn comic_family() -> FontFamily {
+    FontFamily::Name(family_name("Bangers", false).into())
+}
+
 fn family_name(key: &str, bold: bool) -> String {
     format!("note:{key}{}", if bold { ":bold" } else { "" })
 }
@@ -94,7 +99,7 @@ macro_rules! font {
     };
 }
 
-const BUNDLED: [(&str, &str, &[u8], Bold); 13] = [
+const BUNDLED: [(&str, &str, &[u8], Bold); 14] = [
     (
         "Sans",
         "Sans",
@@ -155,6 +160,12 @@ const BUNDLED: [(&str, &str, &[u8], Bold); 13] = [
         "Patrick Hand",
         "Patrick Hand",
         font!("PatrickHand-Regular.ttf"),
+        Bold::None,
+    ),
+    (
+        "Bangers",
+        "Bangers (comic)",
+        font!("Bangers-Regular.ttf"),
         Bold::None,
     ),
     (

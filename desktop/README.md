@@ -108,6 +108,17 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   is see-through. The app's own text uses San Francisco on a Mac, Segoe UI
   on Windows and Inter elsewhere. (egui can't blur what's behind the window,
   so the glass is painted rather than live-blurred.)
+- **Shōnen Burst** theme: a red-to-yellow sunburst with speed lines, thick
+  ink outlines, hard comic shadows and Bangers lettering (OFL, bundled) for
+  titles. In dark mode the burst turns to embers and the outlines glow
+  yellow. Menu → Background → Picture… puts your own picture behind any
+  theme (a copy is kept in the app's folder; "Theme's own" removes it).
+- **Wheel hover**: resting the pointer on a tool or colour for a moment
+  picks it, no click needed (a quick sweep across picks nothing). Moving onto
+  any part makes it pop out, and on a Mac with a Force Touch trackpad you
+  feel a light tap. Buttons such as Undo and Export still need a click.
+- **Merged highlights** show (and export) each merged piece as its own
+  paragraph.
 - **Icons**: the wheel's tools and buttons use [Phosphor Icons](https://phosphoricons.com)
   (duotone, MIT licence, in `assets/icons`), drawn from SVG with resvg at
   the exact pixel size so they stay sharp, each in its own colour.

@@ -70,6 +70,9 @@ const EDGE: f32 = 6.0;
 const OPEN_SECS: f32 = 0.34;
 /// How long the colour layer takes to open or close.
 const LAYER_SECS: f32 = 0.6;
+/// Resting the pointer this long on a tool or colour picks it (a quick
+/// sweep across the wheel picks nothing on the way).
+const HOVER_PICK_SECS: f64 = 0.14;
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, Default,
@@ -145,7 +148,7 @@ impl Tool {
 }
 
 /// The small round buttons beside the wheel, top to bottom.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Button {
     Undo,
     Redo,
@@ -173,7 +176,7 @@ impl Button {
 }
 
 /// A part of the wheel under the pointer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     Hub,
     ZoomOut,
@@ -701,6 +704,41 @@ pub fn show(
             }
         }
     }
+    // Tactile hover: moving onto another part gives a trackpad tap and a
+    // little pop (drawn below); resting on a tool or colour picks it, no
+    // click needed. Buttons (undo, export…) still need a click.
+    let hover_id = id.with("hover");
+    let now = ctx.input(|i| i.time);
+    let live = if dragging || hidden || resp_pressed(&ctx) {
+        None
+    } else {
+        over.filter(|p| !matches!(p, Part::Body | Part::Layer) && view.part_enabled(*p))
+    };
+    let (prev, since, picked) = ctx
+        .data(|d| d.get_temp::<(Option<Part>, f64, bool)>(hover_id))
+        .unwrap_or((None, now, false));
+    let (since, mut picked) = if live != prev {
+        if live.is_some() {
+            crate::haptics::tick();
+        }
+        (now, false)
+    } else {
+        (since, picked)
+    };
+    if let Some(part) = live
+        && !picked
+        && action.is_none()
+        && let Some(a) = hover_pick(part, view)
+    {
+        let wait = HOVER_PICK_SECS - (now - since);
+        if wait <= 0.0 {
+            action = Some(a);
+            picked = true;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(hover_id, (live, since, picked)));
     state.center = Some(center);
 
     if !hidden {
@@ -736,6 +774,38 @@ pub fn show(
         menu_anchor: center + button_offset(menu_i),
         center,
     }
+}
+
+/// A mouse button is held (a click or drag in progress): no hover picks.
+fn resp_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.any_down())
+}
+
+/// What resting the pointer on `part` picks, if it isn't already chosen.
+fn hover_pick(part: Part, view: &WheelView) -> Option<Action> {
+    match part {
+        Part::Tool(t) if t != view.tool => Some(Action::Tool(t)),
+        Part::Colour(p) if view.ink != Ink::Priority(p) => Some(Action::Ink(Ink::Priority(p))),
+        Part::Swatch(i) => cells()
+            .get(i)
+            .map(|c| c.ink)
+            .filter(|ink| *ink != view.ink)
+            .map(Action::Ink),
+        _ => None,
+    }
+}
+
+/// How far `part` pops out, 0 to about 1: springs up (with a small
+/// overshoot) when the pointer moves onto it and settles back after.
+fn pop(painter: &Painter, part: Part, hovered: Option<Part>) -> f32 {
+    let target = if hovered == Some(part) { 1.0 } else { 0.0 };
+    spring(
+        painter.ctx(),
+        Id::unique("tool-wheel").with(("pop", part)),
+        target,
+        900.0,
+        22.0,
+    )
 }
 
 // ----- painting ------------------------------------------------------------
@@ -788,6 +858,11 @@ fn sector(
 }
 
 fn shadow(painter: &Painter, c: Pos2, r: f32) {
+    if wc().hard_shadow {
+        // Comic: a solid ink shadow, down and to the right.
+        painter.circle_filled(c + Vec2::new(5.0, 6.0), r, crate::glass::INK);
+        return;
+    }
     let alpha = wc().shadow;
     if alpha < 40 {
         // Clear glass: the shadow only falls outside the disc (a filled
@@ -1109,7 +1184,8 @@ fn paint(
             let bc = c + button_offset(i) * k;
             let enabled = view.part_enabled(Part::Button(b));
             let is_hover = hovered == Some(Part::Button(b)) && enabled;
-            let br = r(BUTTON_R) * (0.6 + 0.4 * ti);
+            let br =
+                r(BUTTON_R) * (0.6 + 0.4 * ti) * (1.0 + 0.2 * pop(&bp, Part::Button(b), hovered));
             let on = b == Button::Merge && view.merge;
             shadow(&bp, bc, br);
             bp.circle(
@@ -1122,7 +1198,7 @@ fn paint(
                 } else {
                     wc().ring
                 },
-                Stroke::new(1.0, wc().line),
+                Stroke::new((wc().outline * 0.7).max(1.0), wc().line),
             );
             let icon_ink = if on {
                 Color32::WHITE
@@ -1156,11 +1232,7 @@ fn paint(
                 Part::Colour(pr) => ink == Ink::Priority(pr),
                 _ => matches!(ink, Ink::Custom(_)),
             };
-            let lift = if chosen || hovered == Some(part) {
-                3.0
-            } else {
-                0.0
-            };
+            let lift = if chosen { 3.0 } else { 0.0 } + 5.0 * pop(&cp, part, hovered);
             let base = chip_rect(i);
             let rect = Rect::from_center_size(
                 c + base.center().to_vec2() * k - Vec2::new(0.0, lift),
@@ -1212,7 +1284,14 @@ fn paint(
             let stroke = if chosen {
                 Stroke::new(2.0, wc().ink)
             } else {
-                Stroke::new(1.0, Color32::from_black_alpha(40))
+                Stroke::new(
+                    (wc().outline * 0.6).max(1.0),
+                    if wc().hard_shadow {
+                        crate::glass::INK
+                    } else {
+                        Color32::from_black_alpha(40)
+                    },
+                )
             };
             cp.rect_stroke(rect, corner, stroke, egui::StrokeKind::Outside);
         }
@@ -1220,7 +1299,7 @@ fn paint(
 
     // White ring of tools.
     p.circle_filled(c, r(RING_R), wc().ring);
-    p.circle_stroke(c, r(RING_R) - 1.0, Stroke::new(1.5, wc().rim));
+    p.circle_stroke(c, r(RING_R) - 1.0, Stroke::new(wc().outline, wc().rim));
     p.circle_stroke(c, r(RING_R), Stroke::new(1.0, wc().line));
     let n = Tool::ALL.len();
     let slice = TAU / n as f32;
@@ -1230,29 +1309,32 @@ fn paint(
         p.multiply_opacity(phase(t, 0.25 + 0.05 * i as f32, 0.6 + 0.05 * i as f32));
         let is_on = tool == view.tool;
         let is_hover = hovered == Some(Part::Tool(tool));
+        let pp = pop(&p, Part::Tool(tool), hovered);
         if is_on {
             // Like the chosen brush in a drawing app: a dark slice that
             // pokes out of the ring.
             sector(
                 &p,
                 c,
-                (r(INNER_R), r(RING_R + 4.0)),
+                (r(INNER_R), r(RING_R + 4.0 + 5.0 * pp)),
                 (a - slice / 2.0, a + slice / 2.0),
                 wc().active_bg,
                 Stroke::NONE,
             );
-        } else if is_hover {
+        } else if is_hover || pp > 0.02 {
+            let mut hp = p.clone();
+            hp.multiply_opacity(pp.clamp(0.0, 1.0));
             sector(
-                &p,
+                &hp,
                 c,
-                (r(INNER_R), r(RING_R)),
+                (r(INNER_R), r(RING_R + 7.0 * pp)),
                 (a - slice / 2.0, a + slice / 2.0),
                 wc().hover,
                 Stroke::NONE,
             );
         }
         let ink_col = if is_on { Color32::WHITE } else { wc().ink };
-        let mid = c + Vec2::angled(a) * r((INNER_R + RING_R) / 2.0);
+        let mid = c + Vec2::angled(a) * r((INNER_R + RING_R) / 2.0 + 3.0 * pp);
         // Marking tools show the chosen colour in their icon.
         let colour = match tool {
             Tool::Highlight | Tool::Sticky => fill,
@@ -1263,7 +1345,8 @@ fn paint(
         let at = mid - Vec2::new(0.0, r(7.0));
         let (_, dark) = crate::glass::current();
         let icon_col = crate::icons::tool_colour(tool, dark || is_on);
-        if !crate::icons::paint(&p, crate::icons::tool_svg(tool), at, r(24.0), icon_col) {
+        let icon_s = r(24.0) * (1.0 + 0.22 * pp);
+        if !crate::icons::paint(&p, crate::icons::tool_svg(tool), at, icon_s, icon_col) {
             tool_icon(&p, tool, at, r(24.0), ink_col, colour);
         }
         let label_ink = if is_on {
@@ -1460,6 +1543,14 @@ fn trailing(ctx: &egui::Context, id: Id, target: Pos2, snap: bool) -> Pos2 {
 }
 
 fn shadow_rect(painter: &Painter, rect: Rect) {
+    if wc().hard_shadow {
+        painter.rect_filled(
+            rect.translate(Vec2::new(3.0, 3.0)),
+            CornerRadius::same(4),
+            crate::glass::INK,
+        );
+        return;
+    }
     let s = Shadow {
         offset: [0, 2],
         blur: 8,
@@ -1499,7 +1590,7 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
     let disc_r = RING_R + (DISC_R - RING_R) * grow;
     shadow(&lp, c, disc_r);
     lp.circle(c, disc_r, wc().layer, Stroke::new(1.0, wc().line));
-    lp.circle_stroke(c, disc_r - 1.5, Stroke::new(1.5, wc().rim));
+    lp.circle_stroke(c, disc_r - 1.5, Stroke::new(wc().outline, wc().rim));
 
     // The band's dark backing sweeps open both ways from the top.
     let sweep = egui::emath::easing::cubic_out(phase(tp, 0.08, 0.5));
@@ -1532,7 +1623,7 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
             let a = cell.a + turn;
             let half = cell.half - gap;
             let (r0, r1) = (cell.r0 + 1.0, cell.r0 + 1.0 + (cell.r1 - cell.r0 - 2.0) * s);
-            let lift = if is_hover || chosen { 4.0 } else { 0.0 };
+            let lift = if chosen { 4.0 } else { 0.0 } + 6.0 * pop(&cp, Part::Swatch(i), hovered);
             let stroke = if chosen {
                 Stroke::new(2.0, Color32::WHITE)
             } else {
@@ -1597,10 +1688,11 @@ fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Opti
         let a = cell.a + turn + (1.0 - e) * (jitter(i as u32 * 31 + 7) - 0.5) * 0.7;
         let scale = 0.45 + 0.55 * egui::emath::easing::cubic_out(local);
         cp.multiply_opacity(phase(local, 0.0, 0.35));
+        let pp = pop(&cp, Part::Swatch(i), hovered);
         let (stroke, lift) = if is_hover || chosen {
-            (Stroke::new(1.5, wc().ink), 4.0)
+            (Stroke::new(1.5, wc().ink), 4.0 + 3.0 * pp)
         } else {
-            (Stroke::NONE, 0.0)
+            (Stroke::NONE, 3.0 * pp)
         };
         mid += lift;
         let hh = TILE_H / 2.0 * scale;
@@ -1783,6 +1875,35 @@ mod tests {
         let v = Vec2::angled(p1 + turn) * band_mid;
         assert_eq!(hit(v, true, true, turn), Some(Part::Swatch(0)));
         assert_ne!(hit(v, true, true, 0.0), Some(Part::Swatch(0)));
+    }
+
+    #[test]
+    fn resting_on_tools_and_colours_picks_them_but_not_buttons() {
+        let view = WheelView {
+            has_doc: true,
+            zoom: 1.0,
+            ink: Ink::Priority(Priority::P1),
+            tool: Tool::Highlight,
+            can_copy: true,
+            can_undo: true,
+            can_redo: true,
+            merge: false,
+        };
+        assert!(matches!(
+            hover_pick(Part::Tool(Tool::Pen), &view),
+            Some(Action::Tool(Tool::Pen))
+        ));
+        // Already chosen: nothing to do.
+        assert!(hover_pick(Part::Tool(Tool::Highlight), &view).is_none());
+        assert!(hover_pick(Part::Colour(Priority::P1), &view).is_none());
+        assert!(matches!(
+            hover_pick(Part::Colour(Priority::P3), &view),
+            Some(Action::Ink(Ink::Priority(Priority::P3)))
+        ));
+        for b in Button::ALL {
+            assert!(hover_pick(Part::Button(b), &view).is_none());
+        }
+        assert!(hover_pick(Part::Hub, &view).is_none());
     }
 
     #[test]

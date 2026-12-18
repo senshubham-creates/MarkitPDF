@@ -20,6 +20,9 @@ pub const REACTOR: &str = include_str!("../assets/icons/reactor.svg");
 /// The open wheel's middle: the reactor's glowing triangle.
 pub const REACTOR_CORE: &str = include_str!("../assets/icons/reactor-core.svg");
 
+/// The note card's "add a screenshot" button.
+pub const CAMERA: &str = icon!("camera");
+
 pub fn tool_svg(tool: Tool) -> &'static str {
     match tool {
         Tool::Cursor => icon!("cursor"),

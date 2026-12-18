@@ -357,9 +357,68 @@ pub struct MarkitApp {
     /// A problem that stops the app from working (e.g. PDFium missing).
     fatal: Option<String>,
     pending_open: Option<PathBuf>,
+    /// The custom background picture, loaded.
+    background: Option<(PathBuf, Option<TextureHandle>)>,
 }
 
 impl MarkitApp {
+    /// Asks for a picture and keeps a copy of it as the background.
+    fn pick_background(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Pictures", &["png", "jpg", "jpeg"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(store) = &self.store else {
+            return;
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let dest = store.root().join(format!("background.{ext}"));
+        match std::fs::copy(&path, &dest) {
+            Ok(_) => {
+                self.settings.background = Some(dest);
+                self.background = None;
+            }
+            Err(e) => self.status = Some((format!("Couldn't use that picture: {e}"), true)),
+        }
+    }
+
+    /// Paints the custom background picture, filling the window (cropped,
+    /// never stretched). False if there is none.
+    fn paint_background(&mut self, ui: &egui::Ui) -> bool {
+        let Some(path) = self.settings.background.clone() else {
+            return false;
+        };
+        if self.background.as_ref().is_none_or(|(p, _)| *p != path) {
+            let tex = load_background(ui.ctx(), &path);
+            if tex.is_none() {
+                self.status = Some(("Couldn't load the background picture".into(), true));
+            }
+            self.background = Some((path, tex));
+        }
+        let Some((_, Some(tex))) = &self.background else {
+            return false;
+        };
+        let rect = ui.max_rect();
+        let size = tex.resolution_vec2();
+        let scale = (rect.width() / size.x).max(rect.height() / size.y);
+        let shown = size * scale;
+        let uv_size = Vec2::new(rect.width() / shown.x, rect.height() / shown.y);
+        let uv_min = (Vec2::splat(1.0) - uv_size) / 2.0;
+        ui.painter().image(
+            tex.id(),
+            rect,
+            Rect::from_min_size(uv_min.to_pos2(), uv_size),
+            Color32::WHITE,
+        );
+        true
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, open_path: Option<PathBuf>) -> Self {
         // Ctrl +/- zoom the PDF, not the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -393,6 +452,7 @@ impl MarkitApp {
             status,
             fatal,
             pending_open: open_path,
+            background: None,
         }
     }
 
@@ -1076,6 +1136,23 @@ impl MarkitApp {
                         }
                     });
                     ui.horizontal(|ui| {
+                        ui.label("Background");
+                        if ui
+                            .button("Picture…")
+                            .on_hover_text("Use your own picture behind everything")
+                            .clicked()
+                        {
+                            self.pick_background();
+                            settings_changed = true;
+                        }
+                        if self.settings.background.is_some() && ui.button("Theme's own").clicked()
+                        {
+                            self.settings.background = None;
+                            self.background = None;
+                            settings_changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
                         ui.label("Mode");
                         for a in store::Appearance::ALL {
                             if ui
@@ -1122,7 +1199,7 @@ impl MarkitApp {
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             if let Some(doc) = &self.doc {
-                ui.label(RichText::new(truncate(&doc.title, 60)).strong())
+                ui.label(glass::title(&truncate(&doc.title, 60), 14.0))
                     .on_hover_text(&doc.title);
                 ui.separator();
                 ui.weak(format!(
@@ -1174,11 +1251,7 @@ impl MarkitApp {
                 ui.weak(err);
                 return;
             }
-            ui.label(
-                RichText::new("Open a PDF to start highlighting")
-                    .size(20.0)
-                    .strong(),
-            );
+            ui.label(glass::title("Open a PDF to start highlighting", 20.0));
             ui.add_space(6.0);
             ui.weak("Or drop a PDF onto this window.");
             ui.add_space(12.0);
@@ -1190,7 +1263,7 @@ impl MarkitApp {
             }
             if !self.recent.is_empty() {
                 ui.add_space(24.0);
-                ui.label(RichText::new("Recent").strong());
+                ui.label(glass::title("Recent", 14.0));
                 for r in self.recent.clone() {
                     if ui
                         .link(truncate(&r.title, 70))
@@ -1225,7 +1298,9 @@ impl eframe::App for MarkitApp {
         // Everything floats on a soft wash of colour, as panes of glass.
         let dark = ctx.global_style().visuals.dark_mode;
         glass::set_current(self.settings.theme, dark);
-        glass::backdrop(ui.painter(), ui.max_rect(), dark);
+        if !self.paint_background(ui) {
+            glass::backdrop(ui.painter(), ui.max_rect(), dark);
+        }
         let inset = glass::INSET;
         egui::Panel::bottom("footer")
             .exact_size(32.0 + inset as f32)
@@ -1263,7 +1338,7 @@ impl eframe::App for MarkitApp {
                     glass::sheen(
                         ui.painter(),
                         ui.max_rect().expand2(Vec2::new(12.0, 6.0)),
-                        glass::RADIUS as f32,
+                        glass::radius() as f32,
                         dark,
                     );
                     if let Some(doc) = &mut self.doc {
@@ -1557,14 +1632,20 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                 continue;
             }
             let rect = local.translate(origin.to_vec2());
-            let painter = ui.painter_at(rect.expand(4.0));
+            let painter = ui.painter_at(rect.expand(8.0));
 
-            // Shadow and white paper.
-            painter.rect_filled(
-                rect.translate(Vec2::new(0.0, 2.0)),
-                2.0,
-                Color32::from_black_alpha(40),
-            );
+            // Shadow and white paper (a comic panel in Shōnen Burst: an
+            // ink border and a solid shadow).
+            if glass::comic() {
+                painter.rect_filled(rect.translate(Vec2::new(6.0, 6.0)), 0.0, glass::INK);
+                painter.rect_filled(rect.expand(2.5), 0.0, glass::INK);
+            } else {
+                painter.rect_filled(
+                    rect.translate(Vec2::new(0.0, 2.0)),
+                    2.0,
+                    Color32::from_black_alpha(40),
+                );
+            }
             painter.rect_filled(rect, 0.0, Color32::WHITE);
 
             // Page image, rendered at screen resolution (re-rendered when zoom changes a lot).
@@ -2689,7 +2770,7 @@ fn notes_panel(
 ) -> Option<NotesRequest> {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Notes").strong().size(15.0));
+        ui.label(glass::title("Notes", 15.0));
         ui.weak(format!("{}", doc.state.excerpts.len()));
     });
     ui.add_space(4.0);
@@ -2748,9 +2829,10 @@ fn notes_panel(
                 let accent = rgb(ink.accent_rgb());
                 let frame = egui::Frame::NONE
                     .fill(glass::inner_fill(dark, is_active))
-                    .corner_radius(CornerRadius::same(14))
+                    .corner_radius(CornerRadius::same(glass::card_radius()))
+                    .shadow(glass::card_shadow())
                     .stroke(if is_active {
-                        Stroke::new(1.5, accent)
+                        Stroke::new(glass::card_active_width(), accent)
                     } else {
                         glass::rim(dark)
                     })
@@ -2965,14 +3047,7 @@ fn notes_panel(
                         ex.updated_at = model::now_string();
                         changed = true;
                     }
-                    if is_active
-                        && ui
-                            .small_button("📷 Add screenshot")
-                            .on_hover_text(
-                                "Drag a box over the page; the picture goes in this note",
-                            )
-                            .clicked()
-                    {
+                    if is_active && camera_button(ui).clicked() {
                         request = Some(NotesRequest::Screenshot(id.clone()));
                     }
                 });
@@ -3028,12 +3103,59 @@ fn note_rows(rows: usize) -> usize {
     (rows + 2).max(3)
 }
 
+/// Loads the background picture, scaled down to at most 2560 pixels across.
+fn load_background(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    let img = image::open(path).ok()?;
+    let img = if img.width().max(img.height()) > 2560 {
+        img.resize(2560, 2560, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let img = img.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let colour = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture("background", colour, egui::TextureOptions::LINEAR))
+}
+
 /// Loads a PNG from the note pictures folder as a texture.
 fn load_picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
     let img = image::open(path).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let colour = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     Some(ctx.load_texture(path.to_string_lossy(), colour, egui::TextureOptions::LINEAR))
+}
+
+/// A small camera icon button (no words) that starts a screenshot for a note.
+fn camera_button(ui: &mut egui::Ui) -> egui::Response {
+    let size = Vec2::new(34.0, 26.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let dark = ui.visuals().dark_mode;
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hovered = resp.hovered();
+        if hovered {
+            p.rect_filled(rect, 7.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        let colour = crate::icons::colour(1, dark);
+        let s = if resp.is_pointer_button_down_on() {
+            18.0
+        } else if hovered {
+            22.0
+        } else {
+            20.0
+        };
+        if !crate::icons::paint(p, crate::icons::CAMERA, rect.center(), s, colour) {
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "📷",
+                FontId::proportional(16.0),
+                colour,
+            );
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Add a screenshot: drag a box over the page; the picture goes in this note")
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {

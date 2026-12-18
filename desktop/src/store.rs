@@ -46,6 +46,9 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Glass (the default), frosted glass or classic.
     pub theme: crate::glass::ThemeName,
+    /// Your own background picture (a copy kept in the app's folder), shown
+    /// behind everything in any theme instead of the theme's own.
+    pub background: Option<PathBuf>,
 }
 
 /// Light or dark look.
@@ -90,6 +93,7 @@ impl Default for Settings {
             note_size: 14.0,
             appearance: Appearance::System,
             theme: crate::glass::ThemeName::default(),
+            background: None,
         }
     }
 }
@@ -168,6 +172,11 @@ impl Store {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+
+    /// The app's data folder.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {

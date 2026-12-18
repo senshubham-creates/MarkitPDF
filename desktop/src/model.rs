@@ -228,14 +228,15 @@ impl Excerpt {
         self.segments.iter().map(|s| s.page).min().unwrap_or(0)
     }
 
-    /// Text of all segments, with " [...] " marking the gaps between them.
+    /// Text of all segments, each merged piece as its own paragraph
+    /// (separated by a blank line).
     pub fn merged_text(&self) -> String {
         self.segments
             .iter()
             .map(|s| s.text.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
-            .join(" [...] ")
+            .join("\n\n")
     }
 
     /// "Page 3" or "Pages 3 & 5", one-based for people.
@@ -576,7 +577,7 @@ pub fn export_markdown(title: &str, state: &DocState) -> String {
         any = true;
         out.push_str(&format!("## {heading}\n\n"));
         for e in items {
-            let text = e.merged_text().replace('\n', " ");
+            let text = e.merged_text();
             if text.is_empty() {
                 out.push_str(&format!(
                     "> *{}, {}*\n\n",
@@ -584,7 +585,11 @@ pub fn export_markdown(title: &str, state: &DocState) -> String {
                     e.page_summary()
                 ));
             } else {
-                out.push_str(&format!("> {text}\n"));
+                let quoted: Vec<String> = text
+                    .split("\n\n")
+                    .map(|para| format!("> {para}\n"))
+                    .collect();
+                out.push_str(&quoted.join(">\n"));
                 out.push_str(&format!(">\n> *{}*\n\n", e.page_summary()));
             }
             for img in &e.images {
@@ -674,9 +679,25 @@ mod tests {
         );
         assert_eq!(a, b);
         let e = s.find(&a).unwrap();
-        assert_eq!(e.merged_text(), "earlier [...] later");
+        assert_eq!(e.merged_text(), "earlier\n\nlater");
         assert_eq!(e.page_summary(), "Pages 1 & 2");
         assert_eq!(e.updated_at, "t2");
+    }
+
+    #[test]
+    fn merged_pieces_export_as_separate_paragraphs() {
+        let mut s = DocState::new();
+        let a = s.add_highlight(seg(0, 0, "one"), Priority::P1, Style::Highlight, None, "t");
+        s.add_highlight(
+            seg(0, 40, "two"),
+            Priority::P1,
+            Style::Highlight,
+            Some(&a),
+            "t",
+        );
+        let md = export_markdown("Doc", &s);
+        assert!(md.contains("> one\n>\n> two\n"), "{md}");
+        assert!(!md.contains("[...]"));
     }
 
     #[test]

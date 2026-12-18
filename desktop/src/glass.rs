@@ -22,16 +22,25 @@ pub enum ThemeName {
     Frosted,
     /// Solid panels, no backdrop.
     Classic,
+    /// Anime/comic: a red-to-yellow sunburst, thick black ink outlines,
+    /// hard comic shadows and Bangers lettering.
+    Shonen,
 }
 
 impl ThemeName {
-    pub const ALL: [ThemeName; 3] = [ThemeName::Glass, ThemeName::Frosted, ThemeName::Classic];
+    pub const ALL: [ThemeName; 4] = [
+        ThemeName::Glass,
+        ThemeName::Frosted,
+        ThemeName::Classic,
+        ThemeName::Shonen,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ThemeName::Glass => "Glass",
             ThemeName::Frosted => "Frosted glass",
             ThemeName::Classic => "Classic",
+            ThemeName::Shonen => "Shōnen Burst",
         }
     }
 
@@ -56,12 +65,37 @@ pub fn current() -> (ThemeName, bool) {
     (ThemeName::from_index(v & 0x0f), v & 0x10 != 0)
 }
 
-/// The system blue, as on macOS.
+/// The system blue, as on macOS (comic red in Shōnen Burst).
 pub fn accent(dark: bool) -> Color32 {
+    if comic() {
+        return COMIC_RED;
+    }
     if dark {
         Color32::from_rgb(0x0a, 0x84, 0xff)
     } else {
         Color32::from_rgb(0x00, 0x7a, 0xff)
+    }
+}
+
+/// The comic theme is in use.
+pub fn comic() -> bool {
+    current().0 == ThemeName::Shonen
+}
+
+/// Comic ink, red and yellow.
+pub const INK: Color32 = Color32::from_rgb(17, 17, 17);
+pub const COMIC_RED: Color32 = Color32::from_rgb(226, 32, 32);
+pub const COMIC_YELLOW: Color32 = Color32::from_rgb(255, 214, 0);
+/// Outlines in dark mode.
+pub const NIGHT_INK: Color32 = Color32::from_rgb(255, 196, 0);
+
+/// A hard comic shadow: solid ink, offset down and right, no blur.
+pub fn hard_shadow(dx: i8, dy: i8) -> Shadow {
+    Shadow {
+        offset: [dx, dy],
+        blur: 0,
+        spread: 0,
+        color: INK,
     }
 }
 
@@ -154,6 +188,27 @@ pub fn look_for(theme: ThemeName, dark: bool) -> Look {
             shadow: shadow(90, 0),
             sheen: 0,
         },
+        (ThemeName::Shonen, false) => Look {
+            dark,
+            backdrop: true,
+            fill: rgba(255, 255, 255, 248),
+            inner: Color32::WHITE,
+            inner_raised: Color32::from_rgb(255, 247, 214),
+            rim: Stroke::new(2.5, INK),
+            shadow: hard_shadow(6, 6),
+            sheen: 0,
+        },
+        (ThemeName::Shonen, true) => Look {
+            dark,
+            backdrop: true,
+            fill: rgba(30, 24, 26, 248),
+            inner: Color32::from_rgb(42, 34, 36),
+            inner_raised: Color32::from_rgb(64, 42, 36),
+            // At night the ink lines glow yellow, so they show on dark panels.
+            rim: Stroke::new(2.5, NIGHT_INK),
+            shadow: hard_shadow(6, 6),
+            sheen: 0,
+        },
         (ThemeName::Classic, false) => Look {
             dark,
             backdrop: false,
@@ -184,6 +239,10 @@ pub struct WheelColours {
     /// Shadows under the wheel's parts (clear glass keeps them faint, as a
     /// shadow shows through the glass).
     pub shadow: u8,
+    /// Width of the outlines; comic themes draw thick ink.
+    pub outline: f32,
+    /// Solid comic shadows instead of soft ones.
+    pub hard_shadow: bool,
 }
 
 pub fn wheel() -> WheelColours {
@@ -201,6 +260,8 @@ pub fn wheel() -> WheelColours {
         active_bg: Color32::from_rgb(0x1f, 0x1f, 0x23),
         rim: Color32::TRANSPARENT,
         shadow: 60,
+        outline: 1.5,
+        hard_shadow: false,
     };
     match (t, dark) {
         (ThemeName::Classic, _) => solid,
@@ -237,6 +298,39 @@ pub fn wheel() -> WheelColours {
             active_bg: accent(true),
             rim: rgba(255, 255, 255, 90),
             shadow: 30,
+            ..solid
+        },
+        (ThemeName::Shonen, false) => WheelColours {
+            ring: Color32::WHITE,
+            layer: Color32::WHITE,
+            inner: Color32::from_rgb(255, 246, 214),
+            band: INK,
+            line: INK,
+            ink: INK,
+            muted: Color32::from_rgb(70, 56, 56),
+            disabled: Color32::from_rgb(190, 180, 180),
+            hover: COMIC_YELLOW,
+            active_bg: COMIC_RED,
+            rim: INK,
+            shadow: 255,
+            outline: 3.0,
+            hard_shadow: true,
+        },
+        (ThemeName::Shonen, true) => WheelColours {
+            ring: Color32::from_rgb(30, 24, 26),
+            layer: Color32::from_rgb(30, 24, 26),
+            inner: Color32::from_rgb(52, 38, 36),
+            band: INK,
+            line: Color32::from_rgb(90, 70, 70),
+            ink: Color32::from_rgb(250, 244, 236),
+            muted: Color32::from_rgb(220, 200, 190),
+            disabled: Color32::from_rgb(110, 96, 96),
+            hover: Color32::from_rgb(150, 60, 0),
+            active_bg: COMIC_RED,
+            rim: NIGHT_INK,
+            shadow: 255,
+            outline: 3.0,
+            hard_shadow: true,
         },
     }
 }
@@ -260,6 +354,42 @@ pub fn shadow(dark: bool) -> Shadow {
 }
 
 pub const RADIUS: u8 = 18;
+
+/// Corner radius of panels: comic panels are squarer.
+pub fn radius() -> u8 {
+    if comic() { 6 } else { RADIUS }
+}
+
+/// Corner radius of note cards.
+pub fn card_radius() -> u8 {
+    if comic() { 4 } else { 14 }
+}
+
+/// The shadow under a note card (only comic cards have one).
+pub fn card_shadow() -> Shadow {
+    if comic() {
+        hard_shadow(4, 4)
+    } else {
+        Shadow::NONE
+    }
+}
+
+/// Width of a card's outline when it is selected.
+pub fn card_active_width() -> f32 {
+    if comic() { 3.0 } else { 1.5 }
+}
+
+/// A title: comic lettering (Bangers, capitals, a little larger) in
+/// Shōnen Burst, otherwise bold.
+pub fn title(text: &str, size: f32) -> egui::RichText {
+    if comic() {
+        egui::RichText::new(text.to_uppercase())
+            .family(crate::rich::comic_family())
+            .size(size * 1.35)
+    } else {
+        egui::RichText::new(text).strong().size(size)
+    }
+}
 /// Space between a floating panel and the window edge.
 pub const INSET: i8 = 10;
 
@@ -268,7 +398,7 @@ pub fn panel_frame(dark: bool, outer: Margin, inner: Margin) -> egui::Frame {
     egui::Frame::NONE
         .fill(fill(dark))
         .stroke(rim(dark))
-        .corner_radius(CornerRadius::same(RADIUS))
+        .corner_radius(CornerRadius::same(radius()))
         .shadow(shadow(dark))
         .outer_margin(outer)
         .inner_margin(inner)
@@ -301,6 +431,10 @@ pub fn sheen(painter: &Painter, rect: Rect, radius: f32, dark: bool) {
 /// The backdrop behind everything: a soft wash of colour, like a desktop
 /// picture seen through frosted glass.
 pub fn backdrop(painter: &Painter, rect: Rect, dark: bool) {
+    if comic() {
+        sunburst(painter, rect, dark);
+        return;
+    }
     if !look_for(current().0, dark).backdrop {
         painter.rect_filled(rect, 0.0, Color32::from_gray(if dark { 40 } else { 228 }));
         return;
@@ -352,6 +486,75 @@ pub fn backdrop(painter: &Painter, rect: Rect, dark: bool) {
     }
 }
 
+/// The comic backdrop: rays bursting out from a point up and left of the
+/// middle, yellow at the heart running out to orange and red, with a few
+/// thin speed lines.
+pub fn sunburst(painter: &Painter, rect: Rect, dark: bool) {
+    let c = rect.min + Vec2::new(rect.width() * 0.32, rect.height() * 0.4);
+    let far = rect.size().length() * 1.1;
+    let mid_r = far * 0.32;
+    let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+    // (centre, middle, edge) colours of the two kinds of ray.
+    let (a, b) = if dark {
+        (
+            [[210, 130, 20], [150, 44, 10], [56, 8, 10]],
+            [[185, 96, 12], [112, 22, 10], [36, 5, 8]],
+        )
+    } else {
+        (
+            [[255, 238, 120], [255, 188, 0], [248, 88, 10]],
+            [[255, 222, 84], [255, 132, 0], [212, 26, 20]],
+        )
+    };
+    painter.rect_filled(rect, 0.0, rgb(b[2]));
+    const RAYS: usize = 44;
+    let mut mesh = Mesh::default();
+    for i in 0..RAYS {
+        let [c0, c1, c2] = if i % 2 == 0 { a } else { b };
+        let (c0, c1, c2) = (rgb(c0), rgb(c1), rgb(c2));
+        // Rays of slightly uneven width look hand drawn.
+        let wob = |k: usize| ((k as f32 * 12.9898).sin() * 43758.545).fract().abs() * 0.35;
+        let a0 = (i as f32 + wob(i)) / RAYS as f32 * TAU;
+        let a1 = (i as f32 + 1.0 + wob(i + 1)) / RAYS as f32 * TAU;
+        let (d0, d1) = (Vec2::angled(a0), Vec2::angled(a1));
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(c, c0);
+        mesh.colored_vertex(c + d0 * mid_r, c1);
+        mesh.colored_vertex(c + d1 * mid_r, c1);
+        mesh.colored_vertex(c + d0 * far, c2);
+        mesh.colored_vertex(c + d1 * far, c2);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 1, base + 2, base + 3);
+        mesh.add_triangle(base + 2, base + 3, base + 4);
+    }
+    painter.add(Shape::mesh(mesh));
+    // A bright flash at the heart of the burst.
+    radial(
+        painter,
+        c,
+        rect.size().max_elem() * 0.28,
+        if dark {
+            rgba(255, 170, 60, 70)
+        } else {
+            rgba(255, 255, 230, 170)
+        },
+    );
+    // Speed lines: thin streaks heading out from the burst, near the edges.
+    let line = if dark {
+        rgba(255, 200, 120, 40)
+    } else {
+        rgba(255, 255, 255, 120)
+    };
+    for k in 0..36 {
+        let f = ((k as f32 * 78.233).sin() * 43758.545).fract().abs();
+        let ang = k as f32 / 36.0 * TAU + f * 0.08;
+        let d = Vec2::angled(ang);
+        let r0 = far * (0.38 + f * 0.2);
+        let r1 = r0 + far * (0.12 + 0.1 * f);
+        painter.line_segment([c + d * r0, c + d * r1], Stroke::new(1.0 + 1.5 * f, line));
+    }
+}
+
 /// A round patch of `colour` fading to nothing at radius `r`.
 fn radial(painter: &Painter, c: Pos2, r: f32, colour: Color32) {
     const N: u32 = 48;
@@ -394,14 +597,24 @@ pub fn install(ctx: &egui::Context, name: ThemeName) {
                 },
                 ..s.clone()
             };
+            s.text_styles
+                .insert(egui::TextStyle::Heading, egui::FontId::proportional(18.0));
             if name == ThemeName::Classic {
                 s.spacing.item_spacing = Vec2::new(8.0, 6.0);
                 s.spacing.button_padding = Vec2::new(10.0, 5.0);
                 s.spacing.combo_height = 420.0;
                 return;
             }
+            if name == ThemeName::Shonen {
+                comic_visuals(s, dark);
+                return;
+            }
             let v = &mut s.visuals;
-            let blue = accent(dark);
+            let blue = if dark {
+                Color32::from_rgb(0x0a, 0x84, 0xff)
+            } else {
+                Color32::from_rgb(0x00, 0x7a, 0xff)
+            };
             v.panel_fill = Color32::TRANSPARENT;
             v.window_fill = if dark {
                 rgba(40, 42, 54, 250)
@@ -488,4 +701,76 @@ pub fn install(ctx: &egui::Context, name: ThemeName) {
             s.spacing.combo_height = 420.0;
         });
     }
+}
+
+/// Widgets in Shōnen Burst: white (or dark) boxes with ink outlines and
+/// hard shadows, yellow when hovered, red when pressed, comic headings.
+fn comic_visuals(s: &mut egui::Style, dark: bool) {
+    let look = look_for(ThemeName::Shonen, dark);
+    let v = &mut s.visuals;
+    v.panel_fill = Color32::TRANSPARENT;
+    v.window_fill = if dark {
+        Color32::from_rgb(34, 27, 29)
+    } else {
+        Color32::from_rgb(255, 253, 246)
+    };
+    v.window_stroke = look.rim;
+    v.window_shadow = hard_shadow(6, 6);
+    v.popup_shadow = hard_shadow(4, 4);
+    v.window_corner_radius = CornerRadius::same(6);
+    v.menu_corner_radius = CornerRadius::same(5);
+    v.extreme_bg_color = if dark {
+        Color32::from_rgb(20, 16, 18)
+    } else {
+        Color32::WHITE
+    };
+    v.faint_bg_color = look.inner;
+    v.selection.bg_fill = if dark { COMIC_RED } else { COMIC_YELLOW };
+    v.selection.stroke = Stroke::new(1.0, if dark { Color32::WHITE } else { INK });
+    v.hyperlink_color = if dark {
+        Color32::from_rgb(255, 120, 90)
+    } else {
+        Color32::from_rgb(190, 20, 20)
+    };
+    v.text_cursor.stroke = Stroke::new(2.0, COMIC_RED);
+
+    let round = CornerRadius::same(4);
+    let outline = if dark {
+        NIGHT_INK.gamma_multiply(0.85)
+    } else {
+        INK
+    };
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke = Stroke::new(1.5, outline.gamma_multiply(0.5));
+    w.noninteractive.corner_radius = round;
+    w.inactive.weak_bg_fill = look.inner;
+    w.inactive.bg_fill = look.inner;
+    w.inactive.bg_stroke = Stroke::new(1.5, outline);
+    w.inactive.corner_radius = round;
+    w.hovered.weak_bg_fill = if dark {
+        Color32::from_rgb(120, 50, 10)
+    } else {
+        COMIC_YELLOW
+    };
+    w.hovered.bg_fill = w.hovered.weak_bg_fill;
+    w.hovered.bg_stroke = Stroke::new(2.0, outline);
+    w.hovered.corner_radius = round;
+    w.active.weak_bg_fill = COMIC_RED;
+    w.active.bg_fill = COMIC_RED;
+    w.active.bg_stroke = Stroke::new(2.0, outline);
+    w.active.fg_stroke = Stroke::new(1.5, if dark { Color32::WHITE } else { INK });
+    w.active.corner_radius = round;
+    w.open.weak_bg_fill = w.hovered.weak_bg_fill;
+    w.open.bg_fill = w.hovered.weak_bg_fill;
+    w.open.corner_radius = round;
+
+    s.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::new(26.0, crate::rich::comic_family()),
+    );
+    s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+    s.spacing.button_padding = Vec2::new(10.0, 5.0);
+    s.spacing.menu_margin = Margin::same(8);
+    s.spacing.window_margin = Margin::same(12);
+    s.spacing.combo_height = 420.0;
 }
