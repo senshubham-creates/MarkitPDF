@@ -1120,7 +1120,15 @@ fn paint(
             } else {
                 wc().disabled
             };
-            button_icon(&bp, b, bc, br * 1.8, icon_ink);
+            let (_, dark) = crate::glass::current();
+            let col = if enabled {
+                crate::icons::button_colour(b, dark || on)
+            } else {
+                wc().disabled
+            };
+            if !crate::icons::paint(&bp, crate::icons::button_svg(b), bc, br * 1.25, col) {
+                button_icon(&bp, b, bc, br * 1.8, icon_ink);
+            }
         }
         for i in 0..CHIPS {
             let ti = phase(side_t, 0.1 + i as f32 * 0.06, 0.7 + i as f32 * 0.06);
@@ -1239,14 +1247,14 @@ fn paint(
             Tool::Highlight | Tool::Sticky => fill,
             _ => accent,
         };
-        tool_icon(
-            &p,
-            tool,
-            mid - Vec2::new(0.0, r(7.0)),
-            r(24.0),
-            ink_col,
-            colour,
-        );
+        // Phosphor duotone icons in their own colours; the hand-drawn ones
+        // are kept as a fallback.
+        let at = mid - Vec2::new(0.0, r(7.0));
+        let (_, dark) = crate::glass::current();
+        let icon_col = crate::icons::tool_colour(tool, dark || is_on);
+        if !crate::icons::paint(&p, crate::icons::tool_svg(tool), at, r(24.0), icon_col) {
+            tool_icon(&p, tool, at, r(24.0), ink_col, colour);
+        }
         let label_ink = if is_on {
             Color32::from_gray(0xdd)
         } else {

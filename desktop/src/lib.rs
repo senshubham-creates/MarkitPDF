@@ -2,6 +2,7 @@ pub mod app;
 pub mod composite;
 pub mod export_pdf;
 pub mod glass;
+pub mod icons;
 pub mod model;
 pub mod pdf;
 pub mod rich;

@@ -102,6 +102,9 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   is see-through. The app's own text uses San Francisco on a Mac, Segoe UI
   on Windows and Inter elsewhere. (egui can't blur what's behind the window,
   so the glass is painted rather than live-blurred.)
+- **Icons**: the wheel's tools and buttons use [Phosphor Icons](https://phosphoricons.com)
+  (duotone, MIT licence, in `assets/icons`), drawn from SVG with resvg at
+  the exact pixel size so they stay sharp, each in its own colour.
 - **Text boxes** have the same formatting bar as notes while you type in
   them (font, size 8–48, headings, bold, italic, underline, highlight,
   lists), plus text colour, background colour (on/off) and a border
