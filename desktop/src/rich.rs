@@ -834,7 +834,7 @@ mod tests {
             assert_eq!(faces(bytes).0, 0);
             if matches!(bold, Bold::Weight) {
                 let axes = FontData::from_static(bytes).variation_axes();
-                assert!(axes.iter().any(|a| a.tag.to_string() == "wght"));
+                assert!(axes.iter().any(|a| a.tag.to_be_bytes() == *b"wght"));
             }
         }
     }
