@@ -70,6 +70,16 @@ const EDGE: f32 = 6.0;
 const OPEN_SECS: f32 = 0.34;
 /// How long the colour layer takes to open or close.
 const LAYER_SECS: f32 = 0.6;
+const STICKER_SECS: f32 = 0.45;
+
+// The two sticker rings, with clear space between them and the wheel.
+pub const STAMP_IN: f32 = 162.0;
+pub const STAMP_OUT: f32 = 208.0;
+pub const STICK_IN: f32 = 216.0;
+pub const STICK_OUT: f32 = 270.0;
+/// Most favourites each ring shows.
+pub const MAX_STAMPS: usize = 10;
+pub const MAX_STICKERS: usize = 26;
 /// Resting the pointer this long on a tool or colour picks it (a quick
 /// sweep across the wheel picks nothing on the way).
 const HOVER_PICK_SECS: f64 = 0.14;
@@ -159,11 +169,13 @@ pub enum Button {
     Merge,
     /// Export notes as Markdown.
     Export,
+    /// Opens the two sticker rings (favourite stamps and stickers).
+    Stickers,
     Menu,
 }
 
 impl Button {
-    pub const ALL: [Button; 8] = [
+    pub const ALL: [Button; 9] = [
         Button::Undo,
         Button::Redo,
         Button::Copy,
@@ -171,6 +183,7 @@ impl Button {
         Button::Screenshot,
         Button::Merge,
         Button::Export,
+        Button::Stickers,
         Button::Menu,
     ];
 }
@@ -194,6 +207,14 @@ pub enum Part {
     Body,
     /// On the open colour layer between colours (drag to turn it).
     Layer,
+    /// A favourite stamp on the inner sticker ring.
+    Stamp(usize),
+    /// A favourite sticker on the outer sticker ring.
+    FavSticker(usize),
+    /// The outer ring's first tile: opens the sticker tray.
+    Library,
+    /// On a sticker ring between tiles.
+    StickerRing,
 }
 
 /// What the wheel asks the app to do this frame.
@@ -205,6 +226,14 @@ pub enum Action {
     Tool(Tool),
     Ink(Ink),
     Button(Button),
+    /// A favourite was picked: place it on the page. `index` is into the
+    /// view's favourite stamps (`stamp`) or stickers.
+    Sticker {
+        stamp: bool,
+        index: usize,
+    },
+    /// Open or close the sticker tray.
+    StickerLibrary,
 }
 
 /// Angle of `v` in radians, 0 pointing right, growing clockwise on screen
@@ -436,6 +465,43 @@ pub fn hit(v: Vec2, open: bool, layer: bool, turn: f32) -> Option<Part> {
         })
 }
 
+/// Angle of slot `k` of `n` round a sticker ring, the first at the top.
+pub fn slot_angle(k: usize, n: usize) -> f32 {
+    -PI / 2.0 + k as f32 * TAU / n.max(1) as f32
+}
+
+/// Which slot of `n` round a ring is nearest the angle `a`.
+fn nearest_slot(a: f32, n: usize) -> usize {
+    let step = TAU / n.max(1) as f32;
+    (((a + PI / 2.0).rem_euclid(TAU) / step).round() as usize) % n.max(1)
+}
+
+/// Like [`hit`], with the sticker rings open (`stamps` and `stickers`
+/// favourites shown): the wheel itself, then the rings around it.
+pub fn hit_stickers(v: Vec2, stamps: usize, stickers: usize, turn: f32) -> Option<Part> {
+    let r = v.length();
+    if r <= RING_R {
+        return hit(v, true, false, turn);
+    }
+    let a = angle(v);
+    if (STAMP_IN..=STAMP_OUT).contains(&r) {
+        let n = stamps.min(MAX_STAMPS);
+        return Some(if n == 0 {
+            Part::StickerRing
+        } else {
+            Part::Stamp(nearest_slot(a, n))
+        });
+    }
+    if (STICK_IN..=STICK_OUT).contains(&r) {
+        let n = stickers.min(MAX_STICKERS) + 1;
+        return Some(match nearest_slot(a, n) {
+            0 => Part::Library,
+            k => Part::FavSticker(k - 1),
+        });
+    }
+    None
+}
+
 /// How far the wheel reaches from its centre (with the colour layer, how
 /// far that reaches).
 pub fn reach(open: bool, layer: bool) -> f32 {
@@ -468,6 +534,8 @@ pub struct WheelState {
     /// Centre of the wheel. `None` until first shown, then placed top-left.
     pub center: Option<Pos2>,
     pub open: bool,
+    /// The sticker rings are open.
+    pub stickers_open: bool,
     /// The colour layer is open.
     pub palette_open: bool,
     /// How far the colour layer is turned, in radians.
@@ -479,6 +547,7 @@ impl WheelState {
     /// is open.
     pub fn summon_or_close(&mut self, at: Pos2) {
         self.palette_open = false;
+        self.stickers_open = false;
         if self.open {
             self.open = false;
         } else {
@@ -499,6 +568,9 @@ pub struct WheelView {
     pub can_redo: bool,
     /// Merge highlights is on.
     pub merge: bool,
+    /// Favourite stamps and stickers (art ids), as shown on the rings.
+    pub fav_stamps: Vec<String>,
+    pub fav_stickers: Vec<String>,
 }
 
 impl WheelView {
@@ -547,11 +619,24 @@ impl WheelView {
                 }
                 Button::Merge => "Merge highlights is off (tap to turn on)",
                 Button::Export => "Export notes as Markdown",
+                Button::Stickers => "Stickers and stamps",
                 Button::Menu => "Open, recent PDFs, save PDF with marks",
             }
             .into(),
             Part::Body => "Drag to move".into(),
             Part::Layer => "Drag to turn the colours".into(),
+            Part::Stamp(i) => self
+                .fav_stamps
+                .get(i)
+                .map(|a| format!("{}: click, then click the page", crate::stickers::label(a)))
+                .unwrap_or_default(),
+            Part::FavSticker(i) => self
+                .fav_stickers
+                .get(i)
+                .map(|a| format!("{}: click, then click the page", crate::stickers::label(a)))
+                .unwrap_or_default(),
+            Part::Library => "All stickers and stamps (star them to put them here)".into(),
+            Part::StickerRing => "Star stamps in the sticker tray to put them here".into(),
         }
     }
 }
@@ -589,10 +674,21 @@ pub fn show(
         state.open && state.palette_open,
         LAYER_SECS,
     );
-    // The wheel itself stays inside the window; the colour layer may run
-    // off the edge (turn it to reach those colours).
+    let ts = ctx.animate_bool_with_time(
+        id.with("stickers"),
+        state.open && state.stickers_open,
+        STICKER_SECS,
+    );
+    // The wheel itself stays inside the window; the colour layer and the
+    // sticker rings may run off the edge.
     let wheel_r = CLOSED_R + (reach(true, false) - CLOSED_R) * t;
-    let radius = if tp > 0.0 { reach(true, true) } else { wheel_r };
+    let radius = if tp > 0.0 {
+        reach(true, true)
+    } else if ts > 0.0 {
+        STICK_OUT + 4.0
+    } else {
+        wheel_r
+    };
     let start = state
         .center
         .unwrap_or(bounds.min + Vec2::splat(reach(true, false) + 24.0));
@@ -604,11 +700,28 @@ pub fn show(
     let dragging = ctx.dragged_id() == Some(id);
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let layer_live = state.palette_open && tp > 0.5;
+    let rings_live = state.stickers_open && ts > 0.5 && !layer_live;
     let over = if hidden {
         None
+    } else if rings_live {
+        pointer.and_then(|p| {
+            hit_stickers(
+                p - center,
+                view.fav_stamps.len(),
+                view.fav_stickers.len(),
+                state.turn,
+            )
+        })
     } else {
         pointer.and_then(|p| hit(p - center, t > 0.5, layer_live, state.turn))
     };
+    // Likewise for the sticker rings.
+    if state.stickers_open
+        && ((over.is_none() && !dragging && ctx.input(|i| i.pointer.any_pressed()))
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+    {
+        state.stickers_open = false;
+    }
     // A press away from the open colour ring, or Esc, closes it.
     if state.palette_open
         && ((over.is_none() && !dragging && ctx.input(|i| i.pointer.any_pressed()))
@@ -655,7 +768,7 @@ pub fn show(
             hovered_part = Some(part);
             let enabled = view.part_enabled(part);
             ctx.set_cursor_icon(match part {
-                Part::Body | Part::Layer => CursorIcon::Grab,
+                Part::Body | Part::Layer | Part::StickerRing => CursorIcon::Grab,
                 _ if enabled => CursorIcon::PointingHand,
                 _ => CursorIcon::Default,
             });
@@ -673,9 +786,15 @@ pub fn show(
             }
             if resp.clicked() && enabled {
                 // Choosing anything on the wheel closes the colour ring.
-                let ring_was_open = state.palette_open;
+                let ring_was_open = state.palette_open || state.stickers_open;
                 if !matches!(part, Part::More | Part::Layer) {
                     state.palette_open = false;
+                }
+                if !matches!(
+                    part,
+                    Part::Library | Part::StickerRing | Part::Button(Button::Stickers)
+                ) {
+                    state.stickers_open = false;
                 }
                 match part {
                     Part::Hub => {
@@ -691,7 +810,23 @@ pub fn show(
                     Part::ZoomReset => action = Some(Action::ZoomReset),
                     Part::Tool(tool) => action = Some(Action::Tool(tool)),
                     Part::Colour(p) => action = Some(Action::Ink(Ink::Priority(p))),
-                    Part::More => state.palette_open = !state.palette_open,
+                    Part::More => {
+                        state.palette_open = !state.palette_open;
+                        state.stickers_open = false;
+                    }
+                    Part::Button(Button::Stickers) => {
+                        state.stickers_open = !state.stickers_open;
+                        state.palette_open = false;
+                    }
+                    Part::Stamp(index) => action = Some(Action::Sticker { stamp: true, index }),
+                    Part::FavSticker(index) => {
+                        action = Some(Action::Sticker {
+                            stamp: false,
+                            index,
+                        })
+                    }
+                    Part::Library => action = Some(Action::StickerLibrary),
+                    Part::StickerRing => {}
                     Part::Swatch(i) => {
                         state.palette_open = false;
                         if let Some(c) = cells().get(i) {
@@ -712,7 +847,9 @@ pub fn show(
     let live = if dragging || hidden || resp_pressed(&ctx) {
         None
     } else {
-        over.filter(|p| !matches!(p, Part::Body | Part::Layer) && view.part_enabled(*p))
+        over.filter(|p| {
+            !matches!(p, Part::Body | Part::Layer | Part::StickerRing) && view.part_enabled(*p)
+        })
     };
     let (prev, since, picked) = ctx
         .data(|d| d.get_temp::<(Option<Part>, f64, bool)>(hover_id))
@@ -757,7 +894,7 @@ pub fn show(
         paint(
             &painter,
             shown,
-            (t, tp, press_scale),
+            (t, tp, ts, press_scale),
             state.turn,
             view,
             hovered_part,
@@ -808,7 +945,121 @@ fn pop(painter: &Painter, part: Part, hovered: Option<Part>) -> f32 {
     )
 }
 
-// ----- painting ------------------------------------------------------------
+// ----- painting ---
+
+/// The two sticker rings: favourite stamps inside, favourite stickers
+/// outside (the first tile opens the tray). They spring out from the wheel
+/// with clear space between.
+fn paint_sticker_rings(p: &Painter, c: Pos2, ts: f32, view: &WheelView, hovered: Option<Part>) {
+    let e = soft_back_out(phase(ts, 0.0, 1.0));
+    let k = 0.82 + 0.18 * e;
+    let mut p = p.clone();
+    p.multiply_opacity(phase(ts, 0.0, 0.5));
+    let w = wc();
+    for (r0, r1) in [(STAMP_IN, STAMP_OUT), (STICK_IN, STICK_OUT)] {
+        let (r0, r1) = (r0 * k, r1 * k);
+        let mid = (r0 + r1) / 2.0;
+        if w.hard_shadow {
+            p.circle_stroke(
+                c + Vec2::new(5.0, 6.0),
+                mid,
+                Stroke::new(r1 - r0, crate::glass::INK),
+            );
+        } else {
+            // A soft shadow just outside the ring.
+            for j in 0..6 {
+                p.circle_stroke(
+                    c + Vec2::new(0.0, 3.0),
+                    r1 + 0.5 + j as f32 * 1.4,
+                    Stroke::new(
+                        1.5,
+                        Color32::from_black_alpha(
+                            (w.shadow as f32 * 0.5 * (1.0 - j as f32 / 6.0)) as u8,
+                        ),
+                    ),
+                );
+            }
+        }
+        // A little more solid than the colour layer, so stickers read
+        // clearly over the page.
+        let [lr, lg, lb, la] = w.layer.to_srgba_unmultiplied();
+        let fill = Color32::from_rgba_unmultiplied(lr, lg, lb, la.max(195));
+        p.circle_stroke(c, mid, Stroke::new(r1 - r0, fill));
+        p.circle_stroke(c, r0, Stroke::new(w.outline, w.rim));
+        p.circle_stroke(c, r1, Stroke::new(w.outline, w.rim));
+        p.circle_stroke(c, r1, Stroke::new(1.0, w.line));
+    }
+    let tile = |i: usize, n: usize| {
+        phase(
+            ts,
+            0.15 + 0.5 * i as f32 / n.max(1) as f32,
+            0.55 + 0.45 * i as f32 / n.max(1) as f32,
+        )
+    };
+
+    // Stamps.
+    let n = view.fav_stamps.len().min(MAX_STAMPS);
+    let mid = (STAMP_IN + STAMP_OUT) / 2.0 * k;
+    if n == 0 {
+        p.text(
+            c + Vec2::new(0.0, -mid),
+            Align2::CENTER_CENTER,
+            "Star stamps in the tray",
+            FontId::proportional(11.0),
+            w.muted,
+        );
+    }
+    for (i, art) in view.fav_stamps.iter().take(n).enumerate() {
+        let ti = tile(i, n);
+        if ti <= 0.0 {
+            continue;
+        }
+        let pp = pop(&p, Part::Stamp(i), hovered);
+        let at = c + Vec2::angled(slot_angle(i, n)) * mid;
+        let h = 30.0 * (0.6 + 0.4 * soft_back_out(ti)) * (1.0 + 0.25 * pp);
+        let wdt = (h * crate::stickers::aspect(art)).min(96.0 * (1.0 + 0.25 * pp));
+        let rect = Rect::from_center_size(at, Vec2::new(wdt, h));
+        let mut tp = p.clone();
+        tp.multiply_opacity(ti);
+        if hovered == Some(Part::Stamp(i)) {
+            tp.rect_filled(rect.expand(4.0), CornerRadius::same(8), w.hover);
+        }
+        crate::stickers::paint(&tp, art, rect, 1.0);
+    }
+
+    // Stickers, after the tray tile at the top.
+    let n = view.fav_stickers.len().min(MAX_STICKERS) + 1;
+    let mid = (STICK_IN + STICK_OUT) / 2.0 * k;
+    for i in 0..n {
+        let ti = tile(i, n);
+        if ti <= 0.0 {
+            continue;
+        }
+        let part = if i == 0 {
+            Part::Library
+        } else {
+            Part::FavSticker(i - 1)
+        };
+        let pp = pop(&p, part, hovered);
+        let at = c + Vec2::angled(slot_angle(i, n)) * mid;
+        let size = 38.0 * (0.5 + 0.5 * soft_back_out(ti)) * (1.0 + 0.28 * pp);
+        let mut tp = p.clone();
+        tp.multiply_opacity(ti);
+        if hovered == Some(part) {
+            tp.circle_filled(at, size * 0.62, w.hover);
+        }
+        if i == 0 {
+            tp.circle(at, size * 0.55, w.active_bg, Stroke::new(w.outline, w.rim));
+            let (_, dark) = crate::glass::current();
+            let _ = dark;
+            if !crate::icons::paint(&tp, crate::icons::STICKER, at, size * 0.62, Color32::WHITE) {
+                button_icon(&tp, Button::Stickers, at, size, Color32::WHITE);
+            }
+        } else if let Some(art) = view.fav_stickers.get(i - 1) {
+            crate::stickers::paint(&tp, art, Rect::from_center_size(at, Vec2::splat(size)), 1.0);
+        }
+    }
+}
 
 /// Points of an annular sector (a slice of a ring), going out along the
 /// outer edge and back along the inner one.
@@ -1113,6 +1364,11 @@ fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
                 stroke,
             ));
         }
+        Button::Stickers => {
+            p.circle_stroke(c, s * 0.28, stroke);
+            p.circle_filled(c + Vec2::new(-s * 0.1, -s * 0.06), w, ink);
+            p.circle_filled(c + Vec2::new(s * 0.1, -s * 0.06), w, ink);
+        }
         Button::Menu => {
             for k in -1..=1 {
                 let y = c.y + k as f32 * s * 0.16;
@@ -1129,7 +1385,7 @@ fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
 fn paint(
     painter: &Painter,
     c: Pos2,
-    (t, tp, press_scale): (f32, f32, f32),
+    (t, tp, ts, press_scale): (f32, f32, f32, f32),
     turn: f32,
     view: &WheelView,
     hovered: Option<Part>,
@@ -1172,7 +1428,10 @@ fn paint(
 
     // The small buttons beside the wheel and the colour strip under it
     // (both hidden while the colour layer is open).
-    let side_t = phase(t, 0.45, 0.95) * (1.0 - phase(tp, 0.0, 0.3));
+    if ts > 0.0 {
+        paint_sticker_rings(&p, c, ts, view, hovered);
+    }
+    let side_t = phase(t, 0.45, 0.95) * (1.0 - phase(tp, 0.0, 0.3)) * (1.0 - phase(ts, 0.0, 0.3));
     if side_t > 0.0 {
         for (i, b) in Button::ALL.into_iter().enumerate() {
             let ti = phase(side_t, i as f32 * 0.05, 0.7 + i as f32 * 0.05);
@@ -1505,9 +1764,14 @@ fn spring(ctx: &egui::Context, id: Id, target: f32, stiffness: f32, damping: f32
     let (mut x, mut v) = ctx
         .data(|d| d.get_temp::<(f32, f32)>(id))
         .unwrap_or((target, 0.0));
-    let a = stiffness * (target - x) - damping * v;
-    v += a * dt;
-    x += v * dt;
+    // Small steps keep a stiff spring steady even when a frame is slow.
+    let steps = (dt / (1.0 / 480.0)).ceil().max(1.0);
+    let h = dt / steps;
+    for _ in 0..steps as usize {
+        let a = stiffness * (target - x) - damping * v;
+        v += a * h;
+        x += v * h;
+    }
     if (target - x).abs() < 0.0005 && v.abs() < 0.001 {
         x = target;
         v = 0.0;
@@ -1529,9 +1793,13 @@ fn trailing(ctx: &egui::Context, id: Id, target: Pos2, snap: bool) -> Pos2 {
     let (mut x, mut v) = ctx
         .data(|d| d.get_temp::<(Pos2, Vec2)>(id))
         .unwrap_or((target, Vec2::ZERO));
-    let a = (target - x) * 320.0 - v * 26.0;
-    v += a * dt;
-    x += v * dt;
+    let steps = (dt / (1.0 / 480.0)).ceil().max(1.0);
+    let h = dt / steps;
+    for _ in 0..steps as usize {
+        let a = (target - x) * 320.0 - v * 26.0;
+        v += a * h;
+        x += v * h;
+    }
     if (target - x).length() < 0.2 && v.length() < 1.0 {
         x = target;
         v = Vec2::ZERO;
@@ -1888,6 +2156,8 @@ mod tests {
             can_undo: true,
             can_redo: true,
             merge: false,
+            fav_stamps: Vec::new(),
+            fav_stickers: Vec::new(),
         };
         assert!(matches!(
             hover_pick(Part::Tool(Tool::Pen), &view),
@@ -1904,6 +2174,28 @@ mod tests {
             assert!(hover_pick(Part::Button(b), &view).is_none());
         }
         assert!(hover_pick(Part::Hub, &view).is_none());
+    }
+
+    #[test]
+    fn sticker_rings_sit_apart_from_the_wheel() {
+        // The clear gap between the wheel and the stamps.
+        assert_eq!(hit_stickers(at(0.0, RING_R + 20.0), 4, 5, 0.0), None);
+        assert_eq!(hit_stickers(at(0.0, 10.0), 4, 5, 0.0), Some(Part::Hub));
+        // Stamps inside, the first at the top.
+        let mid = (STAMP_IN + STAMP_OUT) / 2.0;
+        assert_eq!(
+            hit_stickers(at(270.0, mid), 4, 5, 0.0),
+            Some(Part::Stamp(0))
+        );
+        assert_eq!(hit_stickers(at(0.0, mid), 4, 5, 0.0), Some(Part::Stamp(1)));
+        // Stickers outside: the tray tile at the top, then favourites.
+        let mid = (STICK_IN + STICK_OUT) / 2.0;
+        assert_eq!(hit_stickers(at(270.0, mid), 4, 5, 0.0), Some(Part::Library));
+        assert_eq!(
+            hit_stickers(at(330.0, mid), 4, 5, 0.0),
+            Some(Part::FavSticker(0))
+        );
+        assert_eq!(hit_stickers(at(0.0, STICK_OUT + 20.0), 4, 5, 0.0), None);
     }
 
     #[test]

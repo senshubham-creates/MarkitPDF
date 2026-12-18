@@ -6,6 +6,7 @@
 //!   comment, so other apps can show, edit or delete them.
 //! - Pen strokes become Ink annotations with their drawn appearance.
 //! - Sticky notes become standard sticky-note (Text) annotations.
+//! - Stickers and stamps become pictures on the page.
 //! - Text boxes become real text on the page (Helvetica), so they print and
 //!   can be searched and copied.
 
@@ -241,6 +242,26 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                         page.objects_mut().add_text_object(obj).map_err(e)?;
                     }
                 }
+                MarkKind::Sticker { rect, art } => {
+                    // A picture at about 300 dpi (stickers are a few
+                    // centimetres across).
+                    let px = (rect.w * 4.2).clamp(64.0, 1200.0) as u32;
+                    if let Some(img) = crate::stickers::rgba(art, px) {
+                        let mut obj = PdfPageImageObject::new_with_size(
+                            &doc,
+                            &image::DynamicImage::ImageRgba8(img),
+                            PdfPoints::new(rect.w),
+                            PdfPoints::new(rect.h),
+                        )
+                        .map_err(e)?;
+                        obj.translate(
+                            PdfPoints::new(rect.x),
+                            PdfPoints::new(page_h - (rect.y + rect.h)),
+                        )
+                        .map_err(e)?;
+                        page.objects_mut().add_image_object(obj).map_err(e)?;
+                    }
+                }
             }
         }
     }
@@ -364,6 +385,15 @@ mod tests {
             border: true,
             fill: Some([255, 240, 160, 255]),
         }));
+        state.marks.push(mark(MarkKind::Sticker {
+            rect: PageRect {
+                x: 300.0,
+                y: 600.0,
+                w: 60.0,
+                h: 60.0,
+            },
+            art: "om:1F525".into(),
+        }));
 
         let bytes = with_marks(&original, &state).unwrap();
         let pdfium = crate::pdf::pdfium().unwrap();
@@ -393,6 +423,12 @@ mod tests {
         assert!(notes.iter().any(|n| n == "Sticky text"), "{notes:?}");
         let text = page.text().unwrap().all();
         assert!(text.contains("Typed here"), "{text}");
+        // The sticker is a picture on the page.
+        assert!(
+            page.objects()
+                .iter()
+                .any(|o| o.object_type() == PdfPageObjectType::Image)
+        );
         // The text box wrapped onto more than one line.
         assert!(text.contains("lines"), "{text}");
 

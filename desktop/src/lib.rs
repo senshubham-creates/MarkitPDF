@@ -8,5 +8,6 @@ pub mod model;
 pub mod pdf;
 pub mod rich;
 pub mod selection;
+pub mod stickers;
 pub mod store;
 pub mod wheel;

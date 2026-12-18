@@ -160,8 +160,14 @@ struct OpenDoc {
     focus_editor: bool,
     /// The pen stroke being drawn: page and points.
     stroke: Option<(usize, Vec<[f32; 2]>)>,
-    /// A text box or sticky note being dragged, and where it was grabbed.
+    /// A text box, sticky note or sticker being dragged, and where it was
+    /// grabbed.
     moving: Option<(String, [f32; 2])>,
+    /// A sticker being resized by its corner.
+    resizing: Option<String>,
+    /// A sticker picked on the wheel or in the tray, waiting for a click on
+    /// the page.
+    placing: Option<String>,
     /// The eraser removed something during the current gesture.
     erased: bool,
     /// Set while the Screenshot button waits for a box to be dragged.
@@ -359,9 +365,201 @@ pub struct MarkitApp {
     pending_open: Option<PathBuf>,
     /// The custom background picture, loaded.
     background: Option<(PathBuf, Option<TextureHandle>)>,
+    tray: Tray,
+}
+
+/// The sticker tray: the whole sticker library, stamps and favourites.
+#[derive(Default)]
+struct Tray {
+    open: bool,
+    /// Showing stamps (else stickers).
+    stamps: bool,
+    /// Group of stickers shown: `None` for favourites, `Some("")` for all.
+    group: Option<&'static str>,
+    search: String,
+    new_word: String,
+    new_colour: Priority,
 }
 
 impl MarkitApp {
+    /// Waits for a click on the page to stick `art` down.
+    fn start_placing(&mut self, art: String) {
+        let Some(doc) = &mut self.doc else {
+            self.status = Some(("Open a PDF first".into(), true));
+            return;
+        };
+        self.status = Some((
+            format!(
+                "{}: click the page to place it (Shift-click for more, Esc to stop)",
+                crate::stickers::label(&art)
+            ),
+            false,
+        ));
+        doc.placing = Some(art);
+    }
+
+    /// The sticker tray: every sticker and stamp, with search, groups and
+    /// stars for favourites (favourites go on the wheel's rings).
+    fn sticker_tray(&mut self, ctx: &egui::Context) {
+        if !self.tray.open {
+            return;
+        }
+        let mut open = true;
+        let mut pick = None;
+        let mut settings_changed = false;
+        let near = self
+            .wheel
+            .center
+            .map(|c| c + Vec2::new(wheel::STICK_OUT + 16.0, -220.0))
+            .unwrap_or(Pos2::new(400.0, 80.0));
+        egui::Window::new("Stickers")
+            .open(&mut open)
+            .default_pos(near)
+            .default_size([400.0, 470.0])
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                let tray = &mut self.tray;
+                let settings = &mut self.settings;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut tray.stamps, false, "Stickers");
+                    ui.selectable_value(&mut tray.stamps, true, "Study stamps");
+                });
+                ui.add_space(4.0);
+                if !tray.stamps {
+                    ui.add(
+                        TextEdit::singleline(&mut tray.search)
+                            .hint_text("Search stickers… (fire, star, book)")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut tray.group, None, "★ Favourites");
+                        ui.selectable_value(&mut tray.group, Some(""), "All");
+                        for g in crate::stickers::GROUPS {
+                            ui.selectable_value(&mut tray.group, Some(g), g);
+                        }
+                    });
+                    ui.separator();
+                    let q = tray.search.trim().to_lowercase();
+                    let arts: Vec<String> = match tray.group {
+                        None => settings.fav_stickers.clone(),
+                        Some(g) => crate::stickers::library()
+                            .iter()
+                            .filter(|s| g.is_empty() || s.group == g)
+                            .filter(|s| q.is_empty() || s.name.contains(q.as_str()))
+                            .map(|s| s.art())
+                            .collect(),
+                    };
+                    if arts.is_empty() {
+                        ui.weak(if tray.group.is_none() {
+                            "Star stickers to put them on the wheel."
+                        } else {
+                            "No stickers match."
+                        });
+                    }
+                    let cell = 52.0;
+                    let cols = ((ui.available_width() / cell).floor() as usize).max(1);
+                    let rows = arts.len().div_ceil(cols);
+                    ScrollArea::vertical().auto_shrink(false).show_rows(
+                        ui,
+                        cell,
+                        rows,
+                        |ui, range| {
+                            for row in range {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    for art in arts.iter().skip(row * cols).take(cols) {
+                                        let fav = settings.fav_stickers.contains(art);
+                                        match sticker_tile(ui, art, Vec2::splat(cell), fav) {
+                                            TileClick::Pick => pick = Some(art.clone()),
+                                            TileClick::Star => {
+                                                toggle(&mut settings.fav_stickers, art);
+                                                settings_changed = true;
+                                            }
+                                            TileClick::None => {}
+                                        }
+                                    }
+                                });
+                            }
+                        },
+                    );
+                } else {
+                    let mut all = crate::stickers::builtin_stamps();
+                    all.extend(settings.custom_stamps.iter().cloned());
+                    ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .max_height(ui.available_height() - 70.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for art in &all {
+                                    let h = 44.0;
+                                    let w = (h * crate::stickers::aspect(art)).min(170.0);
+                                    let fav = settings.fav_stamps.contains(art);
+                                    match sticker_tile(ui, art, Vec2::new(w + 8.0, h), fav) {
+                                        TileClick::Pick => pick = Some(art.clone()),
+                                        TileClick::Star => {
+                                            toggle(&mut settings.fav_stamps, art);
+                                            settings_changed = true;
+                                        }
+                                        TileClick::None => {}
+                                    }
+                                }
+                            });
+                        });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut tray.new_word)
+                                .hint_text("Your own stamp…")
+                                .desired_width(130.0)
+                                .char_limit(16),
+                        );
+                        for p in Priority::ALL {
+                            ui.selectable_value(
+                                &mut tray.new_colour,
+                                p,
+                                RichText::new(p.short()).color(rgb(p.accent_rgb())).strong(),
+                            );
+                        }
+                        let word = tray.new_word.trim().to_string();
+                        if ui
+                            .add_enabled(!word.is_empty(), egui::Button::new("Add"))
+                            .clicked()
+                        {
+                            let art = crate::stickers::stamp_art(&word, tray.new_colour);
+                            if !settings.custom_stamps.contains(&art) {
+                                settings.custom_stamps.push(art.clone());
+                            }
+                            if !settings.fav_stamps.contains(&art) {
+                                settings.fav_stamps.push(art);
+                            }
+                            tray.new_word.clear();
+                            settings_changed = true;
+                        }
+                    });
+                }
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.weak(
+                        RichText::new(
+                            "Click to place, ☆ to put it on the wheel. \
+                             Stickers: OpenMoji (openmoji.org), CC BY-SA 4.0.",
+                        )
+                        .small(),
+                    );
+                });
+            });
+        if !open {
+            self.tray.open = false;
+        }
+        if settings_changed {
+            self.save_settings();
+        }
+        if let Some(art) = pick {
+            self.start_placing(art);
+        }
+    }
+
     /// Asks for a picture and keeps a copy of it as the background.
     fn pick_background(&mut self) {
         let Some(path) = rfd::FileDialog::new()
@@ -436,6 +634,7 @@ impl MarkitApp {
             center: settings.wheel_center.map(|[x, y]| Pos2::new(x, y)),
             open: settings.wheel_open,
             palette_open: false,
+            stickers_open: false,
             turn: 0.0,
         };
         let fatal = crate::pdf::pdfium().err().map(|e| format!("{e:#}"));
@@ -453,6 +652,10 @@ impl MarkitApp {
             fatal,
             pending_open: open_path,
             background: None,
+            tray: Tray {
+                group: Some(""),
+                ..Default::default()
+            },
         }
     }
 
@@ -523,6 +726,8 @@ impl MarkitApp {
             focus_editor: false,
             stroke: None,
             moving: None,
+            resizing: None,
+            placing: None,
             erased: false,
             snip: None,
             last_text: None,
@@ -978,6 +1183,8 @@ impl MarkitApp {
             can_undo: self.doc.as_ref().is_some_and(|d| !d.undo.is_empty()),
             can_redo: self.doc.as_ref().is_some_and(|d| !d.redo.is_empty()),
             merge: self.settings.merge,
+            fav_stamps: self.settings.fav_stamps.clone(),
+            fav_stickers: self.settings.fav_stickers.clone(),
         };
         let hidden = !matches!(self.shot, Shot::Idle);
         let out = wheel::show(ui, &mut self.wheel, &view, hidden);
@@ -1009,6 +1216,17 @@ impl MarkitApp {
                     }
                 }
             }
+            Some(Action::Sticker { stamp, index }) => {
+                let list = if stamp {
+                    &self.settings.fav_stamps
+                } else {
+                    &self.settings.fav_stickers
+                };
+                if let Some(art) = list.get(index).cloned() {
+                    self.start_placing(art);
+                }
+            }
+            Some(Action::StickerLibrary) => self.tray.open = !self.tray.open,
             Some(Action::Button(b)) => match b {
                 Button::Undo => self.undo(),
                 Button::Redo => self.redo(),
@@ -1028,6 +1246,8 @@ impl MarkitApp {
                     ));
                 }
                 Button::Export => self.export_markdown(),
+                // The wheel opens its sticker rings itself.
+                Button::Stickers => {}
                 Button::Menu => {
                     self.menu_at = if self.menu_at.is_some() {
                         None
@@ -1393,6 +1613,7 @@ impl eframe::App for MarkitApp {
 
         // On top of everything else, and movable.
         self.tool_wheel(ui);
+        self.sticker_tray(ui.ctx());
 
         // Right-click (or a two-finger tap) anywhere brings the wheel to the
         // pointer, or folds it if it is open. Not when that click opened a
@@ -1558,6 +1779,7 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
     });
     let typing = ctx.text_edit_focused();
     if escape {
+        doc.placing = None;
         doc.selection = None;
         doc.popup_at = None;
         doc.snip = None;
@@ -1990,6 +2212,9 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                             }
                         }
                     }
+                    MarkKind::Sticker { rect: r, art } => {
+                        crate::stickers::paint(&painter, art, to_screen(r), 1.0);
+                    }
                     MarkKind::Sticky { x, y, .. } => {
                         let sr = to_screen(&PageRect {
                             x: *x,
@@ -2053,6 +2278,156 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                     doc.state.hit_mark(i, pp[0], pp[1], 3.0)
                 })
                 .map(|m| (m.id.clone(), matches!(m.kind, MarkKind::Ink { .. })));
+
+            // Placing a sticker picked on the wheel or in the tray: it
+            // follows the pointer, and a click sticks it down (Shift-click
+            // to place more of the same).
+            if let Some(art) = doc.placing.clone()
+                && doc.snip.is_none()
+            {
+                let (w, h) = crate::stickers::default_size(&art);
+                if let Some(hp) = resp.hover_pos() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    let ghost = Rect::from_center_size(hp, Vec2::new(w, h) * scale);
+                    crate::stickers::paint(&painter, &art, ghost, 0.65);
+                }
+                if resp.clicked()
+                    && let Some(p) = resp.interact_pointer_pos()
+                {
+                    let pp = to_page(p);
+                    doc.finish_editing();
+                    doc.checkpoint();
+                    doc.state.marks.push(Mark {
+                        id: model::new_id(),
+                        page: i,
+                        colour: [0, 0, 0],
+                        kind: MarkKind::Sticker {
+                            rect: PageRect {
+                                x: pp[0] - w / 2.0,
+                                y: pp[1] - h / 2.0,
+                                w,
+                                h,
+                            },
+                            art,
+                        },
+                        created_at: model::now_string(),
+                    });
+                    doc.mark_dirty();
+                    if !ctx.input(|inp| inp.modifiers.shift) {
+                        doc.placing = None;
+                    }
+                }
+                continue;
+            }
+
+            // Stickers on the page: drag to move, drag the corner dot to
+            // resize (with any tool but the pen and eraser).
+            if doc.snip.is_none() && !matches!(tool, Tool::Eraser | Tool::Pen) {
+                const HANDLE: f32 = 9.0;
+                let slop = HANDLE / scale;
+                let sticker_at = |state: &DocState, pp: [f32; 2]| {
+                    state.marks.iter().rev().find_map(|m| match &m.kind {
+                        MarkKind::Sticker { rect: r, .. } if m.hit(i, pp[0], pp[1], slop) => {
+                            Some((m.id.clone(), *r))
+                        }
+                        _ => None,
+                    })
+                };
+                let is_sticker = |state: &DocState, id: &str| {
+                    state
+                        .marks
+                        .iter()
+                        .any(|m| m.id == id && matches!(m.kind, MarkKind::Sticker { .. }))
+                };
+                if let Some(id) = doc.resizing.clone() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                    if resp.dragged()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        if let Some(m) = doc.state.find_mark_mut(&id)
+                            && let MarkKind::Sticker { rect: r, art } = &mut m.kind
+                        {
+                            let a = crate::stickers::aspect(art);
+                            let w = (pp[0] - r.x).max((pp[1] - r.y) * a).clamp(12.0, 600.0);
+                            r.w = w;
+                            r.h = w / a;
+                        }
+                        doc.mark_dirty();
+                    }
+                    if resp.drag_stopped() || !ctx.input(|inp| inp.pointer.primary_down()) {
+                        doc.resizing = None;
+                    }
+                    continue;
+                }
+                if let Some((id, grab)) = doc.moving.clone()
+                    && is_sticker(&doc.state, &id)
+                {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    if resp.dragged()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        let (pw, ph) = doc.pdf.page_sizes[i];
+                        if let Some(m) = doc.state.find_mark_mut(&id)
+                            && let MarkKind::Sticker { rect: r, .. } = &mut m.kind
+                        {
+                            r.x = (pp[0] - grab[0]).clamp(-r.w * 0.5, pw - r.w * 0.5);
+                            r.y = (pp[1] - grab[1]).clamp(-r.h * 0.5, ph - r.h * 0.5);
+                        }
+                        doc.mark_dirty();
+                    }
+                    if resp.drag_stopped() || !ctx.input(|inp| inp.pointer.primary_down()) {
+                        doc.moving = None;
+                    }
+                    continue;
+                }
+                let hover = resp
+                    .hover_pos()
+                    .and_then(|p| sticker_at(&doc.state, to_page(p)).map(|s| (p, s)));
+                if let Some((p, (_, r))) = &hover {
+                    let sr = to_screen(r);
+                    let near = p.distance(sr.right_bottom()) <= HANDLE;
+                    if !tools.hide_overlays {
+                        let blue = Color32::from_rgb(0x1d, 0x6f, 0xf2);
+                        painter.rect_stroke(
+                            sr.expand(2.0),
+                            4.0,
+                            Stroke::new(1.0, blue.gamma_multiply(0.7)),
+                            egui::StrokeKind::Outside,
+                        );
+                        painter.circle(
+                            sr.right_bottom(),
+                            if near { 6.0 } else { 4.5 },
+                            Color32::WHITE,
+                            Stroke::new(1.5, blue),
+                        );
+                    }
+                    ctx.set_cursor_icon(if near {
+                        egui::CursorIcon::ResizeNwSe
+                    } else {
+                        egui::CursorIcon::Grab
+                    });
+                }
+                if resp.drag_started()
+                    && let Some(p) = press
+                    && let Some((id, r)) = sticker_at(&doc.state, to_page(p))
+                {
+                    doc.finish_editing();
+                    doc.checkpoint();
+                    if p.distance(to_screen(&r).right_bottom()) <= HANDLE {
+                        doc.resizing = Some(id);
+                    } else {
+                        let pp = to_page(p);
+                        doc.moving = Some((id, [pp[0] - r.x, pp[1] - r.y]));
+                    }
+                    continue;
+                }
+                if hover.is_some() && (resp.clicked() || resp.hovered()) {
+                    // Over a sticker: nothing else happens here.
+                    continue;
+                }
+            }
 
             if let Some(snip) = &mut doc.snip {
                 // Screenshot: drag a box.
@@ -2270,7 +2645,8 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                             .filter(|m| movable(&doc.state, &m.id))
                             .map(|m| {
                                 let origin = match &m.kind {
-                                    MarkKind::TextBox { rect: r, .. } => [r.x, r.y],
+                                    MarkKind::TextBox { rect: r, .. }
+                                    | MarkKind::Sticker { rect: r, .. } => [r.x, r.y],
                                     MarkKind::Sticky { x, y, .. } => [*x, *y],
                                     MarkKind::Ink { .. } => [0.0, 0.0],
                                 };
@@ -2292,7 +2668,8 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                             let nx = (pp[0] - grab[0]).clamp(0.0, (pw - 10.0).max(0.0));
                             let ny = (pp[1] - grab[1]).clamp(0.0, (ph - 10.0).max(0.0));
                             match &mut m.kind {
-                                MarkKind::TextBox { rect: r, .. } => {
+                                MarkKind::TextBox { rect: r, .. }
+                                | MarkKind::Sticker { rect: r, .. } => {
                                     r.x = nx;
                                     r.y = ny;
                                 }
@@ -3196,6 +3573,78 @@ fn camera_button(ui: &mut egui::Ui) -> egui::Response {
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Add a screenshot: drag a box over the page; the picture goes in this note")
+}
+
+/// What a click on a tray tile did.
+enum TileClick {
+    None,
+    Pick,
+    Star,
+}
+
+/// Adds `item` to the list, or takes it out if it is there.
+fn toggle(list: &mut Vec<String>, item: &str) {
+    if let Some(k) = list.iter().position(|x| x == item) {
+        list.remove(k);
+    } else {
+        list.push(item.to_string());
+    }
+}
+
+/// A sticker in the tray, with a star in its corner for favourites.
+fn sticker_tile(ui: &mut egui::Ui, art: &str, size: Vec2, fav: bool) -> TileClick {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return TileClick::None;
+    }
+    let p = ui.painter();
+    let hovered = resp.hovered();
+    if hovered {
+        p.rect_filled(
+            rect.shrink(1.0),
+            8.0,
+            ui.visuals().widgets.hovered.weak_bg_fill,
+        );
+    }
+    let pad = if hovered { 5.0 } else { 7.0 };
+    crate::stickers::paint(p, art, rect.shrink(pad), 1.0);
+    let star = Rect::from_min_size(rect.right_top() + Vec2::new(-16.0, 1.0), Vec2::splat(15.0));
+    let over_star = resp
+        .hover_pos()
+        .is_some_and(|q| star.expand(2.0).contains(q));
+    if fav || hovered {
+        p.text(
+            star.center(),
+            Align2::CENTER_CENTER,
+            if fav { "★" } else { "☆" },
+            FontId::proportional(if over_star { 15.0 } else { 13.0 }),
+            if fav {
+                Color32::from_rgb(0xf5, 0xb3, 0x00)
+            } else {
+                ui.visuals().weak_text_color()
+            },
+        );
+    }
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if over_star {
+            if fav {
+                "Take off the wheel".to_string()
+            } else {
+                "Put on the wheel (favourite)".to_string()
+            }
+        } else {
+            crate::stickers::label(art)
+        });
+    if resp.clicked() {
+        if over_star {
+            TileClick::Star
+        } else {
+            TileClick::Pick
+        }
+    } else {
+        TileClick::None
+    }
 }
 
 /// Highlighted text in a note shows this many lines before it folds.

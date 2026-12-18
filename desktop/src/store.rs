@@ -49,6 +49,12 @@ pub struct Settings {
     /// Your own background picture (a copy kept in the app's folder), shown
     /// behind everything in any theme instead of the theme's own.
     pub background: Option<PathBuf>,
+    /// Favourite stickers and stamps (art ids, see `stickers`): these are
+    /// the ones on the wheel's sticker rings, in this order.
+    pub fav_stickers: Vec<String>,
+    pub fav_stamps: Vec<String>,
+    /// Stamps with your own words.
+    pub custom_stamps: Vec<String>,
 }
 
 /// Light or dark look.
@@ -94,6 +100,9 @@ impl Default for Settings {
             appearance: Appearance::System,
             theme: crate::glass::ThemeName::default(),
             background: None,
+            fav_stickers: crate::stickers::default_favourite_stickers(),
+            fav_stamps: crate::stickers::default_favourite_stamps(),
+            custom_stamps: Vec::new(),
         }
     }
 }

@@ -290,6 +290,8 @@ pub enum MarkKind {
     },
     /// A small note icon at (x, y), top-left corner, that opens to show text.
     Sticky { x: f32, y: f32, text: String },
+    /// A sticker or stamp (see `stickers`), drawn to fill `rect`.
+    Sticker { rect: PageRect, art: String },
 }
 
 /// Size of a sticky note's icon, in PDF points.
@@ -309,7 +311,7 @@ impl Mark {
                     .any(|w| dist_to_segment([x, y], w[0], w[1]) <= reach)
                     || (points.len() == 1 && dist_to_segment([x, y], points[0], points[0]) <= reach)
             }
-            MarkKind::TextBox { rect, .. } => PageRect {
+            MarkKind::TextBox { rect, .. } | MarkKind::Sticker { rect, .. } => PageRect {
                 x: rect.x - slop,
                 y: rect.y - slop,
                 w: rect.w + 2.0 * slop,
@@ -329,7 +331,7 @@ impl Mark {
     pub fn text(&self) -> Option<&str> {
         match &self.kind {
             MarkKind::TextBox { text, .. } | MarkKind::Sticky { text, .. } => Some(text),
-            MarkKind::Ink { .. } => None,
+            MarkKind::Ink { .. } | MarkKind::Sticker { .. } => None,
         }
     }
 }

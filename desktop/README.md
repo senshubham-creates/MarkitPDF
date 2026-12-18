@@ -119,6 +119,15 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   feel a light tap. Buttons such as Undo and Export still need a click.
 - **Merged highlights** show (and export) each merged piece as its own
   paragraph.
+- **Stickers and study stamps**: the wheel's sticker button opens two rings,
+  set apart from the wheel: favourite study stamps inside, favourite
+  stickers outside. Their first tile opens the sticker tray: about 1,700
+  [OpenMoji](https://openmoji.org) stickers (CC BY-SA 4.0, in
+  `assets/stickers`, rebuilt with `scripts/build-stickers.py`) with search
+  and groups, plus the stamps (and your own words). ☆ puts one on the wheel.
+  Click one, then click the page (Shift-click for more, Esc to stop). Drag a
+  sticker to move it, or drag its corner dot to resize it. "Save PDF with
+  marks" puts them in the PDF as pictures.
 - **Icons**: the wheel's tools and buttons use [Phosphor Icons](https://phosphoricons.com)
   (duotone, MIT licence, in `assets/icons`), drawn from SVG with resvg at
   the exact pixel size so they stay sharp, each in its own colour.
