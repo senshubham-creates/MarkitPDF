@@ -77,10 +77,36 @@ struct PageTexture {
 }
 
 /// Dragging out a box for a screenshot.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Snip {
     /// Screen points where the drag started and where it is now.
     drag: Option<(Pos2, Pos2)>,
+    /// Add the picture to this note instead of making a new one.
+    target: Option<String>,
+}
+
+/// Something pasted with Ctrl/Cmd+V.
+enum Pasted {
+    Text(String),
+    Picture(Arc<egui::ColorImage>),
+}
+
+/// What the notes panel asks for this frame.
+enum NotesRequest {
+    /// Take a screenshot for this note.
+    Screenshot(String),
+    /// Save this picture (file name) somewhere.
+    SavePicture(String),
+}
+
+/// A finished screenshot box.
+#[derive(Clone)]
+struct Snipped {
+    /// On screen, to crop the captured window.
+    rect: Rect,
+    /// The page and the box on it, when the box started on a page.
+    area: Option<(usize, PageRect)>,
+    target: Option<String>,
 }
 
 struct OpenDoc {
@@ -121,6 +147,10 @@ struct OpenDoc {
     erased: bool,
     /// Set while the Screenshot button waits for a box to be dragged.
     snip: Option<Snip>,
+    /// Where the pictures in this PDF's notes are kept.
+    image_dir: Option<PathBuf>,
+    /// Loaded note pictures, by file name (`None` if it couldn't be read).
+    pictures: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 impl OpenDoc {
@@ -280,9 +310,9 @@ fn push_undo(undo: &mut Vec<DocState>, redo: &mut Vec<DocState>, state: DocState
 enum Shot {
     Idle,
     /// Hide overlays this frame, and ask for the next frame to be captured.
-    Hide(Rect),
+    Hide(Snipped),
     /// Waiting for the captured image.
-    Waiting(Rect, Arc<Mutex<Option<Arc<egui::ColorImage>>>>),
+    Waiting(Snipped, Arc<Mutex<Option<Arc<egui::ColorImage>>>>),
 }
 
 pub struct MarkitApp {
@@ -386,7 +416,9 @@ impl MarkitApp {
                 Err(e) => self.status = Some((format!("{e:#}"), true)),
             }
         }
+        let image_dir = self.store.as_ref().map(|s| s.image_dir(&doc_id));
         Ok(OpenDoc {
+            image_dir,
             pdf,
             bytes,
             doc_id,
@@ -410,6 +442,7 @@ impl MarkitApp {
             moving: None,
             erased: false,
             snip: None,
+            pictures: HashMap::new(),
         })
     }
 
@@ -449,10 +482,27 @@ impl MarkitApp {
             .add_filter("Markdown", &["md"])
             .save_file()
         {
-            self.status = Some(match std::fs::write(&path, md) {
-                Ok(()) => (format!("Exported to {}", path.display()), false),
-                Err(e) => (format!("Export failed: {e}"), true),
-            });
+            // Pictures go in an "images" folder next to the file.
+            let copy_pictures = || -> std::io::Result<()> {
+                let names: Vec<&String> =
+                    doc.state.excerpts.iter().flat_map(|e| &e.images).collect();
+                if let (false, Some(src), Some(dir)) =
+                    (names.is_empty(), doc.image_dir.as_ref(), path.parent())
+                {
+                    let out = dir.join("images");
+                    std::fs::create_dir_all(&out)?;
+                    for n in names {
+                        std::fs::copy(src.join(n), out.join(n))?;
+                    }
+                }
+                Ok(())
+            };
+            self.status = Some(
+                match std::fs::write(&path, md).and_then(|()| copy_pictures()) {
+                    Ok(()) => (format!("Exported to {}", path.display()), false),
+                    Err(e) => (format!("Export failed: {e}"), true),
+                },
+            );
         }
     }
 
@@ -546,20 +596,68 @@ impl MarkitApp {
     }
 
     fn paste_from_clipboard(&mut self) {
-        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-            Ok(text) => self.paste_text(text),
-            Err(_) => {
-                self.status = Some(("Nothing to paste: copy some text first".into(), false));
+        let mut clip = arboard::Clipboard::new().ok();
+        if let Some(text) = clip.as_mut().and_then(|c| c.get_text().ok())
+            && !text.trim().is_empty()
+        {
+            self.paste_text(text);
+            return;
+        }
+        match clip.as_mut().and_then(|c| c.get_image().ok()) {
+            Some(img) => self.paste_picture(&img.bytes, img.width, img.height),
+            None => {
+                self.status = Some((
+                    "Nothing to paste: copy some text or a picture first".into(),
+                    false,
+                ));
             }
         }
     }
 
+    /// Puts a copied picture into the selected note.
+    fn paste_picture(&mut self, rgba: &[u8], w: usize, h: usize) {
+        let Some(doc) = &mut self.doc else {
+            return;
+        };
+        let Some(id) = doc.active.clone() else {
+            self.status = Some((
+                "To paste a picture, click a note first, then paste".into(),
+                false,
+            ));
+            return;
+        };
+        let Some(store) = &self.store else {
+            return;
+        };
+        match store.save_image(&doc.doc_id, rgba, w as u32, h as u32) {
+            Ok(name) => {
+                let before = doc.state.clone();
+                if let Some(ex) = doc.state.find_mut(&id) {
+                    ex.images.push(name);
+                    ex.updated_at = model::now_string();
+                    push_undo(&mut doc.undo, &mut doc.redo, before);
+                    doc.scroll_notes_to_active = true;
+                    doc.mark_dirty();
+                    self.settings.notes_visible = true;
+                    self.status = Some(("Picture added to the note".into(), false));
+                }
+            }
+            Err(e) => self.status = Some((format!("{e:#}"), true)),
+        }
+    }
+
     fn start_screenshot(&mut self) {
+        self.start_screenshot_for(None);
+    }
+
+    /// Screenshot for a note: the picture is added to note `target`, or
+    /// (with `None`) becomes a new note marking that part of the page.
+    fn start_screenshot_for(&mut self, target: Option<String>) {
         if let Some(doc) = &mut self.doc {
             doc.finish_editing();
             doc.selection = None;
             doc.popup_at = None;
-            doc.snip = Some(Snip::default());
+            doc.snip = Some(Snip { drag: None, target });
             self.status = Some((
                 "Screenshot: drag a box over the page (Esc to cancel)".into(),
                 false,
@@ -567,8 +665,10 @@ impl MarkitApp {
         }
     }
 
-    /// Crops the captured window to the box, copies it, and offers to save it.
-    fn finish_screenshot(&mut self, ctx: &egui::Context, image: &egui::ColorImage, rect: Rect) {
+    /// Crops the captured window to the box, copies it, and puts it in the
+    /// notes: in the chosen note, or as a new note marking that box.
+    fn finish_screenshot(&mut self, ctx: &egui::Context, image: &egui::ColorImage, snip: Snipped) {
+        let rect = snip.rect;
         let [iw, ih] = image.resolution();
         let pixels = image.pixels();
         let ppp = iw as f32 / ctx.content_rect().width().max(1.0);
@@ -595,30 +695,79 @@ impl MarkitApp {
                 })
             })
             .is_ok();
-        let name = self
+        let copied_note = if copied { " (and copied)" } else { "" };
+        let (Some(doc), Some(store)) = (&mut self.doc, &self.store) else {
+            return;
+        };
+        let name = match store.save_image(&doc.doc_id, &rgba, w as u32, h as u32) {
+            Ok(n) => n,
+            Err(e) => {
+                self.status = Some((format!("{e:#}"), true));
+                return;
+            }
+        };
+        let before = doc.state.clone();
+        let now = model::now_string();
+        let added = if let Some(id) = snip.target.filter(|id| doc.state.find(id).is_some()) {
+            if let Some(ex) = doc.state.find_mut(&id) {
+                ex.images.push(name);
+                ex.updated_at = now;
+            }
+            Some((id, format!("Screenshot added to the note{copied_note}")))
+        } else if let Some((page, area)) = snip.area {
+            let id = doc
+                .state
+                .add_area(page, area, self.settings.ink, name, &now);
+            doc.last_created = Some(id.clone());
+            Some((id, format!("Screenshot added to your notes{copied_note}")))
+        } else {
+            None
+        };
+        match added {
+            Some((id, msg)) => {
+                push_undo(&mut doc.undo, &mut doc.redo, before);
+                doc.active = Some(id);
+                doc.scroll_notes_to_active = true;
+                doc.mark_dirty();
+                self.settings.notes_visible = true;
+                self.status = Some((msg, false));
+            }
+            None => {
+                self.status = Some(if copied {
+                    ("Screenshot copied".into(), false)
+                } else {
+                    ("Screenshot could not be copied".into(), true)
+                });
+            }
+        }
+    }
+
+    /// Saves a note picture somewhere the person picks.
+    fn save_picture_as(&mut self, name: &str) {
+        let Some(src) = self
             .doc
             .as_ref()
-            .map(|d| format!("{} screenshot.png", sanitize_file_name(&d.title)))
-            .unwrap_or_else(|| "Screenshot.png".into());
-        let saved = rfd::FileDialog::new()
-            .set_title("Save screenshot")
-            .set_file_name(name)
+            .and_then(|d| d.image_dir.as_ref())
+            .map(|d| d.join(name))
+        else {
+            return;
+        };
+        let title = self
+            .doc
+            .as_ref()
+            .map(|d| d.title.clone())
+            .unwrap_or_default();
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Save picture")
+            .set_file_name(format!("{} screenshot.png", sanitize_file_name(&title)))
             .add_filter("PNG image", &["png"])
             .save_file()
-            .map(|path| {
-                image::save_buffer(&path, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
-                    .map(|()| path)
+        {
+            self.status = Some(match std::fs::copy(&src, &path) {
+                Ok(_) => (format!("Saved {}", path.display()), false),
+                Err(e) => (format!("Picture not saved: {e}"), true),
             });
-        self.status = Some(match (saved, copied) {
-            (Some(Ok(path)), true) => (
-                format!("Screenshot copied and saved to {}", path.display()),
-                false,
-            ),
-            (Some(Ok(path)), false) => (format!("Screenshot saved to {}", path.display()), false),
-            (Some(Err(e)), _) => (format!("Screenshot not saved: {e}"), true),
-            (None, true) => ("Screenshot copied".into(), false),
-            (None, false) => ("Screenshot could not be copied".into(), true),
-        });
+        }
     }
 
     // ----- frame -----------------------------------------------------------
@@ -671,7 +820,8 @@ impl MarkitApp {
                 || i.consume_key(egui::Modifiers::COMMAND, Key::Y);
             let undo = i.consume_key(egui::Modifiers::COMMAND, Key::Z);
             let paste = i.events.iter().find_map(|e| match e {
-                egui::Event::Paste(t) => Some(t.clone()),
+                egui::Event::Paste(t) => Some(Pasted::Text(t.clone())),
+                egui::Event::PasteImage(img) => Some(Pasted::Picture(img.clone())),
                 _ => None,
             });
             let tool = Tool::ALL
@@ -685,8 +835,18 @@ impl MarkitApp {
         if redo {
             self.redo();
         }
-        if let Some(t) = paste {
-            self.paste_text(t);
+        match paste {
+            Some(Pasted::Text(t)) => self.paste_text(t),
+            Some(Pasted::Picture(img)) => {
+                let [w, h] = img.resolution();
+                let rgba: Vec<u8> = img
+                    .pixels()
+                    .iter()
+                    .flat_map(|c| c.to_srgba_unmultiplied())
+                    .collect();
+                self.paste_picture(&rgba, w, h);
+            }
+            None => {}
         }
         if let Some(t) = tool {
             self.set_tool(t);
@@ -984,6 +1144,7 @@ impl eframe::App for MarkitApp {
             .exact_size(26.0)
             .show(ui, |ui| self.footer(ui));
 
+        let mut notes_request = None;
         if self.doc.is_some() && self.settings.notes_visible {
             egui::Panel::right("notes")
                 .resizable(true)
@@ -991,9 +1152,14 @@ impl eframe::App for MarkitApp {
                 .min_size(240.0)
                 .show(ui, |ui| {
                     if let Some(doc) = &mut self.doc {
-                        notes_panel(ui, doc);
+                        notes_request = notes_panel(ui, doc);
                     }
                 });
+        }
+        match notes_request {
+            Some(NotesRequest::Screenshot(id)) => self.start_screenshot_for(Some(id)),
+            Some(NotesRequest::SavePicture(name)) => self.save_picture_as(&name),
+            None => {}
         }
 
         let page_bg = if ctx.global_style().visuals.dark_mode {
@@ -1018,9 +1184,9 @@ impl eframe::App for MarkitApp {
                     self.empty_state(ui);
                 }
             });
-        if let Some(rect) = snipped {
+        if let Some(snip) = snipped {
             self.status = None;
-            self.shot = Shot::Hide(rect);
+            self.shot = Shot::Hide(snip);
         }
 
         // On top of everything else, and movable.
@@ -1029,7 +1195,7 @@ impl eframe::App for MarkitApp {
         // Screenshot: hide overlays, capture the next frame, then crop.
         match std::mem::replace(&mut self.shot, Shot::Idle) {
             Shot::Idle => {}
-            Shot::Hide(rect) => {
+            Shot::Hide(snip) => {
                 let slot = Arc::new(Mutex::new(None));
                 let (s, c) = (slot.clone(), ctx.clone());
                 ctx.request_screenshot(move |img| {
@@ -1039,15 +1205,15 @@ impl eframe::App for MarkitApp {
                     c.request_repaint();
                 });
                 ctx.request_repaint();
-                self.shot = Shot::Waiting(rect, slot);
+                self.shot = Shot::Waiting(snip, slot);
             }
-            Shot::Waiting(rect, slot) => {
+            Shot::Waiting(snip, slot) => {
                 let img = slot.lock().ok().and_then(|mut g| g.take());
                 match img {
-                    Some(img) => self.finish_screenshot(&ctx, &img, rect),
+                    Some(img) => self.finish_screenshot(&ctx, &img, snip),
                     None => {
                         ctx.request_repaint_after(Duration::from_millis(16));
-                        self.shot = Shot::Waiting(rect, slot);
+                        self.shot = Shot::Waiting(snip, slot);
                     }
                 }
             }
@@ -1114,7 +1280,7 @@ fn wavy_points(x0: f32, x1: f32, y: f32, amp: f32, wavelength: f32) -> Vec<Pos2>
 
 /// Draws the pages and handles everything done on them. Returns the screen
 /// rect of a finished screenshot box.
-fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option<Rect> {
+fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option<Snipped> {
     let ctx = ui.ctx().clone();
     let zoom = tools.zoom;
     let scale = zoom * BASE_SCALE;
@@ -1334,7 +1500,17 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                         let thick =
                             (r.h * 0.07 * scale).clamp(1.0, 4.0) * if active { 1.6 } else { 1.0 };
                         let y = sr.bottom() - sr.height() * 0.06;
-                        if ex.style == Style::Underline {
+                        if ex.style == Style::Area {
+                            // A box with a light tint of the colour.
+                            let fill = ex.ink().fill_rgb();
+                            painter.rect(
+                                sr,
+                                2.0,
+                                Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], 40),
+                                Stroke::new(if active { 2.5 } else { 1.5 }, col),
+                                egui::StrokeKind::Outside,
+                            );
+                        } else if ex.style == Style::Underline {
                             painter.line_segment(
                                 [Pos2::new(sr.left(), y), Pos2::new(sr.right(), y)],
                                 Stroke::new(thick, col),
@@ -1505,7 +1681,26 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                 {
                     let r = Rect::from_two_pos(a, b);
                     if r.width() > 4.0 && r.height() > 4.0 {
-                        snipped = Some(r);
+                        // The part of the box on this page, in page points.
+                        let on_page = r.intersect(rect);
+                        let area = (on_page.width() > 2.0 && on_page.height() > 2.0).then(|| {
+                            let p0 = to_page(on_page.min);
+                            let p1 = to_page(on_page.max);
+                            (
+                                i,
+                                PageRect {
+                                    x: p0[0],
+                                    y: p0[1],
+                                    w: p1[0] - p0[0],
+                                    h: p1[1] - p0[1],
+                                },
+                            )
+                        });
+                        snipped = Some(Snipped {
+                            rect: r,
+                            area,
+                            target: snip.target.clone(),
+                        });
                     }
                     doc.snip = None;
                 }
@@ -1785,7 +1980,10 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
         }
 
         // Screenshot box being dragged.
-        if let Some(Snip { drag: Some((a, b)) }) = doc.snip {
+        if let Some(Snip {
+            drag: Some((a, b)), ..
+        }) = doc.snip.clone()
+        {
             let r = Rect::from_two_pos(a, b);
             let p = ui.painter();
             p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(37, 99, 235, 30));
@@ -2018,7 +2216,7 @@ fn add_highlight(doc: &mut OpenDoc, ink: Ink, style: Style, merge: bool) {
 
 // ----- notes panel ---------------------------------------------------------
 
-fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
+fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) -> Option<NotesRequest> {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Notes").strong().size(15.0));
@@ -2029,10 +2227,13 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
         ui.add_space(12.0);
         ui.weak(
             "Select text on a page, then pick a colour to highlight or underline it. \
-             Your note for each one appears here and saves as you type.",
+             Your note for each one appears here and saves as you type. \
+             A screenshot from the wheel also becomes a note, with the picture in it.",
         );
-        return;
+        return None;
     }
+    let mut request = None;
+    let image_dir = doc.image_dir.clone();
 
     let mut delete: Option<String> = None;
     let mut goto: Option<(String, usize)> = None;
@@ -2124,7 +2325,9 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                         });
                     });
                     let mut quote = ex.merged_text();
-                    if ex.style != Style::Highlight {
+                    if quote.is_empty() {
+                        quote = ex.style.label().to_string();
+                    } else if ex.style != Style::Highlight {
                         quote = format!("{} · {quote}", ex.style.label());
                     }
                     let quote_label = egui::Label::new(
@@ -2141,10 +2344,52 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                         goto = Some((id.clone(), ex.first_page()));
                     }
                     ui.add_space(2.0);
-                    // The note box grows with its text; edits save automatically.
+                    // Pictures in the note.
+                    let mut remove_pic = None;
+                    for (k, name) in ex.images.iter().enumerate() {
+                        let tex = doc.pictures.entry(name.clone()).or_insert_with(|| {
+                            image_dir
+                                .as_ref()
+                                .and_then(|d| load_picture(ui.ctx(), &d.join(name)))
+                        });
+                        let Some(tex) = tex else {
+                            ui.weak("(picture missing)");
+                            continue;
+                        };
+                        let size = tex.resolution_vec2();
+                        let w = ui.available_width().min(size.x);
+                        let h = (size.y * w / size.x.max(1.0)).min(320.0);
+                        let w = size.x * h / size.y.max(1.0);
+                        let resp = ui
+                            .add(
+                                egui::Image::new((tex.id(), Vec2::new(w, h)))
+                                    .corner_radius(4)
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_text("Right-click to save or remove");
+                        resp.context_menu(|ui| {
+                            if ui.button("Save picture…").clicked() {
+                                request = Some(NotesRequest::SavePicture(name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Remove from note").clicked() {
+                                remove_pic = Some(k);
+                                ui.close();
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if let Some(k) = remove_pic {
+                        before.get_or_insert_with(|| snapshot.clone());
+                        ex.images.remove(k);
+                        ex.updated_at = model::now_string();
+                        changed = true;
+                    }
+                    // The note box starts three lines tall and grows with its
+                    // text; edits save automatically.
                     let edit = TextEdit::multiline(&mut ex.note)
                         .hint_text("Add a note…")
-                        .desired_rows(1)
+                        .desired_rows(3)
                         .desired_width(f32::INFINITY);
                     let r = ui.add(edit);
                     if r.gained_focus() {
@@ -2155,6 +2400,16 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                     if r.changed() {
                         ex.updated_at = model::now_string();
                         changed = true;
+                    }
+                    if is_active
+                        && ui
+                            .small_button("📷 Add screenshot")
+                            .on_hover_text(
+                                "Drag a box over the page; the picture goes in this note",
+                            )
+                            .clicked()
+                    {
+                        request = Some(NotesRequest::Screenshot(id.clone()));
                     }
                 });
                 // Accent strip on the left edge of the card.
@@ -2202,9 +2457,18 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
     if changed {
         doc.mark_dirty();
     }
+    request
 }
 
 // ----- helpers -------------------------------------------------------------
+
+/// Loads a PNG from the note pictures folder as a texture.
+fn load_picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    let img = image::open(path).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let colour = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture(path.to_string_lossy(), colour, egui::TextureOptions::LINEAR))
+}
 
 fn truncate(s: &str, max_chars: usize) -> String {
     let s = s.trim();

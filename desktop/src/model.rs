@@ -136,6 +136,8 @@ pub enum Style {
     Underline,
     /// A wavy line under the text.
     Wavy,
+    /// A box around part of a page, made by a screenshot.
+    Area,
 }
 
 impl Style {
@@ -144,6 +146,7 @@ impl Style {
             Style::Highlight => "Highlight",
             Style::Underline => "Underline",
             Style::Wavy => "Wavy underline",
+            Style::Area => "Screenshot",
         }
     }
 }
@@ -191,6 +194,9 @@ pub struct Excerpt {
     pub style: Style,
     pub segments: Vec<Segment>,
     pub note: String,
+    /// Pictures in the note: PNG file names in the document's image folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -452,10 +458,46 @@ impl DocState {
             style,
             segments: vec![segment],
             note: String::new(),
+            images: Vec::new(),
             created_at: now.to_string(),
             updated_at: now.to_string(),
         };
         ex.set_ink(ink);
+        self.excerpts.push(ex);
+        id
+    }
+
+    /// Adds a screenshot of a box on a page as its own note, with the
+    /// picture in it. Returns its id.
+    pub fn add_area(
+        &mut self,
+        page: usize,
+        rect: PageRect,
+        ink: impl Into<Ink>,
+        image: String,
+        now: &str,
+    ) -> String {
+        let id = new_id();
+        let mut ex = Excerpt {
+            id: id.clone(),
+            priority: None,
+            colour: None,
+            style: Style::Area,
+            segments: vec![Segment {
+                id: new_id(),
+                page,
+                text: String::new(),
+                char_start: 0,
+                char_end: 0,
+                rects: vec![rect],
+                created_at: now.to_string(),
+            }],
+            note: String::new(),
+            images: vec![image],
+            created_at: now.to_string(),
+            updated_at: now.to_string(),
+        };
+        ex.set_ink(ink.into());
         self.excerpts.push(ex);
         id
     }
@@ -525,8 +567,20 @@ pub fn export_markdown(title: &str, state: &DocState) -> String {
         any = true;
         out.push_str(&format!("## {heading}\n\n"));
         for e in items {
-            out.push_str(&format!("> {}\n", e.merged_text().replace('\n', " ")));
-            out.push_str(&format!(">\n> *{}*\n\n", e.page_summary()));
+            let text = e.merged_text().replace('\n', " ");
+            if text.is_empty() {
+                out.push_str(&format!(
+                    "> *{}, {}*\n\n",
+                    e.style.label(),
+                    e.page_summary()
+                ));
+            } else {
+                out.push_str(&format!("> {text}\n"));
+                out.push_str(&format!(">\n> *{}*\n\n", e.page_summary()));
+            }
+            for img in &e.images {
+                out.push_str(&format!("![Screenshot](images/{img})\n\n"));
+            }
             let note = e.note.trim();
             if !note.is_empty() {
                 out.push_str(note);
@@ -833,5 +887,30 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: DocState = serde_json::from_str(&json).unwrap();
         assert_eq!(s, back);
+    }
+
+    #[test]
+    fn screenshot_areas_are_notes_with_pictures() {
+        let mut s = DocState::new();
+        let r = PageRect {
+            x: 10.0,
+            y: 20.0,
+            w: 100.0,
+            h: 50.0,
+        };
+        let a = s.add_area(1, r, Priority::P2, "a.png".into(), "t");
+        let b = s.add_area(1, r, Priority::P2, "b.png".into(), "t");
+        // Two screenshots of the same place are two notes.
+        assert_ne!(a, b);
+        let ex = s.find(&a).unwrap();
+        assert_eq!(ex.style, Style::Area);
+        assert_eq!(ex.images, vec!["a.png".to_string()]);
+        assert_eq!(ex.first_page(), 1);
+        let md = export_markdown("Doc", &s);
+        assert!(md.contains("![Screenshot](images/a.png)"), "{md}");
+        assert!(md.contains("*Screenshot, Page 2*"), "{md}");
+        // Saved and loaded again.
+        let back: DocState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.find(&b).unwrap().images, vec!["b.png".to_string()]);
     }
 }

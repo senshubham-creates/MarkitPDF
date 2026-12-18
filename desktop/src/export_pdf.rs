@@ -73,6 +73,17 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                     continue;
                 };
                 let annots = page.annotations_mut();
+                if ex.style == Style::Area {
+                    // A screenshot box: a rectangle annotation with the note.
+                    let mut sq = annots.create_square_annotation().map_err(e)?;
+                    sq.set_bounds(pdf_rect(&bounds, page_h)).map_err(e)?;
+                    sq.set_stroke_color(colour(ink.accent_rgb())).map_err(e)?;
+                    sq.set_creator("MarkitPDF").map_err(e)?;
+                    if n == 0 && !ex.note.trim().is_empty() {
+                        sq.set_contents(ex.note.trim()).map_err(e)?;
+                    }
+                    continue;
+                }
                 let (mut annot, c) = match ex.style {
                     Style::Highlight => (
                         PdfPageAnnotation::Highlight(
@@ -86,7 +97,7 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                         ),
                         ink.accent_rgb(),
                     ),
-                    Style::Wavy => (
+                    Style::Wavy | Style::Area => (
                         PdfPageAnnotation::Squiggly(
                             annots.create_squiggly_annotation().map_err(e)?,
                         ),

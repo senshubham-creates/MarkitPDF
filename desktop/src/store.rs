@@ -96,6 +96,22 @@ impl Store {
         }
     }
 
+    /// Folder for the pictures in a PDF's notes.
+    pub fn image_dir(&self, doc_id: &str) -> PathBuf {
+        self.root.join("docs").join(format!("{doc_id}-images"))
+    }
+
+    /// Saves an RGBA picture as a PNG in the PDF's image folder and returns
+    /// its file name.
+    pub fn save_image(&self, doc_id: &str, rgba: &[u8], w: u32, h: u32) -> Result<String> {
+        let dir = self.image_dir(doc_id);
+        fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+        let name = format!("{}.png", crate::model::new_id());
+        image::save_buffer(dir.join(&name), rgba, w, h, image::ColorType::Rgba8)
+            .context("could not save the picture")?;
+        Ok(name)
+    }
+
     pub fn save_doc(&self, doc_id: &str, state: &DocState) -> Result<()> {
         write_atomic(&self.doc_path(doc_id), &serde_json::to_vec_pretty(state)?)
     }
@@ -235,5 +251,16 @@ mod tests {
         fs::write(dir.path().join("docs/x.json"), b"{not json").unwrap();
         assert!(store.load_doc("x").excerpts.is_empty());
         assert!(dir.path().join("docs/x.corrupt.json").exists());
+    }
+
+    #[test]
+    fn pictures_are_saved_per_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        let px = [255u8, 0, 0, 255].repeat(6);
+        let name = store.save_image("abc", &px, 3, 2).unwrap();
+        assert!(name.ends_with(".png"));
+        let back = image::open(store.image_dir("abc").join(&name)).unwrap();
+        assert_eq!((back.width(), back.height()), (3, 2));
     }
 }

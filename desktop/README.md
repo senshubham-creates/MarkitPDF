@@ -60,15 +60,21 @@ System Settings, Privacy & Security, and click **Open Anyway**).
 - **Eraser**: click or drag over a mark to remove it.
 - **Paste** puts copied text into a new text box in the middle of the view
   (Ctrl/Cmd+V does the same).
-- **Screenshot**: drag a box over the page. The picture is copied and you can
-  save it as a PNG.
+- **Screenshot**: drag a box over the page. The picture is copied, and it
+  becomes a new note with the picture in it; the box stays marked on the page
+  in the wheel's colour. To put a screenshot into an existing note instead,
+  click the note and press its "Add screenshot" button. You can also paste a
+  copied picture (Ctrl/Cmd+V) into the selected note. Right-click a picture to
+  save it as a PNG or remove it.
 - **Undo and redo**: the wheel's buttons, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y.
 - **Save PDF with your marks** (menu) writes a copy of the PDF with
   highlights, underlines, pen strokes and sticky notes as standard PDF
   annotations (they show in Acrobat, Preview and browsers, and notes appear as
   annotation comments) and text boxes as text on the page.
-- **Notes**: each highlight or underline gets a card on the right. Type in its
-  note box; it grows as you write and saves by itself.
+- **Notes**: each highlight, underline or screenshot gets a card on the
+  right. Its note box starts three lines tall, grows as you write and saves
+  by itself. Exporting Markdown copies the pictures into an `images` folder
+  next to the file.
 - **Merge highlights**: when on, new marks of the same colour and style are
   added to the selected note (or the newest one) instead of starting a new
   note. The note shows the merged text with `[...]` between parts.
