@@ -13,7 +13,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::DocState;
+use crate::model::{DocState, Ink};
+use crate::wheel::Tool;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecentDoc {
@@ -21,6 +22,89 @@ pub struct RecentDoc {
     pub title: String,
     pub path: PathBuf,
     pub opened_at: String,
+}
+
+/// Window settings kept between runs: where the tool wheel is, whether it is
+/// open, and the chosen tools.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Centre of the tool wheel in window points; `None` puts it top-left.
+    pub wheel_center: Option<[f32; 2]>,
+    pub wheel_open: bool,
+    /// The colour chosen on the wheel.
+    pub ink: Ink,
+    /// The tool chosen on the wheel.
+    pub tool: Tool,
+    /// "Merge highlights": new highlights join the selected note.
+    pub merge: bool,
+    pub notes_visible: bool,
+    /// Font and text size in notes.
+    pub note_font: crate::rich::NoteFont,
+    pub note_size: f32,
+    /// Light, dark, or as the computer is set.
+    pub appearance: Appearance,
+    /// Glass (the default), frosted glass or classic.
+    pub theme: crate::glass::ThemeName,
+    /// Your own background picture (a copy kept in the app's folder), shown
+    /// behind everything in any theme instead of the theme's own.
+    pub background: Option<PathBuf>,
+    /// Favourite stickers and stamps (art ids, see `stickers`): these are
+    /// the ones on the wheel's sticker rings, in this order.
+    pub fav_stickers: Vec<String>,
+    pub fav_stamps: Vec<String>,
+    /// Stamps with your own words.
+    pub custom_stamps: Vec<String>,
+}
+
+/// Light or dark look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "Auto",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+
+    pub fn theme(self) -> eframe::egui::ThemePreference {
+        match self {
+            Appearance::System => eframe::egui::ThemePreference::System,
+            Appearance::Light => eframe::egui::ThemePreference::Light,
+            Appearance::Dark => eframe::egui::ThemePreference::Dark,
+        }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            wheel_center: None,
+            wheel_open: true,
+            ink: Ink::default(),
+            tool: Tool::default(),
+            merge: false,
+            notes_visible: true,
+            note_font: crate::rich::NoteFont::default(),
+            note_size: 14.0,
+            appearance: Appearance::System,
+            theme: crate::glass::ThemeName::default(),
+            background: None,
+            fav_stickers: crate::stickers::default_favourite_stickers(),
+            fav_stamps: crate::stickers::default_favourite_stamps(),
+            custom_stamps: Vec::new(),
+        }
+    }
 }
 
 pub struct Store {
@@ -65,6 +149,38 @@ impl Store {
         }
     }
 
+    /// Folder for the pictures in a PDF's notes.
+    pub fn image_dir(&self, doc_id: &str) -> PathBuf {
+        self.root.join("docs").join(format!("{doc_id}-images"))
+    }
+
+    /// Saves an RGBA picture as a PNG in the PDF's image folder and returns
+    /// its file name.
+    pub fn save_image(&self, doc_id: &str, rgba: &[u8], w: u32, h: u32) -> Result<String> {
+        let dir = self.image_dir(doc_id);
+        fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+        let name = format!("{}.png", crate::model::new_id());
+        image::save_buffer(dir.join(&name), rgba, w, h, image::ColorType::Rgba8)
+            .context("could not save the picture")?;
+        Ok(name)
+    }
+
+    /// Saves PNG bytes (a diagram's picture) in the PDF's image folder and
+    /// returns its file name.
+    pub fn save_png(&self, doc_id: &str, png: &[u8]) -> Result<String> {
+        anyhow::ensure!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "not a PNG picture");
+        let dir = self.image_dir(doc_id);
+        fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+        let name = format!("{}.png", crate::model::new_id());
+        write_atomic(&dir.join(&name), png)?;
+        Ok(name)
+    }
+
+    /// Where the diagram editor keeps its browser data.
+    pub fn webview_dir(&self) -> PathBuf {
+        self.root.join("webview")
+    }
+
     pub fn save_doc(&self, doc_id: &str, state: &DocState) -> Result<()> {
         write_atomic(&self.doc_path(doc_id), &serde_json::to_vec_pretty(state)?)
     }
@@ -74,6 +190,25 @@ impl Store {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+
+    pub fn settings(&self) -> Settings {
+        fs::read(self.root.join("settings.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// The app's data folder.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        write_atomic(
+            &self.root.join("settings.json"),
+            &serde_json::to_vec_pretty(settings)?,
+        )
     }
 
     /// Puts the document at the top of the recent list.
@@ -108,7 +243,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{PageRect, Priority, Segment};
+    use crate::model::{PageRect, Priority, Segment, Style};
 
     #[test]
     fn notes_round_trip_per_document() {
@@ -135,6 +270,7 @@ mod tests {
                 created_at: "t".into(),
             },
             Priority::P1,
+            Style::Highlight,
             None,
             "t",
         );
@@ -162,11 +298,58 @@ mod tests {
     }
 
     #[test]
+    fn settings_round_trip_and_default_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        assert_eq!(store.settings(), Settings::default());
+        let s = Settings {
+            wheel_center: Some([120.0, 300.0]),
+            wheel_open: false,
+            ink: Ink::Custom([1, 2, 3]),
+            tool: Tool::Pen,
+            merge: true,
+            notes_visible: false,
+            ..Settings::default()
+        };
+        store.save_settings(&s).unwrap();
+        assert_eq!(store.settings(), s);
+        // Older or partial files still load, filling in the rest.
+        fs::write(dir.path().join("settings.json"), br#"{"merge":true}"#).unwrap();
+        let loaded = store.settings();
+        assert!(loaded.merge && loaded.wheel_open && loaded.notes_visible);
+    }
+
+    #[test]
     fn corrupt_file_loads_as_empty() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path()).unwrap();
         fs::write(dir.path().join("docs/x.json"), b"{not json").unwrap();
         assert!(store.load_doc("x").excerpts.is_empty());
         assert!(dir.path().join("docs/x.corrupt.json").exists());
+    }
+
+    #[test]
+    fn pictures_are_saved_per_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        let px = [255u8, 0, 0, 255].repeat(6);
+        let name = store.save_image("abc", &px, 3, 2).unwrap();
+        assert!(name.ends_with(".png"));
+        let back = image::open(store.image_dir("abc").join(&name)).unwrap();
+        assert_eq!((back.width(), back.height()), (3, 2));
+    }
+
+    #[test]
+    fn diagram_pictures_must_be_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::new(4, 3)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let name = store.save_png("abc", &png).unwrap();
+        let back = image::open(store.image_dir("abc").join(&name)).unwrap();
+        assert_eq!((back.width(), back.height()), (4, 3));
+        assert!(store.save_png("abc", b"<svg/>").is_err());
     }
 }

@@ -12,6 +12,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   PDFIUM_TAG: chromium/8206
+  DRAWIO_TAG: v33.0.3
 
 defaults:
   run:
@@ -65,7 +66,7 @@ jobs:
 
       - name: Linux GUI libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxkbcommon-dev
 
       - name: Download PDFium
         run: |
@@ -89,6 +90,10 @@ jobs:
         if: matrix.artifact != ''
         run: cargo build --release --target ${{ matrix.target }}
 
+      - name: Download draw.io (for diagrams in notes)
+        if: matrix.artifact != ''
+        run: scripts/fetch-drawio.sh "$DRAWIO_TAG"
+
       - name: Package for Windows
         if: runner.os == 'Windows' && matrix.artifact != ''
         run: |
@@ -97,6 +102,8 @@ jobs:
           cp target/${{ matrix.target }}/release/markitpdf.exe "$out/MarkitPDF.exe"
           cp pdfium/bin/pdfium.dll "$out/"
           cp pdfium/LICENSE "$out/PDFium-LICENSE.txt"
+          cp -R drawio "$out/drawio"
+          cp drawio/LICENSE "$out/drawio-LICENSE.txt"
           cp README.md "$out/README.md"
 
       - name: Package for macOS
@@ -104,9 +111,11 @@ jobs:
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           app="dist/${{ matrix.artifact }}/MarkitPDF.app"
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
           cp target/${{ matrix.target }}/release/markitpdf "$app/Contents/MacOS/markitpdf"
           cp pdfium/lib/libpdfium.dylib "$app/Contents/Frameworks/"
+          cp -R drawio "$app/Contents/Resources/drawio"
+          cp drawio/LICENSE "dist/${{ matrix.artifact }}/drawio-LICENSE.txt"
           sed "s/__VERSION__/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           cp pdfium/LICENSE "dist/${{ matrix.artifact }}/PDFium-LICENSE.txt"
           cp README.md "dist/${{ matrix.artifact }}/README.md"

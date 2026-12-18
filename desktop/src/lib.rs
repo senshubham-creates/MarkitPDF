@@ -1,6 +1,14 @@
 pub mod app;
 pub mod composite;
+pub mod diagram;
+pub mod export_pdf;
+pub mod glass;
+pub mod haptics;
+pub mod icons;
 pub mod model;
 pub mod pdf;
+pub mod rich;
 pub mod selection;
+pub mod stickers;
 pub mod store;
+pub mod wheel;

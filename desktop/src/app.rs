@@ -1,19 +1,27 @@
-//! The MarkitPDF window: a toolbar, the PDF pages, and the notes panel.
+//! The MarkitPDF window: the PDF pages, the notes panel, and a round tool
+//! wheel floating over them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Margin, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Vec2,
+    RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, TextureHandle, TextureOptions, Vec2,
 };
 
 use crate::composite::{self, PixelHighlight};
-use crate::model::{self, DocState, PageRect, Priority, Segment};
+use crate::diagram::{self, FromDrawio};
+use crate::glass;
+use crate::model::{
+    self, DocState, Ink, Mark, MarkKind, PageRect, Priority, STICKY_SIZE, Segment, Style,
+};
 use crate::pdf::PdfDoc;
+use crate::rich::{self, Block};
 use crate::selection;
-use crate::store::{self, RecentDoc, Store};
+use crate::store::{self, RecentDoc, Settings, Store};
+use crate::wheel::{self, Action, Button, Tool, WheelState, WheelView};
 
 /// Egui points per PDF point at 100% zoom (PDF is 72 dpi, screens ~96).
 const BASE_SCALE: f32 = 96.0 / 72.0;
@@ -23,19 +31,42 @@ const MAX_ZOOM: f32 = 5.0;
 /// How many not-yet-rendered pages to draw per frame, to keep scrolling smooth.
 const RENDERS_PER_FRAME: usize = 2;
 const SAVE_DELAY: Duration = Duration::from_millis(400);
+/// Most undo steps kept per document.
+const MAX_UNDO: usize = 100;
+/// Pen line width, in PDF points.
+const PEN_WIDTH: f32 = 2.0;
+/// Text box font size and default width, in PDF points.
+const TEXT_SIZE: f32 = 12.0;
+/// Text sizes offered for text boxes (points on the page).
+const TEXT_SIZES: [(&str, f32); 12] = [
+    ("8", 8.0),
+    ("10", 10.0),
+    ("12", 12.0),
+    ("14", 14.0),
+    ("16", 16.0),
+    ("18", 18.0),
+    ("20", 20.0),
+    ("24", 24.0),
+    ("28", 28.0),
+    ("32", 32.0),
+    ("40", 40.0),
+    ("48", 48.0),
+];
+const TEXT_WIDTH: f32 = 220.0;
+const BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xeb);
 
 fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// Highlighter colour. The selected note's highlight is a little deeper.
-fn highlight_rgb(p: Priority, strong: bool) -> [u8; 3] {
-    let fill = p.fill_rgb();
+/// Highlighter colour. The selected note's highlight is a little deeper,
+/// without changing its hue.
+fn highlight_rgb(ink: Ink, strong: bool) -> [u8; 3] {
+    let fill = ink.fill_rgb();
     if !strong {
         return fill;
     }
-    let accent = p.accent_rgb();
-    std::array::from_fn(|i| ((fill[i] as u16 * 3 + accent[i] as u16) / 4) as u8)
+    fill.map(|v| (v as u16 * 88 / 100) as u8)
 }
 
 /// A text selection on one page, as character indexes.
@@ -63,8 +94,49 @@ struct PageTexture {
     painted: Option<u64>,
 }
 
+/// Dragging out a box for a screenshot.
+#[derive(Clone, Debug, Default)]
+struct Snip {
+    /// Screen points where the drag started and where it is now.
+    drag: Option<(Pos2, Pos2)>,
+    /// Add the picture to this note instead of making a new one.
+    target: Option<String>,
+}
+
+/// Something pasted with Ctrl/Cmd+V.
+enum Pasted {
+    Text(String),
+    Picture(Arc<egui::ColorImage>),
+}
+
+/// What the notes panel asks for this frame.
+enum NotesRequest {
+    /// Take a screenshot for this note.
+    Screenshot(String),
+    /// Save this picture (file name) somewhere.
+    SavePicture(String),
+    /// Open the diagram panel for this note.
+    Diagram(String),
+    /// Take the diagram out of this note.
+    RemoveDiagram(String),
+    ExportMarkdown,
+    SavePdf,
+}
+
+/// A finished screenshot box.
+#[derive(Clone)]
+struct Snipped {
+    /// On screen, to crop the captured window.
+    rect: Rect,
+    /// The page and the box on it, when the box started on a page.
+    area: Option<(usize, PageRect)>,
+    target: Option<String>,
+}
+
 struct OpenDoc {
     pdf: PdfDoc,
+    /// The PDF file's bytes, for "Save PDF".
+    bytes: Vec<u8>,
     doc_id: String,
     title: String,
     state: DocState,
@@ -74,21 +146,208 @@ struct OpenDoc {
     selection: Option<Selection>,
     /// The highlight popup is open for the current selection, at this point.
     popup_at: Option<Pos2>,
-    /// The excerpt selected in the notes panel (also where joined highlights go).
+    /// The excerpt selected in the notes panel (also where merged highlights go).
     active: Option<String>,
-    /// Newest excerpt, used as the join target when nothing is selected.
+    /// Newest excerpt, used as the merge target when nothing is selected.
     last_created: Option<String>,
     /// Scroll the pages so this page is at the top, on the next frame.
     scroll_to_page: Option<usize>,
     /// Scroll the notes panel to the active card, on the next frame.
     scroll_notes_to_active: bool,
     current_page: usize,
+    /// Page and page point in the middle of the view (where Paste puts text).
+    view_center: Option<(usize, [f32; 2])>,
+    undo: Vec<DocState>,
+    redo: Vec<DocState>,
+    /// The text box or sticky note being typed in.
+    editing: Option<String>,
+    /// Put the keyboard focus in the editor on the next frame.
+    focus_editor: bool,
+    /// The pen stroke being drawn: page and points.
+    stroke: Option<(usize, Vec<[f32; 2]>)>,
+    /// A text box, sticky note or sticker being dragged, and where it was
+    /// grabbed.
+    moving: Option<(String, [f32; 2])>,
+    /// A sticker being resized by its corner.
+    resizing: Option<String>,
+    /// A sticker picked on the wheel or in the tray, waiting for a click on
+    /// the page.
+    placing: Option<String>,
+    /// The eraser removed something during the current gesture.
+    erased: bool,
+    /// Set while the Screenshot button waits for a box to be dragged.
+    snip: Option<Snip>,
+    /// Text of the last selection (marked straight away), for Copy.
+    last_text: Option<String>,
+    /// Where the pictures in this PDF's notes are kept.
+    image_dir: Option<PathBuf>,
+    /// Loaded note pictures, by file name (`None` if it couldn't be read).
+    pictures: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 impl OpenDoc {
     fn mark_dirty(&mut self) {
         self.dirty_since.get_or_insert_with(Instant::now);
     }
+
+    /// Remembers the notes as they are now, before a change, for Undo.
+    fn checkpoint(&mut self) {
+        push_undo(&mut self.undo, &mut self.redo, self.state.clone());
+    }
+
+    /// Drops the last checkpoint when the change it was for didn't happen.
+    fn drop_checkpoint(&mut self) {
+        self.undo.pop();
+    }
+
+    fn undo(&mut self) -> bool {
+        self.finish_editing();
+        let Some(prev) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(&mut self.state, prev));
+        self.after_history_change();
+        true
+    }
+
+    fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.state, next));
+        self.after_history_change();
+        true
+    }
+
+    fn after_history_change(&mut self) {
+        self.editing = None;
+        self.moving = None;
+        self.stroke = None;
+        let exists = |id: &Option<String>, s: &DocState| {
+            id.as_deref().is_some_and(|id| s.find(id).is_some())
+        };
+        if !exists(&self.active, &self.state) {
+            self.active = None;
+        }
+        if !exists(&self.last_created, &self.state) {
+            self.last_created = None;
+        }
+        self.mark_dirty();
+    }
+
+    /// Stops typing in a text box or sticky note; an empty one is removed.
+    fn finish_editing(&mut self) {
+        let Some(id) = self.editing.take() else {
+            return;
+        };
+        let empty = self
+            .state
+            .marks
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.text())
+            .is_some_and(|t| t.trim().is_empty());
+        if empty {
+            self.state.remove(&id);
+            self.mark_dirty();
+        }
+    }
+
+    fn start_editing(&mut self, id: String) {
+        if self.editing.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.finish_editing();
+        // One undo step for each round of typing.
+        self.checkpoint();
+        self.editing = Some(id);
+        self.focus_editor = true;
+    }
+
+    /// Adds a text box with `text` at a page point and returns its id.
+    fn add_text_box(&mut self, page: usize, at: [f32; 2], text: String, ink: Ink) -> String {
+        let (page_w, page_h) = self
+            .pdf
+            .page_sizes
+            .get(page)
+            .copied()
+            .unwrap_or((600.0, 800.0));
+        let x = at[0].clamp(0.0, (page_w - 60.0).max(0.0));
+        let y = at[1].clamp(0.0, (page_h - TEXT_SIZE * 2.0).max(0.0));
+        let w = TEXT_WIDTH.min(page_w - x - 8.0).max(60.0);
+        let id = model::new_id();
+        self.state.marks.push(Mark {
+            id: id.clone(),
+            page,
+            colour: ink.accent_rgb(),
+            kind: MarkKind::TextBox {
+                rect: PageRect {
+                    x,
+                    y,
+                    w,
+                    h: TEXT_SIZE * 1.4,
+                },
+                text,
+                font_size: TEXT_SIZE,
+                font: Default::default(),
+                border: false,
+                fill: None,
+            },
+            created_at: model::now_string(),
+        });
+        self.mark_dirty();
+        id
+    }
+
+    /// Removes whatever is under the page point: pen strokes, text boxes,
+    /// sticky notes and highlights. Returns whether anything went.
+    fn erase_at(&mut self, page: usize, x: f32, y: f32, slop: f32) -> bool {
+        let before = (self.state.marks.len(), self.state.excerpts.len());
+        self.state.marks.retain(|m| !m.hit(page, x, y, slop));
+        let hit: Vec<String> = self
+            .state
+            .excerpts
+            .iter()
+            .filter(|e| {
+                e.segments
+                    .iter()
+                    .any(|s| s.page == page && s.rects.iter().any(|r| r.contains(x, y)))
+            })
+            .map(|e| e.id.clone())
+            .collect();
+        for id in hit {
+            self.state.remove(&id);
+            if self.active.as_deref() == Some(id.as_str()) {
+                self.active = None;
+            }
+            if self.last_created.as_deref() == Some(id.as_str()) {
+                self.last_created = None;
+            }
+        }
+        let changed = before != (self.state.marks.len(), self.state.excerpts.len());
+        if changed {
+            self.mark_dirty();
+        }
+        changed
+    }
+}
+
+fn push_undo(undo: &mut Vec<DocState>, redo: &mut Vec<DocState>, state: DocState) {
+    undo.push(state);
+    if undo.len() > MAX_UNDO {
+        undo.remove(0);
+    }
+    redo.clear();
+}
+
+/// Taking a screenshot of a box on the page: the wheel and other overlays
+/// are hidden for a frame, then the window is captured and cropped.
+enum Shot {
+    Idle,
+    /// Hide overlays this frame, and ask for the next frame to be captured.
+    Hide(Snipped),
+    /// Waiting for the captured image.
+    Waiting(Snipped, Arc<Mutex<Option<Arc<egui::ColorImage>>>>),
 }
 
 pub struct MarkitApp {
@@ -96,44 +355,332 @@ pub struct MarkitApp {
     recent: Vec<RecentDoc>,
     doc: Option<OpenDoc>,
     zoom: f32,
-    join: bool,
+    /// Colour, tool, Merge highlights, notes panel and wheel position; saved.
+    settings: Settings,
+    wheel: WheelState,
+    /// The wheel's menu, open next to this point.
+    menu_at: Option<Pos2>,
+    shot: Shot,
+    /// Last title sent to the window, so it is only sent when it changes.
+    window_title: String,
     /// One-line message in the footer, e.g. "Saved" or an error.
     status: Option<(String, bool)>,
     /// A problem that stops the app from working (e.g. PDFium missing).
     fatal: Option<String>,
     pending_open: Option<PathBuf>,
+    /// The custom background picture, loaded.
+    background: Option<(PathBuf, Option<TextureHandle>)>,
+    tray: Tray,
+    /// draw.io, open for one note in the diagram panel.
+    diagram: Option<diagram::Editor>,
+    /// A note whose diagram opens once the open one has closed.
+    diagram_next: Option<String>,
+    /// The open diagram has changed (one undo step each time it opens).
+    diagram_changed: bool,
+}
+
+/// The sticker tray: the whole sticker library, stamps and favourites.
+#[derive(Default)]
+struct Tray {
+    open: bool,
+    /// Showing stamps (else stickers).
+    stamps: bool,
+    /// Group of stickers shown: `None` for favourites, `Some("")` for all.
+    group: Option<&'static str>,
+    search: String,
+    new_word: String,
+    new_colour: Priority,
 }
 
 impl MarkitApp {
+    /// Waits for a click on the page to stick `art` down.
+    fn start_placing(&mut self, art: String) {
+        let Some(doc) = &mut self.doc else {
+            self.status = Some(("Open a PDF first".into(), true));
+            return;
+        };
+        self.status = Some((
+            format!(
+                "{}: click the page to place it (Shift-click for more, Esc to stop)",
+                crate::stickers::label(&art)
+            ),
+            false,
+        ));
+        doc.placing = Some(art);
+    }
+
+    /// The sticker tray: every sticker and stamp, with search, groups and
+    /// stars for favourites (favourites go on the wheel's rings).
+    fn sticker_tray(&mut self, ctx: &egui::Context) {
+        if !self.tray.open {
+            return;
+        }
+        let mut open = true;
+        let mut pick = None;
+        let mut settings_changed = false;
+        let near = self
+            .wheel
+            .center
+            .map(|c| c + Vec2::new(wheel::STICK_OUT + 16.0, -220.0))
+            .unwrap_or(Pos2::new(400.0, 80.0));
+        egui::Window::new("Stickers")
+            .open(&mut open)
+            .default_pos(near)
+            .default_size([400.0, 470.0])
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                let tray = &mut self.tray;
+                let settings = &mut self.settings;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut tray.stamps, false, "Stickers");
+                    ui.selectable_value(&mut tray.stamps, true, "Study stamps");
+                });
+                ui.add_space(4.0);
+                if !tray.stamps {
+                    ui.add(
+                        TextEdit::singleline(&mut tray.search)
+                            .hint_text("Search stickers… (fire, star, book)")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut tray.group, None, "★ Favourites");
+                        ui.selectable_value(&mut tray.group, Some(""), "All");
+                        for g in crate::stickers::GROUPS {
+                            ui.selectable_value(&mut tray.group, Some(g), g);
+                        }
+                    });
+                    ui.separator();
+                    let q = tray.search.trim().to_lowercase();
+                    let arts: Vec<String> = match tray.group {
+                        None => settings.fav_stickers.clone(),
+                        Some(g) => crate::stickers::library()
+                            .iter()
+                            .filter(|s| g.is_empty() || s.group == g)
+                            .filter(|s| q.is_empty() || s.name.contains(q.as_str()))
+                            .map(|s| s.art())
+                            .collect(),
+                    };
+                    if arts.is_empty() {
+                        ui.weak(if tray.group.is_none() {
+                            "Star stickers to put them on the wheel."
+                        } else {
+                            "No stickers match."
+                        });
+                    }
+                    let cell = 52.0;
+                    let cols = ((ui.available_width() / cell).floor() as usize).max(1);
+                    let rows = arts.len().div_ceil(cols);
+                    ScrollArea::vertical().auto_shrink(false).show_rows(
+                        ui,
+                        cell,
+                        rows,
+                        |ui, range| {
+                            for row in range {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    for art in arts.iter().skip(row * cols).take(cols) {
+                                        let fav = settings.fav_stickers.contains(art);
+                                        match sticker_tile(ui, art, Vec2::splat(cell), fav) {
+                                            TileClick::Pick => pick = Some(art.clone()),
+                                            TileClick::Star => {
+                                                toggle(&mut settings.fav_stickers, art);
+                                                settings_changed = true;
+                                            }
+                                            TileClick::None => {}
+                                        }
+                                    }
+                                });
+                            }
+                        },
+                    );
+                } else {
+                    let mut all = crate::stickers::builtin_stamps();
+                    all.extend(settings.custom_stamps.iter().cloned());
+                    ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .max_height(ui.available_height() - 70.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for art in &all {
+                                    let h = 44.0;
+                                    let w = (h * crate::stickers::aspect(art)).min(170.0);
+                                    let fav = settings.fav_stamps.contains(art);
+                                    match sticker_tile(ui, art, Vec2::new(w + 8.0, h), fav) {
+                                        TileClick::Pick => pick = Some(art.clone()),
+                                        TileClick::Star => {
+                                            toggle(&mut settings.fav_stamps, art);
+                                            settings_changed = true;
+                                        }
+                                        TileClick::None => {}
+                                    }
+                                }
+                            });
+                        });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut tray.new_word)
+                                .hint_text("Your own stamp…")
+                                .desired_width(130.0)
+                                .char_limit(16),
+                        );
+                        for p in Priority::ALL {
+                            ui.selectable_value(
+                                &mut tray.new_colour,
+                                p,
+                                RichText::new(p.short()).color(rgb(p.accent_rgb())).strong(),
+                            );
+                        }
+                        let word = tray.new_word.trim().to_string();
+                        if ui
+                            .add_enabled(!word.is_empty(), egui::Button::new("Add"))
+                            .clicked()
+                        {
+                            let art = crate::stickers::stamp_art(&word, tray.new_colour);
+                            if !settings.custom_stamps.contains(&art) {
+                                settings.custom_stamps.push(art.clone());
+                            }
+                            if !settings.fav_stamps.contains(&art) {
+                                settings.fav_stamps.push(art);
+                            }
+                            tray.new_word.clear();
+                            settings_changed = true;
+                        }
+                    });
+                }
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.weak(
+                        RichText::new(
+                            "Click to place, ☆ to put it on the wheel. \
+                             Stickers: OpenMoji (openmoji.org), CC BY-SA 4.0.",
+                        )
+                        .small(),
+                    );
+                });
+            });
+        if !open {
+            self.tray.open = false;
+        }
+        if settings_changed {
+            self.save_settings();
+        }
+        if let Some(art) = pick {
+            self.start_placing(art);
+        }
+    }
+
+    /// Asks for a picture and keeps a copy of it as the background.
+    fn pick_background(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Pictures", &["png", "jpg", "jpeg"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(store) = &self.store else {
+            return;
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let dest = store.root().join(format!("background.{ext}"));
+        match std::fs::copy(&path, &dest) {
+            Ok(_) => {
+                self.settings.background = Some(dest);
+                self.background = None;
+            }
+            Err(e) => self.status = Some((format!("Couldn't use that picture: {e}"), true)),
+        }
+    }
+
+    /// Paints the custom background picture, filling the window (cropped,
+    /// never stretched). False if there is none.
+    fn paint_background(&mut self, ui: &egui::Ui) -> bool {
+        let Some(path) = self.settings.background.clone() else {
+            return false;
+        };
+        if self.background.as_ref().is_none_or(|(p, _)| *p != path) {
+            let tex = load_background(ui.ctx(), &path);
+            if tex.is_none() {
+                self.status = Some(("Couldn't load the background picture".into(), true));
+            }
+            self.background = Some((path, tex));
+        }
+        let Some((_, Some(tex))) = &self.background else {
+            return false;
+        };
+        let rect = ui.max_rect();
+        let size = tex.resolution_vec2();
+        let scale = (rect.width() / size.x).max(rect.height() / size.y);
+        let shown = size * scale;
+        let uv_size = Vec2::new(rect.width() / shown.x, rect.height() / shown.y);
+        let uv_min = (Vec2::splat(1.0) - uv_size) / 2.0;
+        ui.painter().image(
+            tex.id(),
+            rect,
+            Rect::from_min_size(uv_min.to_pos2(), uv_size),
+            Color32::WHITE,
+        );
+        true
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, open_path: Option<PathBuf>) -> Self {
         // Ctrl +/- zoom the PDF, not the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        cc.egui_ctx.global_style_mut(|s| {
-            s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-            s.spacing.button_padding = Vec2::new(10.0, 5.0);
-        });
+        crate::rich::install_fonts(&cc.egui_ctx);
 
         let (store, status) = match Store::open_default() {
             Ok(s) => (Some(s), None),
             Err(e) => (None, Some((format!("Notes can't be saved: {e:#}"), true))),
         };
         let recent = store.as_ref().map(|s| s.recent()).unwrap_or_default();
+        let settings = store.as_ref().map(|s| s.settings()).unwrap_or_default();
+        cc.egui_ctx.set_theme(settings.appearance.theme());
+        glass::install(&cc.egui_ctx, settings.theme);
+        let wheel = WheelState {
+            center: settings.wheel_center.map(|[x, y]| Pos2::new(x, y)),
+            open: settings.wheel_open,
+            palette_open: false,
+            stickers_open: false,
+            turn: 0.0,
+        };
         let fatal = crate::pdf::pdfium().err().map(|e| format!("{e:#}"));
         MarkitApp {
             store,
             recent,
             doc: None,
             zoom: 1.0,
-            join: false,
+            settings,
+            wheel,
+            menu_at: None,
+            shot: Shot::Idle,
+            window_title: String::new(),
             status,
             fatal,
             pending_open: open_path,
+            background: None,
+            tray: Tray {
+                group: Some(""),
+                ..Default::default()
+            },
+            diagram: None,
+            diagram_next: None,
+            diagram_changed: false,
         }
     }
 
     // ----- documents -------------------------------------------------------
 
     fn open_path(&mut self, path: &Path) {
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+        }
+        // The diagram is saved as it is drawn; its picture stays as it was.
+        self.close_diagram_now();
         self.save_now();
         match self.try_open(path) {
             Ok(doc) => {
@@ -149,7 +696,7 @@ impl MarkitApp {
     fn try_open(&mut self, path: &Path) -> anyhow::Result<OpenDoc> {
         let bytes = std::fs::read(path)?;
         let doc_id = store::doc_id_for(&bytes);
-        let pdf = PdfDoc::open(bytes)?;
+        let pdf = PdfDoc::open(bytes.clone())?;
         let title = pdf.title().unwrap_or_else(|| {
             path.file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -171,8 +718,11 @@ impl MarkitApp {
                 Err(e) => self.status = Some((format!("{e:#}"), true)),
             }
         }
+        let image_dir = self.store.as_ref().map(|s| s.image_dir(&doc_id));
         Ok(OpenDoc {
+            image_dir,
             pdf,
+            bytes,
             doc_id,
             title,
             state,
@@ -185,6 +735,19 @@ impl MarkitApp {
             scroll_to_page: Some(0),
             scroll_notes_to_active: false,
             current_page: 0,
+            view_center: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            editing: None,
+            focus_editor: false,
+            stroke: None,
+            moving: None,
+            resizing: None,
+            placing: None,
+            erased: false,
+            snip: None,
+            last_text: None,
+            pictures: HashMap::new(),
         })
     }
 
@@ -224,17 +787,583 @@ impl MarkitApp {
             .add_filter("Markdown", &["md"])
             .save_file()
         {
-            self.status = Some(match std::fs::write(&path, md) {
-                Ok(()) => (format!("Exported to {}", path.display()), false),
-                Err(e) => (format!("Export failed: {e}"), true),
-            });
+            // Pictures go in an "images" folder next to the file.
+            let copy_pictures = || -> std::io::Result<()> {
+                let names: Vec<&String> = doc
+                    .state
+                    .excerpts
+                    .iter()
+                    .flat_map(|e| {
+                        e.images
+                            .iter()
+                            .chain(e.diagram.as_ref().and_then(|d| d.preview.as_ref()))
+                    })
+                    .collect();
+                if let (false, Some(src), Some(dir)) =
+                    (names.is_empty(), doc.image_dir.as_ref(), path.parent())
+                {
+                    let out = dir.join("images");
+                    std::fs::create_dir_all(&out)?;
+                    for n in names {
+                        std::fs::copy(src.join(n), out.join(n))?;
+                    }
+                }
+                Ok(())
+            };
+            self.status = Some(
+                match std::fs::write(&path, md).and_then(|()| copy_pictures()) {
+                    Ok(()) => (format!("Exported to {}", path.display()), false),
+                    Err(e) => (format!("Export failed: {e}"), true),
+                },
+            );
         }
+    }
+
+    /// Writes a copy of the PDF with every highlight, line, text box and
+    /// sticky note built in.
+    fn save_pdf_with_marks(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.finish_editing();
+        let name = format!("{} (marked).pdf", sanitize_file_name(&doc.title));
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Save PDF with your marks")
+            .set_file_name(name)
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            return;
+        };
+        let result = crate::export_pdf::with_marks(&doc.bytes, &doc.state)
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(Into::into));
+        self.status = Some(match result {
+            Ok(()) => (format!("Saved PDF to {}", path.display()), false),
+            Err(e) => (format!("Saving the PDF failed: {e:#}"), true),
+        });
     }
 
     fn set_zoom(&mut self, z: f32) {
         self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
         if let Some(doc) = &mut self.doc {
             doc.popup_at = None;
+        }
+    }
+
+    fn set_tool(&mut self, tool: Tool) {
+        let was = self.settings.tool;
+        self.settings.tool = tool;
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+            // Text picked with the cursor, then a marking tool: mark it.
+            if was == Tool::Cursor
+                && tool != Tool::Cursor
+                && is_text_tool(tool)
+                && doc.selection.is_some()
+            {
+                add_highlight(
+                    doc,
+                    self.settings.ink,
+                    text_style(tool),
+                    self.settings.merge,
+                );
+            }
+            if !is_text_tool(tool) {
+                doc.selection = None;
+                doc.popup_at = None;
+            }
+        }
+        self.save_settings();
+    }
+
+    fn undo(&mut self) {
+        if let Some(doc) = &mut self.doc
+            && !doc.undo()
+        {
+            self.status = Some(("Nothing to undo".into(), false));
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(doc) = &mut self.doc
+            && !doc.redo()
+        {
+            self.status = Some(("Nothing to redo".into(), false));
+        }
+    }
+
+    fn copy(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &mut self.doc else { return };
+        if let Some(sel) = doc.selection {
+            let (s, e) = sel.range();
+            ctx.copy_text(selection::text_for_range(doc.pdf.chars(sel.page), s, e));
+            doc.popup_at = None;
+            self.status = Some(("Copied".into(), false));
+        } else if let Some(t) = &doc.last_text {
+            ctx.copy_text(t.clone());
+            self.status = Some(("Copied".into(), false));
+        }
+    }
+
+    /// Puts copied text on the page as a text box, in the middle of the view.
+    fn paste_text(&mut self, text: String) {
+        let ink = self.settings.ink;
+        let Some(doc) = &mut self.doc else { return };
+        let text = text.trim_end().to_string();
+        if text.is_empty() {
+            self.status = Some(("Nothing to paste: copy some text first".into(), false));
+            return;
+        }
+        doc.finish_editing();
+        let (page, at) = doc.view_center.unwrap_or((doc.current_page, [72.0, 72.0]));
+        let at = [at[0] - TEXT_WIDTH / 2.0, at[1]];
+        doc.checkpoint();
+        let id = doc.add_text_box(page, at, text, ink);
+        doc.editing = Some(id);
+        doc.focus_editor = true;
+        self.status = Some((
+            "Pasted as a text box. Use the Text tool to drag it.".into(),
+            false,
+        ));
+    }
+
+    fn paste_from_clipboard(&mut self) {
+        let mut clip = arboard::Clipboard::new().ok();
+        if let Some(text) = clip.as_mut().and_then(|c| c.get_text().ok())
+            && !text.trim().is_empty()
+        {
+            self.paste_text(text);
+            return;
+        }
+        match clip.as_mut().and_then(|c| c.get_image().ok()) {
+            Some(img) => self.paste_picture(&img.bytes, img.width, img.height),
+            None => {
+                self.status = Some((
+                    "Nothing to paste: copy some text or a picture first".into(),
+                    false,
+                ));
+            }
+        }
+    }
+
+    /// Puts a copied picture into the selected note.
+    fn paste_picture(&mut self, rgba: &[u8], w: usize, h: usize) {
+        let Some(doc) = &mut self.doc else {
+            return;
+        };
+        let Some(id) = doc.active.clone() else {
+            self.status = Some((
+                "To paste a picture, click a note first, then paste".into(),
+                false,
+            ));
+            return;
+        };
+        let Some(store) = &self.store else {
+            return;
+        };
+        match store.save_image(&doc.doc_id, rgba, w as u32, h as u32) {
+            Ok(name) => {
+                let before = doc.state.clone();
+                if let Some(ex) = doc.state.find_mut(&id) {
+                    ex.images.push(name);
+                    ex.updated_at = model::now_string();
+                    push_undo(&mut doc.undo, &mut doc.redo, before);
+                    doc.scroll_notes_to_active = true;
+                    doc.mark_dirty();
+                    self.settings.notes_visible = true;
+                    self.status = Some(("Picture added to the note".into(), false));
+                }
+            }
+            Err(e) => self.status = Some((format!("{e:#}"), true)),
+        }
+    }
+
+    fn start_screenshot(&mut self) {
+        self.start_screenshot_for(None);
+    }
+
+    /// Screenshot for a note: the picture is added to note `target`, or
+    /// (with `None`) becomes a new note marking that part of the page.
+    fn start_screenshot_for(&mut self, target: Option<String>) {
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+            doc.selection = None;
+            doc.popup_at = None;
+            doc.snip = Some(Snip { drag: None, target });
+            self.status = Some((
+                "Screenshot: drag a box over the page (Esc to cancel)".into(),
+                false,
+            ));
+        }
+    }
+
+    /// Crops the captured window to the box, copies it, and puts it in the
+    /// notes: in the chosen note, or as a new note marking that box.
+    fn finish_screenshot(&mut self, ctx: &egui::Context, image: &egui::ColorImage, snip: Snipped) {
+        let rect = snip.rect;
+        let [iw, ih] = image.resolution();
+        let pixels = image.pixels();
+        let ppp = iw as f32 / ctx.content_rect().width().max(1.0);
+        let px = |v: f32, max: usize| ((v * ppp).round().max(0.0) as usize).min(max);
+        let (x0, x1) = (px(rect.min.x, iw), px(rect.max.x, iw));
+        let (y0, y1) = (px(rect.min.y, ih), px(rect.max.y, ih));
+        if x1 <= x0 + 1 || y1 <= y0 + 1 {
+            return;
+        }
+        let (w, h) = (x1 - x0, y1 - y0);
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let c = pixels[y * iw + x];
+                rgba.extend_from_slice(&[c.r(), c.g(), c.b(), 255]);
+            }
+        }
+        let copied = arboard::Clipboard::new()
+            .and_then(|mut c| {
+                c.set_image(arboard::ImageData {
+                    width: w,
+                    height: h,
+                    bytes: std::borrow::Cow::Borrowed(&rgba),
+                })
+            })
+            .is_ok();
+        let copied_note = if copied { " (and copied)" } else { "" };
+        let (Some(doc), Some(store)) = (&mut self.doc, &self.store) else {
+            return;
+        };
+        let name = match store.save_image(&doc.doc_id, &rgba, w as u32, h as u32) {
+            Ok(n) => n,
+            Err(e) => {
+                self.status = Some((format!("{e:#}"), true));
+                return;
+            }
+        };
+        let before = doc.state.clone();
+        let now = model::now_string();
+        let added = if let Some(id) = snip.target.filter(|id| doc.state.find(id).is_some()) {
+            if let Some(ex) = doc.state.find_mut(&id) {
+                ex.images.push(name);
+                ex.updated_at = now;
+            }
+            Some((id, format!("Screenshot added to the note{copied_note}")))
+        } else if let Some((page, area)) = snip.area {
+            let id = doc
+                .state
+                .add_area(page, area, self.settings.ink, name, &now);
+            doc.last_created = Some(id.clone());
+            Some((id, format!("Screenshot added to your notes{copied_note}")))
+        } else {
+            None
+        };
+        match added {
+            Some((id, msg)) => {
+                push_undo(&mut doc.undo, &mut doc.redo, before);
+                doc.active = Some(id);
+                doc.scroll_notes_to_active = true;
+                doc.mark_dirty();
+                self.settings.notes_visible = true;
+                self.status = Some((msg, false));
+            }
+            None => {
+                self.status = Some(if copied {
+                    ("Screenshot copied".into(), false)
+                } else {
+                    ("Screenshot could not be copied".into(), true)
+                });
+            }
+        }
+    }
+
+    /// Saves a note picture somewhere the person picks.
+    fn save_picture_as(&mut self, name: &str) {
+        let Some(src) = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.image_dir.as_ref())
+            .map(|d| d.join(name))
+        else {
+            return;
+        };
+        let title = self
+            .doc
+            .as_ref()
+            .map(|d| d.title.clone())
+            .unwrap_or_default();
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Save picture")
+            .set_file_name(format!("{} screenshot.png", sanitize_file_name(&title)))
+            .add_filter("PNG image", &["png"])
+            .save_file()
+        {
+            self.status = Some(match std::fs::copy(&src, &path) {
+                Ok(_) => (format!("Saved {}", path.display()), false),
+                Err(e) => (format!("Picture not saved: {e}"), true),
+            });
+        }
+    }
+
+    // ----- diagrams --------------------------------------------------------
+
+    /// Opens draw.io in the diagram panel for note `id`. If another note's
+    /// diagram is open, that one is saved and closed first.
+    fn open_diagram(&mut self, ctx: &egui::Context, window: &eframe::EmbeddedViews, id: String) {
+        if let Some(ed) = &mut self.diagram {
+            if ed.note_id != id {
+                self.diagram_next = Some(id);
+                ed.start_closing();
+            }
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let Some(ex) = doc.state.find(&id) else {
+            return;
+        };
+        let xml = ex
+            .diagram
+            .as_ref()
+            .map(|d| d.xml.clone())
+            .unwrap_or_default();
+        let data_dir = self
+            .store
+            .as_ref()
+            .map(|s| s.webview_dir())
+            .unwrap_or_else(|| std::env::temp_dir().join("markitpdf-webview"));
+        let dark = ctx.global_style().visuals.dark_mode;
+        match diagram::Editor::open(window, &data_dir, &doc.doc_id, &id, &xml, dark, ctx.clone()) {
+            Ok(ed) => {
+                self.diagram = Some(ed);
+                self.diagram_changed = false;
+                self.status = Some((
+                    "Diagram: it saves as you draw. Done puts its picture in the note.".into(),
+                    false,
+                ));
+            }
+            Err(e) => self.status = Some((format!("The diagram editor can't open: {e:#}"), true)),
+        }
+    }
+
+    /// Closes the diagram panel straight away (its drawing is already
+    /// saved; the note keeps its last picture).
+    fn close_diagram_now(&mut self) {
+        if let Some(ed) = self.diagram.take() {
+            ed.release_focus();
+        }
+        self.diagram_next = None;
+    }
+
+    /// Handles what draw.io sent. Returns a note whose diagram should open
+    /// next.
+    fn diagram_tick(&mut self, ctx: &egui::Context) -> Option<String> {
+        // The note (or its PDF) went away: nothing left to save into.
+        let gone = self.diagram.as_ref().is_some_and(|ed| {
+            !self
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.doc_id == ed.doc_id && d.state.find(&ed.note_id).is_some())
+        });
+        if gone {
+            self.close_diagram_now();
+            return None;
+        }
+        let ed = self.diagram.as_mut()?;
+        let events = ed.poll();
+        let (doc_id, note_id) = (ed.doc_id.clone(), ed.note_id.clone());
+        let mut close = false;
+        for ev in events {
+            match ev {
+                FromDrawio::Changed { xml, exit } => {
+                    self.set_diagram_xml(&doc_id, &note_id, xml);
+                    if exit && let Some(ed) = &mut self.diagram {
+                        ed.start_closing();
+                    }
+                }
+                FromDrawio::Exported { png, xml } => {
+                    self.set_diagram_picture(&doc_id, &note_id, png, xml);
+                    close |= self
+                        .diagram
+                        .as_ref()
+                        .is_some_and(|e| matches!(e.stage, diagram::Stage::Closing(_)));
+                }
+                FromDrawio::Exit => {
+                    if let Some(ed) = &mut self.diagram {
+                        ed.start_closing();
+                    }
+                }
+                FromDrawio::Init | FromDrawio::Other => {}
+            }
+        }
+        if let Some(diagram::Stage::Closing(since)) = self.diagram.as_ref().map(|e| e.stage) {
+            // Don't wait for ever for the picture.
+            if since.elapsed() > Duration::from_secs(5) {
+                close = true;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+        if cfg!(target_os = "linux") && self.diagram.is_some() {
+            // WebKitGTK runs its events when the app does.
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        if close {
+            if let Some(ed) = self.diagram.take() {
+                ed.release_focus();
+            }
+            self.status = Some(("Diagram saved in the note".into(), false));
+            return self.diagram_next.take();
+        }
+        None
+    }
+
+    /// The open note's diagram as draw.io last saved it.
+    fn set_diagram_xml(&mut self, doc_id: &str, note_id: &str, xml: String) {
+        let Some(doc) = self.doc.as_mut().filter(|d| d.doc_id == doc_id) else {
+            return;
+        };
+        if doc.state.find(note_id).is_none() || xml.is_empty() {
+            return;
+        }
+        if doc
+            .state
+            .find(note_id)
+            .and_then(|e| e.diagram.as_ref())
+            .is_some_and(|d| d.xml == xml)
+        {
+            return;
+        }
+        if !self.diagram_changed {
+            // One undo step for each time the diagram is open.
+            doc.checkpoint();
+            self.diagram_changed = true;
+        }
+        if let Some(ex) = doc.state.find_mut(note_id) {
+            ex.diagram.get_or_insert_default().xml = xml;
+            ex.updated_at = model::now_string();
+        }
+        doc.mark_dirty();
+    }
+
+    /// The picture of the open note's diagram. An empty diagram is taken out
+    /// of the note.
+    fn set_diagram_picture(
+        &mut self,
+        doc_id: &str,
+        note_id: &str,
+        png: Option<Vec<u8>>,
+        xml: String,
+    ) {
+        if !xml.is_empty() {
+            self.set_diagram_xml(doc_id, note_id, xml);
+        }
+        let saved = match (&png, &self.store) {
+            (Some(png), Some(store)) => match store.save_png(doc_id, png) {
+                Ok(name) => Some(name),
+                Err(e) => {
+                    self.status = Some((format!("Diagram picture not saved: {e:#}"), true));
+                    return;
+                }
+            },
+            _ => None,
+        };
+        let Some(doc) = self.doc.as_mut().filter(|d| d.doc_id == doc_id) else {
+            return;
+        };
+        if doc.state.find(note_id).is_none() {
+            return;
+        }
+        match saved {
+            Some(name) => {
+                if let Some(ex) = doc.state.find_mut(note_id) {
+                    ex.diagram.get_or_insert_default().preview = Some(name);
+                }
+            }
+            // Nothing drawn: no diagram.
+            None if png.is_none() => {
+                if doc.state.find(note_id).is_some_and(|e| e.diagram.is_none()) {
+                    return;
+                }
+                if !self.diagram_changed {
+                    doc.checkpoint();
+                    self.diagram_changed = true;
+                }
+                if let Some(ex) = doc.state.find_mut(note_id) {
+                    ex.diagram = None;
+                }
+            }
+            None => return,
+        }
+        if let Some(ex) = doc.state.find_mut(note_id) {
+            ex.updated_at = model::now_string();
+        }
+        doc.mark_dirty();
+    }
+
+    /// Takes the diagram out of a note (with Undo).
+    fn remove_diagram(&mut self, id: &str) {
+        if self.diagram.as_ref().is_some_and(|e| e.note_id == id) {
+            self.close_diagram_now();
+        }
+        let Some(doc) = &mut self.doc else { return };
+        if doc.state.find(id).is_some_and(|e| e.diagram.is_some()) {
+            doc.checkpoint();
+            if let Some(ex) = doc.state.find_mut(id) {
+                ex.diagram = None;
+                ex.updated_at = model::now_string();
+            }
+            doc.mark_dirty();
+        }
+    }
+
+    /// The diagram panel, left of the notes: draw.io in a web view under a
+    /// small title bar.
+    fn diagram_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(ed) = &self.diagram else { return };
+        let closing = matches!(ed.stage, diagram::Stage::Closing(_));
+        let note = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.state.find(&ed.note_id))
+            .map(|e| e.page_summary())
+            .unwrap_or_default();
+        let dark = ui.visuals().dark_mode;
+        let inset = glass::INSET;
+        let mut done = false;
+        let full = ui.max_rect().width();
+        egui::Panel::right("diagram")
+            .resizable(true)
+            .default_size((full * 0.45).max(420.0))
+            .min_size(360.0)
+            .frame(glass::panel_frame(
+                dark,
+                Margin {
+                    left: 0,
+                    right: inset,
+                    top: inset,
+                    bottom: inset,
+                },
+                Margin::symmetric(8, 6),
+            ))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(glass::title("Diagram", 15.0));
+                    ui.weak(format!("for the note on {}", note.to_lowercase()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let label = if closing { "Saving…" } else { "Done" };
+                        if ui
+                            .add_enabled(!closing, egui::Button::new(label))
+                            .on_hover_text("Save the diagram's picture in the note and close")
+                            .clicked()
+                        {
+                            done = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let rect = ui.available_rect_before_wrap();
+                egui::EmbeddedView::new(diagram::view_id())
+                    .above()
+                    .show_in(ui, rect);
+                ui.allocate_rect(rect, Sense::hover());
+            });
+        if done && let Some(ed) = &mut self.diagram {
+            ed.start_closing();
         }
     }
 
@@ -252,6 +1381,7 @@ impl MarkitApp {
             self.pending_open = Some(p);
         }
 
+        let typing = ctx.text_edit_focused();
         let (open, zoom_in, zoom_out, zoom_reset, pinch) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::COMMAND, Key::O),
@@ -277,98 +1407,312 @@ impl MarkitApp {
         if (pinch - 1.0).abs() > f32::EPSILON {
             self.set_zoom(self.zoom * pinch);
         }
+        if typing || self.doc.is_none() {
+            return;
+        }
+
+        // Undo, redo, paste, and one key per tool (when not typing).
+        let (undo, redo, paste, tool) = ctx.input_mut(|i| {
+            let redo = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
+                || i.consume_key(egui::Modifiers::COMMAND, Key::Y);
+            let undo = i.consume_key(egui::Modifiers::COMMAND, Key::Z);
+            let paste = i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(t) => Some(Pasted::Text(t.clone())),
+                egui::Event::PasteImage(img) => Some(Pasted::Picture(img.clone())),
+                _ => None,
+            });
+            let tool = Tool::ALL
+                .into_iter()
+                .find(|t| i.modifiers.is_none() && i.key_pressed(t.key()));
+            (undo, redo, paste, tool)
+        });
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
+        }
+        match paste {
+            Some(Pasted::Text(t)) => self.paste_text(t),
+            Some(Pasted::Picture(img)) => {
+                let [w, h] = img.resolution();
+                let rgba: Vec<u8> = img
+                    .pixels()
+                    .iter()
+                    .flat_map(|c| c.to_srgba_unmultiplied())
+                    .collect();
+                self.paste_picture(&rgba, w, h);
+            }
+            None => {}
+        }
+        if let Some(t) = tool {
+            self.set_tool(t);
+        }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("MarkitPDF").strong().size(16.0));
-            ui.add_space(8.0);
+    fn save_settings(&mut self) {
+        self.settings.wheel_center = self.wheel.center.map(|c| [c.x, c.y]);
+        self.settings.wheel_open = self.wheel.open;
+        if let Some(store) = &self.store
+            && let Err(e) = store.save_settings(&self.settings)
+        {
+            self.status = Some((format!("Settings not saved: {e:#}"), true));
+        }
+    }
 
-            // The start screen has its own Open button; keep just one on screen.
-            let open = egui::Button::new(RichText::new("Open PDF…").color(Color32::WHITE))
-                .fill(Color32::from_rgb(0x25, 0x63, 0xeb));
-            if self.doc.is_some()
-                && ui
-                    .add(open)
-                    .on_hover_text("Open a PDF (Ctrl/Cmd+O)")
-                    .clicked()
-            {
-                self.pick_and_open();
-            }
-
-            let current = self.doc.as_ref().map(|d| d.doc_id.clone());
-            let label = self
+    /// The round, movable tool wheel (there is no toolbar along the top).
+    fn tool_wheel(&mut self, ui: &mut egui::Ui) {
+        let view = WheelView {
+            has_doc: self.doc.is_some(),
+            zoom: self.zoom,
+            ink: self.settings.ink,
+            tool: self.settings.tool,
+            can_copy: self
                 .doc
                 .as_ref()
-                .map(|d| d.title.clone())
-                .unwrap_or_else(|| "Recent".into());
-            ui.menu_button(format!("{} ▾", truncate(&label, 40)), |ui| {
-                if self.recent.is_empty() {
-                    ui.weak("No recent PDFs yet");
-                }
-                for r in self.recent.clone() {
-                    let is_current = current.as_deref() == Some(r.doc_id.as_str());
-                    let resp = ui
-                        .add(egui::Button::selectable(is_current, truncate(&r.title, 60)))
-                        .on_hover_text(r.path.display().to_string());
-                    if resp.clicked() {
-                        if !is_current {
-                            self.pending_open = Some(r.path.clone());
-                        }
-                        ui.close();
+                .is_some_and(|d| d.selection.is_some() || d.last_text.is_some()),
+            can_undo: self.doc.as_ref().is_some_and(|d| !d.undo.is_empty()),
+            can_redo: self.doc.as_ref().is_some_and(|d| !d.redo.is_empty()),
+            merge: self.settings.merge,
+            fav_stamps: self.settings.fav_stamps.clone(),
+            fav_stickers: self.settings.fav_stickers.clone(),
+        };
+        let hidden = !matches!(self.shot, Shot::Idle);
+        let out = wheel::show(ui, &mut self.wheel, &view, hidden);
+        let mut save = out.changed && ui.ctx().dragged_id().is_none();
+        match out.action {
+            None => {}
+            Some(Action::ZoomIn) => self.set_zoom(self.zoom * 1.2),
+            Some(Action::ZoomOut) => self.set_zoom(self.zoom / 1.2),
+            Some(Action::ZoomReset) => self.set_zoom(1.0),
+            Some(Action::Tool(t)) => self.set_tool(t),
+            Some(Action::Ink(ink)) => {
+                self.settings.ink = ink;
+                save = true;
+                let (tool, merge) = (self.settings.tool, self.settings.merge);
+                if let Some(doc) = &mut self.doc {
+                    // With text selected, picking a colour marks it.
+                    if doc.selection.is_some() {
+                        add_highlight(doc, ink, text_style(tool), merge);
+                    }
+                    // Recolour the text box or sticky note being typed in.
+                    if let Some(id) = doc.editing.clone()
+                        && let Some(m) = doc.state.find_mark_mut(&id)
+                    {
+                        m.colour = match m.kind {
+                            MarkKind::Sticky { .. } => ink.fill_rgb(),
+                            _ => ink.accent_rgb(),
+                        };
+                        doc.mark_dirty();
                     }
                 }
-            });
-
-            if self.doc.is_none() {
-                return;
             }
-            ui.separator();
-
-            if ui
-                .button("−")
-                .on_hover_text("Zoom out (Ctrl/Cmd −)")
-                .clicked()
-            {
-                self.set_zoom(self.zoom / 1.2);
-            }
-            if ui
-                .add(
-                    egui::Button::new(format!("{:.0}%", self.zoom * 100.0))
-                        .min_size(Vec2::new(56.0, 0.0)),
-                )
-                .on_hover_text("Reset zoom (Ctrl/Cmd 0)")
-                .clicked()
-            {
-                self.set_zoom(1.0);
-            }
-            if ui
-                .button("+")
-                .on_hover_text("Zoom in (Ctrl/Cmd +)")
-                .clicked()
-            {
-                self.set_zoom(self.zoom * 1.2);
-            }
-            ui.separator();
-
-            ui.checkbox(&mut self.join, "Join highlights")
-                .on_hover_text(if self.join {
-                    "On: new highlights are added to the selected (or newest) note."
+            Some(Action::Sticker { stamp, index }) => {
+                let list = if stamp {
+                    &self.settings.fav_stamps
                 } else {
-                    "Off: each highlight gets its own note."
-                });
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Export Markdown…").clicked() {
-                    self.export_markdown();
+                    &self.settings.fav_stickers
+                };
+                if let Some(art) = list.get(index).cloned() {
+                    self.start_placing(art);
                 }
+            }
+            Some(Action::StickerLibrary) => self.tray.open = !self.tray.open,
+            Some(Action::Button(b)) => match b {
+                Button::Undo => self.undo(),
+                Button::Redo => self.redo(),
+                Button::Copy => self.copy(ui.ctx()),
+                Button::Paste => self.paste_from_clipboard(),
+                Button::Screenshot => self.start_screenshot(),
+                Button::Merge => {
+                    self.settings.merge = !self.settings.merge;
+                    save = true;
+                    self.status = Some((
+                        if self.settings.merge {
+                            "Merge highlights is on: new marks join the selected note".into()
+                        } else {
+                            "Merge highlights is off".into()
+                        },
+                        false,
+                    ));
+                }
+                Button::Export => self.export_markdown(),
+                // The wheel opens its sticker rings itself.
+                Button::Stickers => {}
+                Button::Menu => {
+                    self.menu_at = if self.menu_at.is_some() {
+                        None
+                    } else {
+                        Some(out.menu_anchor)
+                    };
+                }
+            },
+        }
+        if save {
+            self.save_settings();
+        }
+        if !hidden {
+            self.wheel_menu(ui.ctx(), out.center);
+        }
+    }
+
+    /// The menu from the wheel's ☰ button: files, export and options.
+    fn wheel_menu(&mut self, ctx: &egui::Context, wheel_center: Pos2) {
+        let Some(anchor) = self.menu_at else {
+            return;
+        };
+        // Open the menu on the side of the wheel with more room.
+        let screen = ctx.content_rect();
+        let to_right = wheel_center.x < screen.center().x;
+        let (pivot, pos) = if to_right {
+            (
+                Align2::LEFT_CENTER,
+                Pos2::new(wheel_center.x + wheel::RING_R + 12.0, anchor.y),
+            )
+        } else {
+            (
+                Align2::RIGHT_CENTER,
+                Pos2::new(anchor.x - wheel::BUTTON_R - 8.0, anchor.y),
+            )
+        };
+        let current = self.doc.as_ref().map(|d| d.doc_id.clone());
+        let has_doc = self.doc.is_some();
+        let mut close = false;
+        let (mut do_open, mut do_save, mut do_export) = (false, false, false);
+        let mut settings_changed = false;
+        let area = egui::Area::new(Id::unique("wheel-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .pivot(pivot)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(240.0);
+                    if ui.button("Open PDF…").clicked() {
+                        do_open = true;
+                    }
+                    ui.add_enabled_ui(has_doc, |ui| {
+                        if ui
+                            .button("Save PDF with your marks…")
+                            .on_hover_text(
+                                "A copy that shows your highlights, lines, text boxes and \
+                                 sticky notes in any PDF app",
+                            )
+                            .clicked()
+                        {
+                            do_save = true;
+                        }
+                        if ui.button("Export notes as Markdown…").clicked() {
+                            do_export = true;
+                        }
+                    });
+                    ui.separator();
+                    ui.weak("Recent PDFs");
+                    if self.recent.is_empty() {
+                        ui.weak("None yet");
+                    }
+                    for r in self.recent.clone() {
+                        let is_current = current.as_deref() == Some(r.doc_id.as_str());
+                        let resp = ui
+                            .add(egui::Button::selectable(is_current, truncate(&r.title, 60)))
+                            .on_hover_text(r.path.display().to_string());
+                        if resp.clicked() {
+                            if !is_current {
+                                self.pending_open = Some(r.path.clone());
+                            }
+                            close = true;
+                        }
+                    }
+                    ui.separator();
+                    settings_changed |= ui
+                        .checkbox(&mut self.settings.merge, "Merge highlights")
+                        .on_hover_text(
+                            "On: new marks of the same colour and style are added to the \
+                             selected (or newest) note instead of starting a new one.",
+                        )
+                        .changed();
+                    settings_changed |= ui
+                        .checkbox(&mut self.settings.notes_visible, "Show notes panel")
+                        .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("Theme");
+                        for t in glass::ThemeName::ALL {
+                            if ui
+                                .selectable_value(&mut self.settings.theme, t, t.label())
+                                .changed()
+                            {
+                                glass::install(ui.ctx(), t);
+                                settings_changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Background");
+                        if ui
+                            .button("Picture…")
+                            .on_hover_text("Use your own picture behind everything")
+                            .clicked()
+                        {
+                            self.pick_background();
+                            settings_changed = true;
+                        }
+                        if self.settings.background.is_some() && ui.button("Theme's own").clicked()
+                        {
+                            self.settings.background = None;
+                            self.background = None;
+                            settings_changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Mode");
+                        for a in store::Appearance::ALL {
+                            if ui
+                                .selectable_value(&mut self.settings.appearance, a, a.label())
+                                .changed()
+                            {
+                                ui.ctx().set_theme(a.theme());
+                                settings_changed = true;
+                            }
+                        }
+                    });
+                });
             });
+        if settings_changed {
+            self.save_settings();
+        }
+        if do_open || do_save || do_export {
+            close = true;
+        }
+        // A press on the wheel is left to the wheel (its menu button toggles
+        // the menu); a press anywhere else closes it.
+        let on_wheel = |p: Pos2| p.distance(wheel_center) <= wheel::reach(true, false);
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p) && !on_wheel(p))
         });
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+        if close || esc || clicked_outside {
+            self.menu_at = None;
+        }
+        if do_open {
+            self.pick_and_open();
+        }
+        if do_save {
+            self.save_pdf_with_marks();
+        }
+        if do_export {
+            self.export_markdown();
+        }
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             if let Some(doc) = &self.doc {
+                ui.label(glass::title(&truncate(&doc.title, 60), 14.0))
+                    .on_hover_text(&doc.title);
+                ui.separator();
                 ui.weak(format!(
                     "Page {} of {}",
                     doc.current_page + 1,
@@ -384,6 +1728,8 @@ impl MarkitApp {
                         "s"
                     }
                 ));
+                ui.separator();
+                ui.weak(self.settings.tool.label());
                 ui.separator();
             }
             let saving = self.doc.as_ref().is_some_and(|d| d.dirty_since.is_some());
@@ -416,23 +1762,19 @@ impl MarkitApp {
                 ui.weak(err);
                 return;
             }
-            ui.label(
-                RichText::new("Open a PDF to start highlighting")
-                    .size(20.0)
-                    .strong(),
-            );
+            ui.label(glass::title("Open a PDF to start highlighting", 20.0));
             ui.add_space(6.0);
             ui.weak("Or drop a PDF onto this window.");
             ui.add_space(12.0);
             let open =
                 egui::Button::new(RichText::new("Open PDF…").color(Color32::WHITE).size(15.0))
-                    .fill(Color32::from_rgb(0x25, 0x63, 0xeb));
+                    .fill(BLUE);
             if ui.add(open).clicked() {
                 self.pick_and_open();
             }
             if !self.recent.is_empty() {
                 ui.add_space(24.0);
-                ui.label(RichText::new("Recent").strong());
+                ui.label(glass::title("Recent", 14.0));
                 for r in self.recent.clone() {
                     if ui
                         .link(truncate(&r.title, 70))
@@ -448,47 +1790,186 @@ impl MarkitApp {
 }
 
 impl eframe::App for MarkitApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(p) = self.pending_open.take() {
             self.open_path(&p);
         }
+        if let Some(next) = self.diagram_tick(&ctx) {
+            self.open_diagram(&ctx, frame.embedded_views(), next);
+        }
         self.handle_input(&ctx);
 
-        egui::Panel::top("toolbar")
-            .exact_size(44.0)
-            .show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("footer")
-            .exact_size(26.0)
-            .show(ui, |ui| self.footer(ui));
-
-        if self.doc.is_some() {
-            egui::Panel::right("notes")
-                .resizable(true)
-                .default_size(340.0)
-                .min_size(240.0)
-                .show(ui, |ui| {
-                    if let Some(doc) = &mut self.doc {
-                        notes_panel(ui, doc);
-                    }
-                });
+        let title = match &self.doc {
+            Some(d) => format!("{} – MarkitPDF", d.title),
+            None => "MarkitPDF".into(),
+        };
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
         }
 
-        let page_bg = if ctx.global_style().visuals.dark_mode {
-            Color32::from_gray(40)
-        } else {
-            Color32::from_gray(228)
+        // Everything floats on a soft wash of colour, as panes of glass.
+        let dark = ctx.global_style().visuals.dark_mode;
+        glass::set_current(self.settings.theme, dark);
+        if !self.paint_background(ui) {
+            glass::backdrop(ui.painter(), ui.max_rect(), dark);
+        }
+        let inset = glass::INSET;
+        egui::Panel::bottom("footer")
+            .exact_size(32.0 + inset as f32)
+            .frame(glass::panel_frame(
+                dark,
+                Margin {
+                    left: inset,
+                    right: inset,
+                    top: 0,
+                    bottom: inset,
+                },
+                Margin::symmetric(14, 0),
+            ))
+            .show(ui, |ui| self.footer(ui));
+
+        let mut notes_request = None;
+        let mut notes_rect = None;
+        let mut settings_dirty = false;
+        let diagram_note = self.diagram.as_ref().map(|e| e.note_id.clone());
+        if self.doc.is_some() && self.settings.notes_visible {
+            let panel = egui::Panel::right("notes")
+                .resizable(true)
+                .default_size(360.0)
+                .min_size(260.0)
+                .frame(glass::panel_frame(
+                    dark,
+                    Margin {
+                        left: 0,
+                        right: inset,
+                        top: inset,
+                        bottom: inset,
+                    },
+                    Margin::symmetric(12, 6),
+                ))
+                .show(ui, |ui| {
+                    glass::sheen(
+                        ui.painter(),
+                        ui.max_rect().expand2(Vec2::new(12.0, 6.0)),
+                        glass::radius() as f32,
+                        dark,
+                    );
+                    if let Some(doc) = &mut self.doc {
+                        let mut fmt = (self.settings.note_font.clone(), self.settings.note_size);
+                        notes_request = notes_panel(ui, doc, &mut fmt, diagram_note.as_deref());
+                        if fmt != (self.settings.note_font.clone(), self.settings.note_size) {
+                            (self.settings.note_font, self.settings.note_size) = fmt;
+                            settings_dirty = true;
+                        }
+                    }
+                });
+            notes_rect = Some(panel.response.rect);
+        }
+        if settings_dirty {
+            self.save_settings();
+        }
+        match notes_request {
+            Some(NotesRequest::Screenshot(id)) => self.start_screenshot_for(Some(id)),
+            Some(NotesRequest::SavePicture(name)) => self.save_picture_as(&name),
+            Some(NotesRequest::Diagram(id)) => {
+                self.open_diagram(&ctx, frame.embedded_views(), id);
+            }
+            Some(NotesRequest::RemoveDiagram(id)) => self.remove_diagram(&id),
+            Some(NotesRequest::ExportMarkdown) => self.export_markdown(),
+            Some(NotesRequest::SavePdf) => self.save_pdf_with_marks(),
+            None => {}
+        }
+
+        self.diagram_panel(ui);
+
+        // On a Mac the window's title bar is see-through (the traffic
+        // lights sit over the backdrop), so pages start below it.
+        let top = if cfg!(target_os = "macos") { 28 } else { 0 };
+        let mut snipped = None;
+        let tools = PageTools {
+            zoom: self.zoom,
+            merge: self.settings.merge,
+            ink: self.settings.ink,
+            tool: self.settings.tool,
+            hide_overlays: !matches!(self.shot, Shot::Idle),
         };
         egui::CentralPanel::default_margins()
-            .frame(egui::Frame::NONE.fill(page_bg))
+            .frame(egui::Frame::NONE.inner_margin(Margin {
+                top,
+                ..Margin::ZERO
+            }))
             .show(ui, |ui| {
-                let (zoom, join) = (self.zoom, self.join);
                 if let Some(doc) = &mut self.doc {
-                    pages_view(ui, doc, zoom, join);
+                    snipped = pages_view(ui, doc, &tools);
                 } else {
                     self.empty_state(ui);
                 }
             });
+        if let Some(snip) = snipped {
+            self.status = None;
+            self.shot = Shot::Hide(snip);
+        }
+
+        // On top of everything else, and movable.
+        self.tool_wheel(ui);
+        self.sticker_tray(ui.ctx());
+
+        // Right-click (or a two-finger tap) anywhere brings the wheel to the
+        // pointer, or folds it if it is open. Not when that click opened a
+        // menu of its own (a picture's menu, say).
+        let right = ctx.input(|i| {
+            i.pointer
+                .button_clicked(egui::PointerButton::Secondary)
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        // A double-click does the same (on the wheel too), except in the
+        // notes panel or while typing.
+        let double = ctx.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        let double = double
+            .filter(|p| !notes_rect.is_some_and(|r| r.contains(*p)) && !ctx.text_edit_focused());
+        if let Some(at) = right.or(double)
+            && !egui::Popup::is_any_open(&ctx)
+            && matches!(self.shot, Shot::Idle)
+        {
+            self.wheel.summon_or_close(at);
+            self.menu_at = None;
+            self.save_settings();
+        }
+
+        // Screenshot: hide overlays, capture the next frame, then crop.
+        match std::mem::replace(&mut self.shot, Shot::Idle) {
+            Shot::Idle => {}
+            Shot::Hide(snip) => {
+                let slot = Arc::new(Mutex::new(None));
+                let (s, c) = (slot.clone(), ctx.clone());
+                ctx.request_screenshot(move |img| {
+                    if let Ok(mut g) = s.lock() {
+                        *g = Some(img);
+                    }
+                    c.request_repaint();
+                });
+                ctx.request_repaint();
+                self.shot = Shot::Waiting(snip, slot);
+            }
+            Shot::Waiting(snip, slot) => {
+                let img = slot.lock().ok().and_then(|mut g| g.take());
+                match img {
+                    Some(img) => self.finish_screenshot(&ctx, &img, snip),
+                    None => {
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                        self.shot = Shot::Waiting(snip, slot);
+                    }
+                }
+            }
+        }
 
         // Autosave shortly after the last change.
         if let Some(since) = self.doc.as_ref().and_then(|d| d.dirty_since) {
@@ -505,16 +1986,77 @@ impl eframe::App for MarkitApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+        }
+        self.close_diagram_now();
         self.save_now();
+    }
+
+    /// Moves the diagram editor's web view to where the panel put it.
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if let Some(ed) = &mut self.diagram {
+            let view = output
+                .platform_output
+                .embedded_views
+                .iter()
+                .find(|v| v.id == diagram::view_id())
+                .map(|v| v.visible);
+            ed.place(view, ctx.pixels_per_point());
+        }
     }
 }
 
 // ----- pages ---------------------------------------------------------------
 
-fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
+/// What the pages need to know about the wheel.
+struct PageTools {
+    zoom: f32,
+    merge: bool,
+    ink: Ink,
+    tool: Tool,
+    /// A screenshot is being taken: draw no selection boxes or editors.
+    hide_overlays: bool,
+}
+
+/// The style a text tool marks with (other tools highlight from the popup).
+fn text_style(tool: Tool) -> Style {
+    match tool {
+        Tool::Underline => Style::Underline,
+        Tool::Wavy => Style::Wavy,
+        _ => Style::Highlight,
+    }
+}
+
+/// Tools that select text: the cursor, and the ones that mark it.
+fn is_text_tool(tool: Tool) -> bool {
+    matches!(
+        tool,
+        Tool::Cursor | Tool::Highlight | Tool::Underline | Tool::Wavy
+    )
+}
+
+/// Points of a wavy line along `y` from `x0` to `x1`.
+fn wavy_points(x0: f32, x1: f32, y: f32, amp: f32, wavelength: f32) -> Vec<Pos2> {
+    let steps = (((x1 - x0) / wavelength) * 8.0).ceil().max(2.0) as usize;
+    (0..=steps)
+        .map(|k| {
+            let x = x0 + (x1 - x0) * k as f32 / steps as f32;
+            let phase = (x - x0) / wavelength * std::f32::consts::TAU;
+            Pos2::new(x, y + phase.sin() * amp)
+        })
+        .collect()
+}
+
+/// Draws the pages and handles everything done on them. Returns the screen
+/// rect of a finished screenshot box.
+fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option<Snipped> {
     let ctx = ui.ctx().clone();
+    let zoom = tools.zoom;
     let scale = zoom * BASE_SCALE;
     let ppp = ctx.pixels_per_point();
+    let tool = tools.tool;
+    let mut snipped = None;
 
     // Layout: pages stacked vertically and centred.
     let sizes: Vec<Vec2> = doc
@@ -541,18 +2083,43 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
     }
 
     // Keyboard shortcuts that act on the selection.
-    let (copy, escape, number) = ctx.input_mut(|i| {
+    let (copy, escape, number, enter) = ctx.input_mut(|i| {
         let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
-        let esc = i.consume_key(egui::Modifiers::NONE, Key::Escape);
+        let esc = i.key_pressed(Key::Escape);
         let num = [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
             .iter()
             .position(|k| i.key_pressed(*k) && i.modifiers.is_none());
-        (copy, esc, num)
+        let enter = i.key_pressed(Key::Enter) && i.modifiers.is_none();
+        (copy, esc, num, enter)
     });
     let typing = ctx.text_edit_focused();
     if escape {
+        doc.placing = None;
         doc.selection = None;
         doc.popup_at = None;
+        doc.snip = None;
+        doc.finish_editing();
+    }
+    if doc.selection.is_none() && !typing {
+        if copy && let Some(t) = &doc.last_text {
+            ctx.copy_text(t.clone());
+        }
+        // 1–4 right after marking (or with a note selected) changes its
+        // priority.
+        if let Some(n) = number
+            && let Some(id) = doc.active.clone()
+        {
+            let before = doc.state.clone();
+            let ink: Ink = Priority::ALL[n].into();
+            if let Some(ex) = doc.state.find_mut(&id)
+                && ex.ink() != ink
+            {
+                ex.set_ink(ink);
+                ex.updated_at = model::now_string();
+                push_undo(&mut doc.undo, &mut doc.redo, before);
+                doc.mark_dirty();
+            }
+        }
     }
     if let Some(sel) = doc.selection {
         if copy && !typing {
@@ -563,24 +2130,37 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
         if let Some(n) = number
             && !typing
         {
-            add_highlight(doc, Priority::ALL[n], join);
+            add_highlight(doc, Priority::ALL[n].into(), text_style(tool), tools.merge);
+        } else if enter && !typing {
+            // Enter marks in the colour chosen on the wheel.
+            add_highlight(doc, tools.ink, text_style(tool), tools.merge);
         }
     }
 
     let mut rendered_this_frame = 0;
+    let mut sticky_editor: Option<(String, Pos2)> = None;
     let out = area.show_viewport(ui, |ui, viewport| {
         ui.set_min_size(Vec2::new(content_w, content_h));
         let origin = ui.max_rect().min;
         let visible = viewport.expand(400.0);
 
-        // Track the page in the middle of the view for the footer.
-        let mid = viewport.center().y;
+        // Track the page in the middle of the view for the footer, and the
+        // point there for Paste.
+        let mid = viewport.center();
         if let Some(p) = tops
             .iter()
             .zip(&sizes)
-            .position(|(t, s)| mid >= *t && mid <= t + s.y + PAGE_GAP)
+            .position(|(t, s)| mid.y >= *t && mid.y <= t + s.y + PAGE_GAP)
         {
             doc.current_page = p;
+            let left = (content_w - sizes[p].x) / 2.0;
+            doc.view_center = Some((
+                p,
+                [
+                    ((mid.x - left) / scale).clamp(0.0, doc.pdf.page_sizes[p].0),
+                    ((mid.y - tops[p]) / scale).clamp(0.0, doc.pdf.page_sizes[p].1),
+                ],
+            ));
         }
 
         for (i, (&top, &size)) in tops.iter().zip(&sizes).enumerate() {
@@ -589,14 +2169,20 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
                 continue;
             }
             let rect = local.translate(origin.to_vec2());
-            let painter = ui.painter_at(rect.expand(4.0));
+            let painter = ui.painter_at(rect.expand(8.0));
 
-            // Shadow and white paper.
-            painter.rect_filled(
-                rect.translate(Vec2::new(0.0, 2.0)),
-                2.0,
-                Color32::from_black_alpha(40),
-            );
+            // Shadow and white paper (a comic panel in Shōnen Burst: an
+            // ink border and a solid shadow).
+            if glass::comic() {
+                painter.rect_filled(rect.translate(Vec2::new(6.0, 6.0)), 0.0, glass::INK);
+                painter.rect_filled(rect.expand(2.5), 0.0, glass::INK);
+            } else {
+                painter.rect_filled(
+                    rect.translate(Vec2::new(0.0, 2.0)),
+                    2.0,
+                    Color32::from_black_alpha(40),
+                );
+            }
             painter.rect_filled(rect, 0.0, Color32::WHITE);
 
             // Page image, rendered at screen resolution (re-rendered when zoom changes a lot).
@@ -641,9 +2227,14 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
             if let Some(t) = doc.textures.get_mut(&i) {
                 let px_per_pt = t.width_px as f32 / doc.pdf.page_sizes[i].0;
                 let mut hls = Vec::new();
-                for ex in &doc.state.excerpts {
+                for ex in doc
+                    .state
+                    .excerpts
+                    .iter()
+                    .filter(|e| e.style == Style::Highlight)
+                {
                     let rgb =
-                        highlight_rgb(ex.priority, doc.active.as_deref() == Some(ex.id.as_str()));
+                        highlight_rgb(ex.ink(), doc.active.as_deref() == Some(ex.id.as_str()));
                     for seg in ex.segments.iter().filter(|s| s.page == i) {
                         for r in &seg.rects {
                             hls.push(PixelHighlight {
@@ -690,9 +2281,291 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
                     Vec2::new(r.w, r.h) * scale,
                 )
             };
+            let pt_to_screen = |p: [f32; 2]| rect.min + Vec2::new(p[0], p[1]) * scale;
+
+            // Underlines and wavy underlines, drawn over the page.
+            for ex in doc
+                .state
+                .excerpts
+                .iter()
+                .filter(|e| e.style != Style::Highlight)
+            {
+                let active = doc.active.as_deref() == Some(ex.id.as_str());
+                let col = rgb(ex.ink().accent_rgb());
+                for seg in ex.segments.iter().filter(|s| s.page == i) {
+                    for r in &seg.rects {
+                        let sr = to_screen(r);
+                        let thick =
+                            (r.h * 0.07 * scale).clamp(1.0, 4.0) * if active { 1.6 } else { 1.0 };
+                        let y = sr.bottom() - sr.height() * 0.06;
+                        if ex.style == Style::Area {
+                            // A box with a light tint of the colour.
+                            let fill = ex.ink().fill_rgb();
+                            painter.rect(
+                                sr,
+                                2.0,
+                                Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], 40),
+                                Stroke::new(if active { 2.5 } else { 1.5 }, col),
+                                egui::StrokeKind::Outside,
+                            );
+                        } else if ex.style == Style::Underline {
+                            painter.line_segment(
+                                [Pos2::new(sr.left(), y), Pos2::new(sr.right(), y)],
+                                Stroke::new(thick, col),
+                            );
+                        } else {
+                            let amp = (sr.height() * 0.09).max(1.2);
+                            let wl = (sr.height() * 0.45).max(4.0);
+                            painter.add(Shape::line(
+                                wavy_points(sr.left(), sr.right(), y, amp, wl),
+                                Stroke::new(thick, col),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // Pen strokes, text boxes and sticky notes.
+            for idx in 0..doc.state.marks.len() {
+                if doc.state.marks[idx].page != i {
+                    continue;
+                }
+                let mark_id = doc.state.marks[idx].id.clone();
+                let editing = doc.editing.as_deref() == Some(mark_id.as_str());
+                let colour = rgb(doc.state.marks[idx].colour);
+                let mut new_colour = None;
+                match &mut doc.state.marks[idx].kind {
+                    MarkKind::Ink { points, width } => {
+                        let pts: Vec<Pos2> = model::smooth_points(points)
+                            .into_iter()
+                            .map(pt_to_screen)
+                            .collect();
+                        let w = (*width * scale).max(1.0);
+                        if pts.len() == 1 {
+                            painter.circle_filled(pts[0], w / 2.0, colour);
+                        } else {
+                            painter.add(Shape::line(pts, Stroke::new(w, colour)));
+                        }
+                    }
+                    MarkKind::TextBox {
+                        rect: r,
+                        text,
+                        font_size,
+                        font,
+                        border,
+                        fill,
+                    } => {
+                        let sr = to_screen(r);
+                        let look =
+                            |hide_marks: bool, font: &rich::NoteFont, size: f32| rich::Look {
+                                font: font.clone(),
+                                size: size * scale,
+                                text: colour,
+                                strong: colour,
+                                faint: colour.gamma_multiply(0.45),
+                                accent: colour,
+                                highlight: Color32::from_rgba_unmultiplied(255, 214, 0, 120),
+                                hide_marks,
+                            };
+                        let paint_box =
+                            |painter: &egui::Painter,
+                             rr: Rect,
+                             border: bool,
+                             fill: Option<[u8; 4]>| {
+                                let bx = rr.expand(3.0 * scale.max(0.5));
+                                if let Some([fr, fg, fb, fa]) = fill {
+                                    painter.rect_filled(
+                                        bx,
+                                        2.0,
+                                        Color32::from_rgba_unmultiplied(fr, fg, fb, fa),
+                                    );
+                                }
+                                if border {
+                                    painter.rect_stroke(
+                                        bx,
+                                        2.0,
+                                        Stroke::new((1.0 * scale).max(1.0), colour),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            };
+                        if editing && !tools.hide_overlays {
+                            let te_id = Id::unique(("text-box", mark_id.as_str()));
+                            // Formatting bar above the box.
+                            let mut bar_sel = None;
+                            let mut picked = colour;
+                            let mut changed = false;
+                            egui::Area::new(Id::unique(("text-box-bar", mark_id.as_str())))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(sr.left_top() - Vec2::new(4.0, 8.0))
+                                .pivot(egui::Align2::LEFT_BOTTOM)
+                                .constrain(true)
+                                .show(&ctx, |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.set_max_width(430.0);
+                                        let (f0, s0) = (font.clone(), *font_size);
+                                        bar_sel = format_bar(
+                                            ui,
+                                            &mark_id,
+                                            text,
+                                            te_id,
+                                            font,
+                                            font_size,
+                                            &TEXT_SIZES,
+                                        );
+                                        changed |=
+                                            bar_sel.is_some() || f0 != *font || s0 != *font_size;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
+                                            ui.label("Text");
+                                            let mut c = [picked.r(), picked.g(), picked.b()];
+                                            if egui::color_picker::color_edit_button_srgb(
+                                                ui, &mut c,
+                                            )
+                                            .on_hover_text("Text colour")
+                                            .changed()
+                                            {
+                                                picked = Color32::from_rgb(c[0], c[1], c[2]);
+                                                changed = true;
+                                            }
+                                            ui.separator();
+                                            let mut has_fill = fill.is_some();
+                                            if ui.checkbox(&mut has_fill, "Background").changed() {
+                                                *fill = has_fill.then_some([255, 246, 190, 255]);
+                                                changed = true;
+                                            }
+                                            if let Some([fr, fg, fb, fa]) = fill {
+                                                let mut c = Color32::from_rgba_unmultiplied(
+                                                    *fr, *fg, *fb, *fa,
+                                                );
+                                                if egui::color_picker::color_edit_button_srgba(
+                                                    ui,
+                                                    &mut c,
+                                                    egui::color_picker::Alpha::OnlyBlend,
+                                                )
+                                                .on_hover_text("Background colour")
+                                                .changed()
+                                                {
+                                                    *fill = Some(c.to_srgba_unmultiplied());
+                                                    changed = true;
+                                                }
+                                            }
+                                            ui.separator();
+                                            changed |= ui.checkbox(border, "Border").changed();
+                                        });
+                                    });
+                                });
+                            if picked != colour {
+                                new_colour = Some([picked.r(), picked.g(), picked.b()]);
+                            }
+                            if changed {
+                                doc.dirty_since.get_or_insert_with(Instant::now);
+                            }
+                            paint_box(&painter, sr, *border, *fill);
+                            let lk = look(false, font, *font_size);
+                            let mut layouter =
+                                |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                    let mut job = rich::layout(buf.as_str(), &lk);
+                                    job.wrap.max_width = wrap;
+                                    ui.fonts_mut(|f| f.layout_job(job))
+                                };
+                            let edit = TextEdit::multiline(text)
+                                .id(te_id)
+                                .font(FontId::new(*font_size * scale, font.family(false)))
+                                .text_color(colour)
+                                .frame(egui::Frame::NONE)
+                                .margin(Margin::ZERO)
+                                .desired_width(sr.width())
+                                .desired_rows(1)
+                                .layouter(&mut layouter)
+                                .hint_text("Type here…");
+                            let er = ui.put(
+                                Rect::from_min_size(
+                                    sr.min,
+                                    Vec2::new(sr.width(), sr.height().max(10.0)),
+                                ),
+                                edit,
+                            );
+                            if doc.focus_editor {
+                                er.request_focus();
+                                doc.focus_editor = false;
+                            }
+                            if let Some((x, y)) = bar_sel {
+                                let mut st = egui::text_edit::TextEditState::load(&ctx, te_id)
+                                    .unwrap_or_default();
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(x),
+                                    egui::text::CCursor::new(y),
+                                )));
+                                st.store(&ctx, te_id);
+                                ctx.memory_mut(|m| m.request_focus(te_id));
+                            }
+                            if er.changed() {
+                                doc.dirty_since.get_or_insert_with(Instant::now);
+                            }
+                            r.h = (er.rect.height() / scale).max(*font_size * 1.2);
+                            painter.rect_stroke(
+                                to_screen(r).expand(6.0),
+                                4.0,
+                                Stroke::new(1.0, BLUE),
+                                egui::StrokeKind::Outside,
+                            );
+                        } else {
+                            let mut job = rich::layout(text, &look(true, font, *font_size));
+                            job.wrap.max_width = sr.width();
+                            let galley = painter.layout_job(job);
+                            r.h = (galley.size().y / scale).max(*font_size * 1.2);
+                            paint_box(&painter, to_screen(r), *border, *fill);
+                            painter.galley(sr.min, galley, colour);
+                            if tool == Tool::TextBox && !tools.hide_overlays {
+                                painter.rect_stroke(
+                                    to_screen(r).expand(6.0),
+                                    4.0,
+                                    Stroke::new(1.0, Color32::from_gray(190)),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
+                        }
+                    }
+                    MarkKind::Sticker { rect: r, art } => {
+                        crate::stickers::paint(&painter, art, to_screen(r), 1.0);
+                    }
+                    MarkKind::Sticky { x, y, .. } => {
+                        let sr = to_screen(&PageRect {
+                            x: *x,
+                            y: *y,
+                            w: STICKY_SIZE,
+                            h: STICKY_SIZE,
+                        });
+                        paint_sticky(&painter, sr, colour, editing && !tools.hide_overlays);
+                        if editing {
+                            sticky_editor = Some((mark_id.clone(), sr.right_top()));
+                        }
+                    }
+                }
+                if let Some(c) = new_colour {
+                    doc.state.marks[idx].colour = c;
+                }
+            }
+            // The stroke being drawn right now.
+            if let Some((p, pts)) = &doc.stroke
+                && *p == i
+            {
+                let col = rgb(tools.ink.accent_rgb());
+                let spts: Vec<Pos2> = model::smooth_points(pts)
+                    .into_iter()
+                    .map(pt_to_screen)
+                    .collect();
+                painter.add(Shape::line(
+                    spts,
+                    Stroke::new((PEN_WIDTH * scale).max(1.0), col),
+                ));
+            }
 
             // Current selection.
-            if let Some(sel) = doc.selection.filter(|s| s.page == i) {
+            if let Some(sel) = doc.selection.filter(|s| s.page == i)
+                && !tools.hide_overlays
+            {
                 let (s, e) = sel.range();
                 for r in selection::rects_for_range(doc.pdf.chars(i), s, e) {
                     painter.rect_filled(
@@ -703,59 +2576,515 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
                 }
             }
 
-            // Pointer: drag to select text, click a highlight to open its note.
+            // Pointer input on the page.
             let resp = ui.interact(rect, Id::unique(("page", i)), Sense::click_and_drag());
-            let to_page = |p: Pos2| ((p - rect.min) / scale).to_pos2();
-            if resp.hovered() && !doc.pdf.chars(i).is_empty() {
-                ctx.set_cursor_icon(egui::CursorIcon::Text);
-            }
-            // A drag is only recognised after the pointer has moved a little,
-            // so start the selection where the button went down.
-            if resp.drag_started()
-                && let Some(p) = ctx
-                    .input(|i| i.pointer.press_origin())
-                    .or(resp.interact_pointer_pos())
+            let to_page = |p: Pos2| {
+                let v = (p - rect.min) / scale;
+                [v.x, v.y]
+            };
+            let press = ctx
+                .input(|inp| inp.pointer.press_origin())
+                .or(resp.interact_pointer_pos());
+            // (id, is a pen stroke) of the mark under the pointer.
+            let hover_mark = resp
+                .hover_pos()
+                .and_then(|p| {
+                    let pp = to_page(p);
+                    doc.state.hit_mark(i, pp[0], pp[1], 3.0)
+                })
+                .map(|m| (m.id.clone(), matches!(m.kind, MarkKind::Ink { .. })));
+
+            // Placing a sticker picked on the wheel or in the tray: it
+            // follows the pointer, and a click sticks it down (Shift-click
+            // to place more of the same).
+            if let Some(art) = doc.placing.clone()
+                && doc.snip.is_none()
             {
-                let pp = to_page(p);
-                doc.popup_at = None;
-                doc.selection =
-                    selection::hit_char(doc.pdf.chars(i), pp.x, pp.y, 24.0).map(|c| Selection {
+                let (w, h) = crate::stickers::default_size(&art);
+                if let Some(hp) = resp.hover_pos() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    let ghost = Rect::from_center_size(hp, Vec2::new(w, h) * scale);
+                    crate::stickers::paint(&painter, &art, ghost, 0.65);
+                }
+                if resp.clicked()
+                    && let Some(p) = resp.interact_pointer_pos()
+                {
+                    let pp = to_page(p);
+                    doc.finish_editing();
+                    doc.checkpoint();
+                    doc.state.marks.push(Mark {
+                        id: model::new_id(),
                         page: i,
-                        anchor: c,
-                        head: c,
+                        colour: [0, 0, 0],
+                        kind: MarkKind::Sticker {
+                            rect: PageRect {
+                                x: pp[0] - w / 2.0,
+                                y: pp[1] - h / 2.0,
+                                w,
+                                h,
+                            },
+                            art,
+                        },
+                        created_at: model::now_string(),
                     });
-            }
-            if resp.dragged()
-                && let (Some(p), Some(sel)) = (resp.interact_pointer_pos(), doc.selection.as_mut())
-                && sel.page == i
-            {
-                let pp = to_page(p);
-                if let Some(c) = selection::hit_char(doc.pdf.chars(i), pp.x, pp.y, f32::INFINITY) {
-                    sel.head = c;
+                    doc.mark_dirty();
+                    if !ctx.input(|inp| inp.modifiers.shift) {
+                        doc.placing = None;
+                    }
                 }
-                // Keep scrolling while dragging near the edge of the view.
-                ui.scroll_to_rect(Rect::from_center_size(p, Vec2::splat(40.0)), None);
+                continue;
             }
-            if resp.drag_stopped()
-                && let (Some(sel), Some(p)) = (doc.selection, resp.interact_pointer_pos())
-            {
-                let (s, e) = sel.range();
-                if selection::text_for_range(doc.pdf.chars(i), s, e).is_empty() {
-                    doc.selection = None;
-                } else {
-                    doc.popup_at = Some(p + Vec2::new(0.0, 12.0));
+
+            // Stickers on the page: drag to move, drag the corner dot to
+            // resize (with any tool but the pen and eraser).
+            if doc.snip.is_none() && !matches!(tool, Tool::Eraser | Tool::Pen) {
+                const HANDLE: f32 = 9.0;
+                let slop = HANDLE / scale;
+                let sticker_at = |state: &DocState, pp: [f32; 2]| {
+                    state.marks.iter().rev().find_map(|m| match &m.kind {
+                        MarkKind::Sticker { rect: r, .. } if m.hit(i, pp[0], pp[1], slop) => {
+                            Some((m.id.clone(), *r))
+                        }
+                        _ => None,
+                    })
+                };
+                let is_sticker = |state: &DocState, id: &str| {
+                    state
+                        .marks
+                        .iter()
+                        .any(|m| m.id == id && matches!(m.kind, MarkKind::Sticker { .. }))
+                };
+                if let Some(id) = doc.resizing.clone() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                    if resp.dragged()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        if let Some(m) = doc.state.find_mark_mut(&id)
+                            && let MarkKind::Sticker { rect: r, art } = &mut m.kind
+                        {
+                            let a = crate::stickers::aspect(art);
+                            let w = (pp[0] - r.x).max((pp[1] - r.y) * a).clamp(12.0, 600.0);
+                            r.w = w;
+                            r.h = w / a;
+                        }
+                        doc.mark_dirty();
+                    }
+                    if resp.drag_stopped() || !ctx.input(|inp| inp.pointer.primary_down()) {
+                        doc.resizing = None;
+                    }
+                    continue;
+                }
+                if let Some((id, grab)) = doc.moving.clone()
+                    && is_sticker(&doc.state, &id)
+                {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    if resp.dragged()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        let (pw, ph) = doc.pdf.page_sizes[i];
+                        if let Some(m) = doc.state.find_mark_mut(&id)
+                            && let MarkKind::Sticker { rect: r, .. } = &mut m.kind
+                        {
+                            r.x = (pp[0] - grab[0]).clamp(-r.w * 0.5, pw - r.w * 0.5);
+                            r.y = (pp[1] - grab[1]).clamp(-r.h * 0.5, ph - r.h * 0.5);
+                        }
+                        doc.mark_dirty();
+                    }
+                    if resp.drag_stopped() || !ctx.input(|inp| inp.pointer.primary_down()) {
+                        doc.moving = None;
+                    }
+                    continue;
+                }
+                let hover = resp
+                    .hover_pos()
+                    .and_then(|p| sticker_at(&doc.state, to_page(p)).map(|s| (p, s)));
+                if let Some((p, (_, r))) = &hover {
+                    let sr = to_screen(r);
+                    let near = p.distance(sr.right_bottom()) <= HANDLE;
+                    if !tools.hide_overlays {
+                        let blue = Color32::from_rgb(0x1d, 0x6f, 0xf2);
+                        painter.rect_stroke(
+                            sr.expand(2.0),
+                            4.0,
+                            Stroke::new(1.0, blue.gamma_multiply(0.7)),
+                            egui::StrokeKind::Outside,
+                        );
+                        painter.circle(
+                            sr.right_bottom(),
+                            if near { 6.0 } else { 4.5 },
+                            Color32::WHITE,
+                            Stroke::new(1.5, blue),
+                        );
+                    }
+                    ctx.set_cursor_icon(if near {
+                        egui::CursorIcon::ResizeNwSe
+                    } else {
+                        egui::CursorIcon::Grab
+                    });
+                }
+                if resp.drag_started()
+                    && let Some(p) = press
+                    && let Some((id, r)) = sticker_at(&doc.state, to_page(p))
+                {
+                    doc.finish_editing();
+                    doc.checkpoint();
+                    if p.distance(to_screen(&r).right_bottom()) <= HANDLE {
+                        doc.resizing = Some(id);
+                    } else {
+                        let pp = to_page(p);
+                        doc.moving = Some((id, [pp[0] - r.x, pp[1] - r.y]));
+                    }
+                    continue;
+                }
+                if hover.is_some() && (resp.clicked() || resp.hovered()) {
+                    // Over a sticker: nothing else happens here.
+                    continue;
                 }
             }
-            if resp.clicked()
-                && let Some(p) = resp.interact_pointer_pos()
-            {
-                let pp = to_page(p);
-                doc.selection = None;
-                doc.popup_at = None;
-                let hit = doc.state.hit_test(i, pp.x, pp.y).map(|e| e.id.clone());
-                doc.scroll_notes_to_active = hit.is_some();
-                doc.active = hit;
+
+            if let Some(snip) = &mut doc.snip {
+                // Screenshot: drag a box.
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
+                if resp.drag_started()
+                    && let Some(p) = press
+                {
+                    snip.drag = Some((p, p));
+                }
+                if resp.dragged()
+                    && let (Some(p), Some(d)) = (resp.interact_pointer_pos(), snip.drag.as_mut())
+                {
+                    d.1 = p;
+                }
+                if resp.drag_stopped()
+                    && let Some((a, b)) = snip.drag
+                {
+                    let r = Rect::from_two_pos(a, b);
+                    if r.width() > 4.0 && r.height() > 4.0 {
+                        // The part of the box on this page, in page points.
+                        let on_page = r.intersect(rect);
+                        let area = (on_page.width() > 2.0 && on_page.height() > 2.0).then(|| {
+                            let p0 = to_page(on_page.min);
+                            let p1 = to_page(on_page.max);
+                            (
+                                i,
+                                PageRect {
+                                    x: p0[0],
+                                    y: p0[1],
+                                    w: p1[0] - p0[0],
+                                    h: p1[1] - p0[1],
+                                },
+                            )
+                        });
+                        snipped = Some(Snipped {
+                            rect: r,
+                            area,
+                            target: snip.target.clone(),
+                        });
+                    }
+                    doc.snip = None;
+                }
+                continue;
             }
+
+            match tool {
+                Tool::Cursor | Tool::Highlight | Tool::Underline | Tool::Wavy => {
+                    if resp.hovered() {
+                        let icon = if hover_mark.as_ref().is_some_and(|(_, ink)| !ink) {
+                            egui::CursorIcon::PointingHand
+                        } else if doc.pdf.chars(i).is_empty() || tool == Tool::Cursor {
+                            // The Cursor tool keeps the arrow pointer.
+                            egui::CursorIcon::Default
+                        } else {
+                            egui::CursorIcon::Text
+                        };
+                        ctx.set_cursor_icon(icon);
+                    }
+                    // A drag is only recognised after the pointer has moved a little,
+                    // so start the selection where the button went down.
+                    if resp.drag_started()
+                        && let Some(p) = press
+                    {
+                        let pp = to_page(p);
+                        doc.finish_editing();
+                        doc.popup_at = None;
+                        doc.selection = selection::hit_char(doc.pdf.chars(i), pp[0], pp[1], 24.0)
+                            .map(|c| Selection {
+                                page: i,
+                                anchor: c,
+                                head: c,
+                            });
+                    }
+                    if resp.dragged()
+                        && let (Some(p), Some(sel)) =
+                            (resp.interact_pointer_pos(), doc.selection.as_mut())
+                        && sel.page == i
+                    {
+                        let pp = to_page(p);
+                        if let Some(c) =
+                            selection::hit_char(doc.pdf.chars(i), pp[0], pp[1], f32::INFINITY)
+                        {
+                            sel.head = c;
+                        }
+                        // Keep scrolling while dragging near the edge of the view.
+                        ui.scroll_to_rect(Rect::from_center_size(p, Vec2::splat(40.0)), None);
+                    }
+                    if resp.drag_stopped()
+                        && let (Some(sel), Some(p)) = (doc.selection, resp.interact_pointer_pos())
+                    {
+                        let _ = p;
+                        let (s, e) = sel.range();
+                        let text = selection::text_for_range(doc.pdf.chars(i), s, e);
+                        if text.trim().is_empty() {
+                            doc.selection = None;
+                        } else if tool == Tool::Cursor {
+                            // Just selected, ready to copy (or to mark by
+                            // picking a highlight tool next).
+                            doc.last_text = Some(text);
+                        } else {
+                            // Marked straight away in the wheel's colour and
+                            // style; the text stays ready to copy.
+                            doc.last_text = Some(text);
+                            add_highlight(doc, tools.ink, text_style(tool), tools.merge);
+                        }
+                    }
+                    if resp.clicked()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        doc.selection = None;
+                        doc.popup_at = None;
+                        // A text box or sticky note opens for typing.
+                        if let Some((id, false)) = hover_mark.clone() {
+                            doc.start_editing(id);
+                        } else {
+                            doc.finish_editing();
+                            let hit = doc.state.hit_test(i, pp[0], pp[1]).map(|e| e.id.clone());
+                            doc.scroll_notes_to_active = hit.is_some();
+                            doc.active = hit;
+                        }
+                    }
+                }
+                Tool::Pen => {
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
+                    if resp.drag_started()
+                        && let Some(p) = press
+                    {
+                        doc.finish_editing();
+                        doc.stroke = Some((i, vec![to_page(p)]));
+                    }
+                    if resp.dragged()
+                        && let (Some(p), Some((sp, pts))) =
+                            (resp.interact_pointer_pos(), doc.stroke.as_mut())
+                        && *sp == i
+                    {
+                        let (pw, ph) = doc.pdf.page_sizes[i];
+                        let pp = to_page(p);
+                        pts.push([pp[0].clamp(0.0, pw), pp[1].clamp(0.0, ph)]);
+                    }
+                    if resp.drag_stopped()
+                        && let Some((sp, pts)) = doc.stroke.take()
+                    {
+                        let points = model::thin_points(&pts, 0.8);
+                        if !points.is_empty() {
+                            doc.checkpoint();
+                            doc.state.marks.push(Mark {
+                                id: model::new_id(),
+                                page: sp,
+                                colour: tools.ink.accent_rgb(),
+                                kind: MarkKind::Ink {
+                                    points,
+                                    width: PEN_WIDTH,
+                                },
+                                created_at: model::now_string(),
+                            });
+                            doc.mark_dirty();
+                        }
+                    }
+                    if resp.clicked()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        // A tap draws a dot.
+                        doc.finish_editing();
+                        doc.checkpoint();
+                        doc.state.marks.push(Mark {
+                            id: model::new_id(),
+                            page: i,
+                            colour: tools.ink.accent_rgb(),
+                            kind: MarkKind::Ink {
+                                points: vec![to_page(p)],
+                                width: PEN_WIDTH,
+                            },
+                            created_at: model::now_string(),
+                        });
+                        doc.mark_dirty();
+                    }
+                }
+                Tool::TextBox | Tool::Sticky => {
+                    let want_sticky = tool == Tool::Sticky;
+                    let movable = |state: &DocState, id: &str| {
+                        state.marks.iter().any(|m| {
+                            m.id == id
+                                && matches!(
+                                    (&m.kind, want_sticky),
+                                    (MarkKind::TextBox { .. }, false)
+                                        | (MarkKind::Sticky { .. }, true)
+                                )
+                        })
+                    };
+                    let over = hover_mark
+                        .as_ref()
+                        .is_some_and(|(id, _)| movable(&doc.state, id));
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(if over {
+                            egui::CursorIcon::Grab
+                        } else if want_sticky {
+                            egui::CursorIcon::Cell
+                        } else {
+                            egui::CursorIcon::Text
+                        });
+                    }
+                    // Drag a box or note to move it.
+                    if resp.drag_started()
+                        && let Some(p) = press
+                    {
+                        let pp = to_page(p);
+                        let grabbed = doc
+                            .state
+                            .hit_mark(i, pp[0], pp[1], 3.0)
+                            .filter(|m| movable(&doc.state, &m.id))
+                            .map(|m| {
+                                let origin = match &m.kind {
+                                    MarkKind::TextBox { rect: r, .. }
+                                    | MarkKind::Sticker { rect: r, .. } => [r.x, r.y],
+                                    MarkKind::Sticky { x, y, .. } => [*x, *y],
+                                    MarkKind::Ink { .. } => [0.0, 0.0],
+                                };
+                                (m.id.clone(), [pp[0] - origin[0], pp[1] - origin[1]])
+                            });
+                        if let Some(g) = grabbed {
+                            doc.checkpoint();
+                            doc.moving = Some(g);
+                        }
+                    }
+                    if resp.dragged()
+                        && let (Some(p), Some((id, grab))) =
+                            (resp.interact_pointer_pos(), doc.moving.clone())
+                    {
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                        let pp = to_page(p);
+                        let (pw, ph) = doc.pdf.page_sizes[i];
+                        if let Some(m) = doc.state.find_mark_mut(&id) {
+                            let nx = (pp[0] - grab[0]).clamp(0.0, (pw - 10.0).max(0.0));
+                            let ny = (pp[1] - grab[1]).clamp(0.0, (ph - 10.0).max(0.0));
+                            match &mut m.kind {
+                                MarkKind::TextBox { rect: r, .. }
+                                | MarkKind::Sticker { rect: r, .. } => {
+                                    r.x = nx;
+                                    r.y = ny;
+                                }
+                                MarkKind::Sticky { x, y, .. } => {
+                                    *x = nx;
+                                    *y = ny;
+                                }
+                                MarkKind::Ink { .. } => {}
+                            }
+                        }
+                        doc.mark_dirty();
+                    }
+                    if resp.drag_stopped() {
+                        doc.moving = None;
+                    }
+                    if resp.clicked()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        if let Some((id, _)) = hover_mark.clone().filter(|(_, ink)| !ink) {
+                            // Open an existing text box or note.
+                            doc.start_editing(id);
+                        } else if doc.editing.is_some() {
+                            // A click outside just stops typing.
+                            doc.finish_editing();
+                        } else if want_sticky {
+                            doc.checkpoint();
+                            let id = model::new_id();
+                            let half = STICKY_SIZE / 2.0;
+                            doc.state.marks.push(Mark {
+                                id: id.clone(),
+                                page: i,
+                                colour: tools.ink.fill_rgb(),
+                                kind: MarkKind::Sticky {
+                                    x: pp[0] - half,
+                                    y: pp[1] - half,
+                                    text: String::new(),
+                                    font: Default::default(),
+                                    font_size: 14.0,
+                                },
+                                created_at: model::now_string(),
+                            });
+                            doc.mark_dirty();
+                            doc.editing = Some(id);
+                            doc.focus_editor = true;
+                        } else {
+                            doc.checkpoint();
+                            let at = [pp[0], pp[1] - TEXT_SIZE * 0.7];
+                            let id = doc.add_text_box(i, at, String::new(), tools.ink);
+                            doc.editing = Some(id);
+                            doc.focus_editor = true;
+                        }
+                    }
+                }
+                Tool::Eraser => {
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
+                    let slop = 4.0 / zoom;
+                    if resp.drag_started() {
+                        doc.finish_editing();
+                        doc.checkpoint();
+                        doc.erased = false;
+                        if let Some(p) = press {
+                            let pp = to_page(p);
+                            doc.erased |= doc.erase_at(i, pp[0], pp[1], slop);
+                        }
+                    }
+                    if resp.dragged()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        let pp = to_page(p);
+                        doc.erased |= doc.erase_at(i, pp[0], pp[1], slop);
+                    }
+                    if resp.drag_stopped() && !doc.erased {
+                        doc.drop_checkpoint();
+                    }
+                    if resp.clicked()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        doc.finish_editing();
+                        doc.checkpoint();
+                        let pp = to_page(p);
+                        if !doc.erase_at(i, pp[0], pp[1], slop) {
+                            doc.drop_checkpoint();
+                        }
+                    }
+                }
+            }
+        }
+
+        // Screenshot box being dragged.
+        if let Some(Snip {
+            drag: Some((a, b)), ..
+        }) = doc.snip.clone()
+        {
+            let r = Rect::from_two_pos(a, b);
+            let p = ui.painter();
+            p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(37, 99, 235, 30));
+            p.rect_stroke(r, 0.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Middle);
         }
     });
 
@@ -771,14 +3100,171 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, zoom: f32, join: bool) {
         bottom > view.start - 3000.0 && top < view.end + 3000.0
     });
 
-    selection_popup(&ctx, doc, join);
+    if !tools.hide_overlays {
+        if let Some((id, at)) = sticky_editor {
+            sticky_note_editor(&ctx, doc, &id, at);
+        }
+        selection_popup(&ctx, doc, tools);
+    }
+    snipped
 }
 
-fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, join: bool) {
+/// A sticky note's icon: a square note with a folded corner and lines.
+fn paint_sticky(painter: &egui::Painter, r: Rect, colour: Color32, open: bool) {
+    let fold = r.width() * 0.3;
+    painter.rect_filled(
+        r.translate(Vec2::new(1.0, 2.0)),
+        2.0,
+        Color32::from_black_alpha(50),
+    );
+    let body = vec![
+        r.left_top(),
+        r.right_top(),
+        Pos2::new(r.right(), r.bottom() - fold),
+        Pos2::new(r.right() - fold, r.bottom()),
+        r.left_bottom(),
+    ];
+    let edge = if open {
+        Stroke::new(2.0, BLUE)
+    } else {
+        Stroke::new(1.0, Color32::from_black_alpha(90))
+    };
+    painter.add(Shape::convex_polygon(body, colour, edge));
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(r.right(), r.bottom() - fold),
+            Pos2::new(r.right() - fold, r.bottom() - fold),
+            Pos2::new(r.right() - fold, r.bottom()),
+        ],
+        colour.gamma_multiply(0.75),
+        Stroke::new(1.0, Color32::from_black_alpha(90)),
+    ));
+    for k in 0..3 {
+        let y = r.top() + r.height() * (0.25 + 0.18 * k as f32);
+        let x1 = if k == 2 {
+            r.right() - fold - 2.0
+        } else {
+            r.right() - r.width() * 0.18
+        };
+        painter.line_segment(
+            [Pos2::new(r.left() + r.width() * 0.18, y), Pos2::new(x1, y)],
+            Stroke::new((r.height() * 0.05).max(1.0), Color32::from_black_alpha(110)),
+        );
+    }
+}
+
+/// The open sticky note: a small card next to its icon to type in.
+fn sticky_note_editor(ctx: &egui::Context, doc: &mut OpenDoc, id: &str, at: Pos2) {
+    let Some(idx) = doc.state.marks.iter().position(|m| m.id == id) else {
+        return;
+    };
+    let colour = doc.state.marks[idx].colour;
+    let focus = std::mem::take(&mut doc.focus_editor);
+    let mut delete = false;
+    let mut done = false;
+    let mut changed = false;
+    egui::Area::new(Id::unique(("sticky-editor", id)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at + Vec2::new(8.0, 0.0))
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style())
+                .fill(rgb(colour))
+                .show(ui, |ui| {
+                    ui.set_width(300.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Sticky note").strong().color(Color32::BLACK));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Done").clicked() {
+                                done = true;
+                            }
+                            if bin_button(ui, "Delete this sticky note").clicked() {
+                                delete = true;
+                            }
+                        });
+                    });
+                    if let MarkKind::Sticky {
+                        text,
+                        font,
+                        font_size,
+                        ..
+                    } = &mut doc.state.marks[idx].kind
+                    {
+                        // Font, size, headings, bold… as in notes and text
+                        // boxes, on a light strip so it reads on any colour.
+                        let te_id = Id::unique(("sticky-text", id));
+                        let mut refocus = None;
+                        egui::Frame::NONE
+                            .fill(Color32::from_white_alpha(170))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::same(4))
+                            .show(ui, |ui| {
+                                ui.visuals_mut().override_text_color = Some(Color32::BLACK);
+                                let (f0, s0) = (font.clone(), *font_size);
+                                refocus =
+                                    format_bar(ui, id, text, te_id, font, font_size, &TEXT_SIZES);
+                                changed |= refocus.is_some() || f0 != *font || s0 != *font_size;
+                            });
+                        let look = rich::Look {
+                            hide_marks: false,
+                            font: font.clone(),
+                            size: *font_size,
+                            text: Color32::BLACK,
+                            strong: Color32::BLACK,
+                            faint: Color32::from_black_alpha(110),
+                            accent: Color32::from_rgb(0x1d, 0x5b, 0xd8),
+                            highlight: Color32::from_rgba_unmultiplied(255, 220, 0, 150),
+                        };
+                        let mut layouter =
+                            |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                let mut job = rich::layout(buf.as_str(), &look);
+                                job.wrap.max_width = wrap;
+                                ui.fonts_mut(|f| f.layout_job(job))
+                            };
+                        let out = TextEdit::multiline(text)
+                            .id(te_id)
+                            .hint_text("Write a note…")
+                            .font(FontId::new(*font_size, font.family(false)))
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .text_color(Color32::BLACK)
+                            .background_color(Color32::from_white_alpha(150))
+                            .layouter(&mut layouter)
+                            .show(ui);
+                        if focus {
+                            out.response.request_focus();
+                        }
+                        if let Some((x, y)) = refocus {
+                            let mut st = out.state.clone();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(x),
+                                egui::text::CCursor::new(y),
+                            )));
+                            st.store(ui.ctx(), te_id);
+                            ui.memory_mut(|m| m.request_focus(te_id));
+                        }
+                        changed |= out.response.changed();
+                    }
+                });
+        });
+    if changed {
+        doc.mark_dirty();
+    }
+    if delete {
+        doc.state.remove(id);
+        doc.editing = None;
+        doc.mark_dirty();
+    } else if done {
+        doc.finish_editing();
+    }
+}
+
+fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, tools: &PageTools) {
     let (Some(pos), Some(sel)) = (doc.popup_at, doc.selection) else {
         return;
     };
-    let mut chosen: Option<Priority> = None;
+    let style = text_style(tools.tool);
+    let mut chosen: Option<Ink> = None;
     let mut copy = false;
     egui::Area::new(Id::unique("selection-popup"))
         .order(egui::Order::Foreground)
@@ -787,19 +3273,31 @@ fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, join: bool) {
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.weak("Highlight");
-                    for (n, p) in Priority::ALL.into_iter().enumerate() {
+                    ui.weak(style.label());
+                    let mut inks: Vec<Ink> = Priority::ALL.into_iter().map(Ink::from).collect();
+                    if matches!(tools.ink, Ink::Custom(_)) {
+                        inks.push(tools.ink);
+                    }
+                    for (n, ink) in inks.into_iter().enumerate() {
+                        // The wheel's colour is outlined: Enter picks it.
                         let b = egui::Button::new(
-                            RichText::new(p.short()).color(Color32::BLACK).strong(),
+                            RichText::new(ink.short()).color(Color32::BLACK).strong(),
                         )
-                        .fill(rgb(p.fill_rgb()))
-                        .stroke(Stroke::NONE);
-                        if ui
-                            .add(b)
-                            .on_hover_text(format!("{} (key {})", p.label(), n + 1))
-                            .clicked()
-                        {
-                            chosen = Some(p);
+                        .fill(rgb(ink.fill_rgb()))
+                        .stroke(if ink == tools.ink {
+                            Stroke::new(2.0, rgb(ink.accent_rgb()))
+                        } else {
+                            Stroke::NONE
+                        });
+                        let mut hint = ink.label();
+                        if n < 4 {
+                            hint.push_str(&format!(" (key {})", n + 1));
+                        }
+                        if ink == tools.ink {
+                            hint.push_str(" (Enter)");
+                        }
+                        if ui.add(b).on_hover_text(hint).clicked() {
+                            chosen = Some(ink);
                         }
                     }
                     ui.separator();
@@ -815,12 +3313,12 @@ fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, join: bool) {
         ctx.copy_text(text);
         doc.popup_at = None;
     }
-    if let Some(p) = chosen {
-        add_highlight(doc, p, join);
+    if let Some(ink) = chosen {
+        add_highlight(doc, ink, style, tools.merge);
     }
 }
 
-fn add_highlight(doc: &mut OpenDoc, priority: Priority, join: bool) {
+fn add_highlight(doc: &mut OpenDoc, ink: Ink, style: Style, merge: bool) {
     let Some(sel) = doc.selection.take() else {
         return;
     };
@@ -846,38 +3344,218 @@ fn add_highlight(doc: &mut OpenDoc, priority: Priority, join: bool) {
         rects,
         created_at: now.clone(),
     };
-    let target = if join {
+    let target = if merge {
         doc.active.clone().or_else(|| doc.last_created.clone())
     } else {
         None
     };
+    doc.checkpoint();
     let id = doc
         .state
-        .add_highlight(segment, priority, target.as_deref(), &now);
+        .add_highlight(segment, ink, style, target.as_deref(), &now);
     doc.last_created = Some(id.clone());
     doc.active = Some(id);
     doc.scroll_notes_to_active = true;
     doc.mark_dirty();
 }
 
+/// The formatting bar for rich text (notes and text boxes): font, size,
+/// paragraph style, bold, italic, underline, highlight and lists. Edits
+/// `text` around the selection of the text box `te_id`; returns the
+/// selection to put back when something changed.
+fn format_bar(
+    ui: &mut egui::Ui,
+    salt: &str,
+    text: &mut String,
+    te_id: Id,
+    font: &mut rich::NoteFont,
+    size: &mut f32,
+    sizes: &[(&str, f32)],
+) -> Option<(usize, usize)> {
+    let state = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+    let (ca, cb) = state
+        .cursor
+        .char_range()
+        .map(|r| (r.secondary.index.0, r.primary.index.0))
+        .unwrap_or_else(|| {
+            let n = text.chars().count();
+            (n, n)
+        });
+    let (lo, hi) = (ca.min(cb), ca.max(cb));
+    let mut new_sel: Option<(usize, usize)> = None;
+    let moved = |d: isize| {
+        let mv = |c: usize| (c as isize + d).max(0) as usize;
+        Some((mv(lo), mv(hi)))
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
+        egui::ComboBox::from_id_salt(("fmt-font", salt))
+            .selected_text(font.label().to_string())
+            .width(112.0)
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                let mut header = None;
+                for c in rich::choices() {
+                    let group = if c.bundled {
+                        "Included"
+                    } else {
+                        "On this computer"
+                    };
+                    if header != Some(group) {
+                        if header.is_some() {
+                            ui.separator();
+                        }
+                        ui.weak(group);
+                        header = Some(group);
+                    }
+                    let f = rich::NoteFont(c.key.to_string());
+                    let label = RichText::new(c.label).family(f.family(false)).size(15.0);
+                    ui.selectable_value(font, f, label);
+                }
+            })
+            .response
+            .on_hover_text("Font");
+        let size_name = sizes
+            .iter()
+            .find(|(_, v)| (*v - *size).abs() < 0.1)
+            .map_or_else(|| format!("{size:.0}"), |(n, _)| n.to_string());
+        egui::ComboBox::from_id_salt(("fmt-size", salt))
+            .selected_text(size_name)
+            .width(66.0)
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                for (n, v) in sizes {
+                    ui.selectable_value(size, *v, *n);
+                }
+            })
+            .response
+            .on_hover_text("Text size");
+        // The line the cursor is on.
+        let line_start = rich::line_start(text, lo);
+        let line: String = text
+            .chars()
+            .skip(line_start)
+            .take_while(|c| *c != '\n')
+            .collect();
+        let current = Block::of_line(&line).0;
+        let mut block = current;
+        egui::ComboBox::from_id_salt(("fmt-block", salt))
+            .selected_text(block.label())
+            .width(96.0)
+            .show_ui(ui, |ui| {
+                for b in Block::ALL {
+                    ui.selectable_value(&mut block, b, b.label());
+                }
+            });
+        if block != current {
+            new_sel = moved(rich::set_block(text, lo, hi, block));
+        }
+        let fmt_button = |ui: &mut egui::Ui, label: RichText, hint: &str| {
+            ui.add(egui::Button::new(label).min_size(Vec2::new(24.0, 0.0)))
+                .on_hover_text(hint)
+                .clicked()
+        };
+        let mut mark = None;
+        if fmt_button(ui, RichText::new("B").strong(), "Bold (wraps in **)") {
+            mark = Some("**");
+        }
+        if fmt_button(ui, RichText::new("I").italics(), "Italic (wraps in *)") {
+            mark = Some("*");
+        }
+        if fmt_button(
+            ui,
+            RichText::new("U").underline(),
+            "Underline (wraps in ++)",
+        ) {
+            mark = Some("++");
+        }
+        if fmt_button(
+            ui,
+            RichText::new("H")
+                .background_color(Color32::from_rgba_unmultiplied(255, 214, 0, 140))
+                .color(Color32::BLACK),
+            "Highlight (wraps in ==)",
+        ) {
+            mark = Some("==");
+        }
+        if let Some(m) = mark {
+            new_sel = Some(rich::toggle_mark(text, lo, hi, m));
+        }
+        // Lists: one menu for bullets, dashes and numbers.
+        let current = rich::List::of_line(&line);
+        let mut list = current;
+        egui::ComboBox::from_id_salt(("fmt-list", salt))
+            .selected_text(list.map_or("List", |l| l.label()))
+            .width(92.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut list, None, "No list");
+                for l in rich::List::ALL {
+                    ui.selectable_value(&mut list, Some(l), l.label());
+                }
+            })
+            .response
+            .on_hover_text("Bullets, dashes or a numbered list");
+        if list != current {
+            new_sel = moved(rich::set_list(text, lo, hi, list));
+        }
+    });
+    new_sel
+}
+
 // ----- notes panel ---------------------------------------------------------
 
-fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
+fn notes_panel(
+    ui: &mut egui::Ui,
+    doc: &mut OpenDoc,
+    fmt: &mut (rich::NoteFont, f32),
+    diagram_open: Option<&str>,
+) -> Option<NotesRequest> {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Notes").strong().size(15.0));
+        ui.label(glass::title("Notes", 15.0));
         ui.weak(format!("{}", doc.state.excerpts.len()));
     });
     ui.add_space(4.0);
     if doc.state.excerpts.is_empty() {
         ui.add_space(12.0);
-        ui.weak("Select text on a page, then pick P1–P4 to highlight it. Your note for each highlight appears here and saves as you type.");
-        return;
+        ui.weak(
+            "Select text on a page, then pick a colour to highlight or underline it. \
+             Your note for each one appears here and saves as you type. \
+             A screenshot from the wheel also becomes a note, with the picture in it.",
+        );
+        return None;
     }
+    let mut request = None;
+    let image_dir = doc.image_dir.clone();
+    // Export, always in reach at the bottom of the notes.
+    egui::Panel::bottom("notes-export")
+        .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .button("⬆ Export notes")
+                    .on_hover_text("Save all notes as a Markdown file")
+                    .clicked()
+                {
+                    request = Some(NotesRequest::ExportMarkdown);
+                }
+                if ui
+                    .button("Save PDF with marks")
+                    .on_hover_text("Save a copy of the PDF with your highlights and notes in it")
+                    .clicked()
+                {
+                    request = Some(NotesRequest::SavePdf);
+                }
+            });
+        });
 
     let mut delete: Option<String> = None;
     let mut goto: Option<(String, usize)> = None;
     let mut changed = false;
+    // The notes before this frame's change, for Undo.
+    let mut before: Option<DocState> = None;
+    let snapshot = doc.state.clone();
     let scroll_to_active = std::mem::take(&mut doc.scroll_notes_to_active);
     let dark = ui.visuals().dark_mode;
 
@@ -890,21 +3568,16 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                 let Some(ex) = doc.state.find_mut(&id) else {
                     continue;
                 };
-                let accent = rgb(ex.priority.accent_rgb());
-                let card_bg = if dark {
-                    Color32::from_gray(if is_active { 52 } else { 38 })
-                } else if is_active {
-                    Color32::from_gray(246)
-                } else {
-                    Color32::WHITE
-                };
+                let ink = ex.ink();
+                let accent = rgb(ink.accent_rgb());
                 let frame = egui::Frame::NONE
-                    .fill(card_bg)
-                    .corner_radius(CornerRadius::same(6))
+                    .fill(glass::inner_fill(dark, is_active))
+                    .corner_radius(CornerRadius::same(glass::card_radius()))
+                    .shadow(glass::card_shadow())
                     .stroke(if is_active {
-                        Stroke::new(1.5, accent)
+                        Stroke::new(glass::card_active_width(), accent)
                     } else {
-                        Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
+                        glass::rim(dark)
                     })
                     .inner_margin(Margin {
                         left: 14,
@@ -915,44 +3588,70 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                 let card = frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let mut p = ex.priority;
+                        let mut choice = ex.priority;
+                        let label = match ex.priority {
+                            Some(p) => p.short(),
+                            None => "–",
+                        };
                         egui::ComboBox::from_id_salt(("prio", &id))
-                            .selected_text(RichText::new(p.label()).color(accent).strong())
-                            .width(120.0)
+                            .selected_text(RichText::new(label).color(accent).strong())
+                            .width(52.0)
                             .show_ui(ui, |ui| {
                                 for opt in Priority::ALL {
                                     ui.selectable_value(
-                                        &mut p,
-                                        opt,
-                                        RichText::new(opt.label()).color(rgb(opt.accent_rgb())),
+                                        &mut choice,
+                                        Some(opt),
+                                        RichText::new(opt.short())
+                                            .color(rgb(opt.accent_rgb()))
+                                            .strong(),
                                     );
                                 }
-                            });
-                        if p != ex.priority {
-                            ex.priority = p;
+                                ui.selectable_value(&mut choice, None, "None");
+                            })
+                            .response
+                            .on_hover_text("Priority");
+                        if choice != ex.priority {
+                            before.get_or_insert_with(|| snapshot.clone());
+                            match choice {
+                                Some(p) => ex.set_ink(Ink::Priority(p)),
+                                // Keep the colour it has, without a priority.
+                                None => ex.set_ink(Ink::Custom(ink.fill_rgb())),
+                            }
                             ex.updated_at = model::now_string();
                             changed = true;
                         }
-                        if ui
-                            .link(ex.page_summary())
-                            .on_hover_text("Go to page")
-                            .clicked()
-                        {
-                            goto = Some((id.clone(), ex.first_page()));
-                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .small_button("Delete")
-                                .on_hover_text("Delete highlight and note")
-                                .clicked()
-                            {
+                            if bin_button(ui, "Delete this mark and its note").clicked() {
                                 delete = Some(id.clone());
                             }
                         });
                     });
-                    let quote = ex.merged_text();
+                    let mut quote = ex.merged_text();
+                    // Just the text (not "Underline ·" and so on).
+                    if quote.is_empty() {
+                        quote = ex.style.label().to_string();
+                    }
+                    // The whole highlighted text; past QUOTE_LINES lines it
+                    // folds, with an arrow to open it all.
+                    let open_id = Id::unique("note-quote-open").with(&id);
+                    let open = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let width = ui.available_width();
+                    let cut = ui.fonts_mut(|f| {
+                        let g = f.layout(quote.clone(), font, Color32::WHITE, width);
+                        fold_point(&g, QUOTE_LINES)
+                    });
+                    let shown = match cut {
+                        Some(n) if !open => {
+                            let head: String = quote.chars().take(n).collect();
+                            format!("{}…", head.trim_end())
+                        }
+                        _ => quote.clone(),
+                    };
                     let quote_label = egui::Label::new(
-                        RichText::new(truncate(&quote, 320))
+                        RichText::new(shown)
                             .italics()
                             .color(ui.visuals().weak_text_color()),
                     )
@@ -960,38 +3659,281 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                     if ui
                         .add(quote_label)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Go to this on the page")
                         .clicked()
                     {
                         goto = Some((id.clone(), ex.first_page()));
                     }
+                    if cut.is_some() {
+                        let (arrow, tip) = if open {
+                            ("▴ Show less", "Fold the text again")
+                        } else {
+                            ("▾ Show all", "Show the whole highlighted text")
+                        };
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(arrow).size(13.0).color(accent).strong(),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
+                        }
+                    }
                     ui.add_space(2.0);
-                    // The note box grows with its text; edits save automatically.
-                    let edit = TextEdit::multiline(&mut ex.note)
-                        .hint_text("Add a note…")
-                        .desired_rows(1)
-                        .desired_width(f32::INFINITY);
-                    let r = ui.add(edit);
-                    if r.changed() {
+                    // Pictures in the note.
+                    let mut remove_pic = None;
+                    for (k, name) in ex.images.iter().enumerate() {
+                        let tex = doc.pictures.entry(name.clone()).or_insert_with(|| {
+                            image_dir
+                                .as_ref()
+                                .and_then(|d| load_picture(ui.ctx(), &d.join(name)))
+                        });
+                        let Some(tex) = tex else {
+                            ui.weak("(picture missing)");
+                            continue;
+                        };
+                        let size = tex.resolution_vec2();
+                        let w = ui.available_width().min(size.x);
+                        let h = (size.y * w / size.x.max(1.0)).min(320.0);
+                        let w = size.x * h / size.y.max(1.0);
+                        let resp = ui
+                            .add(
+                                egui::Image::new((tex.id(), Vec2::new(w, h)))
+                                    .corner_radius(4)
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_text("Right-click to save or remove");
+                        resp.context_menu(|ui| {
+                            if ui.button("Save picture…").clicked() {
+                                request = Some(NotesRequest::SavePicture(name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Remove from note").clicked() {
+                                remove_pic = Some(k);
+                                ui.close();
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if let Some(k) = remove_pic {
+                        before.get_or_insert_with(|| snapshot.clone());
+                        ex.images.remove(k);
                         ex.updated_at = model::now_string();
                         changed = true;
                     }
+                    // The note's diagram: its picture, or a line saying it
+                    // is open in the diagram panel.
+                    if diagram_open == Some(id.as_str()) {
+                        ui.label(
+                            RichText::new("Drawing in the diagram panel")
+                                .color(accent)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                    } else if let Some(d) = &ex.diagram {
+                        let tex = d.preview.as_ref().and_then(|name| {
+                            doc.pictures
+                                .entry(name.clone())
+                                .or_insert_with(|| {
+                                    image_dir
+                                        .as_ref()
+                                        .and_then(|dir| load_picture(ui.ctx(), &dir.join(name)))
+                                })
+                                .clone()
+                        });
+                        let resp = match tex {
+                            Some(tex) => {
+                                let size = tex.resolution_vec2() / 2.0;
+                                let w = ui.available_width().min(size.x);
+                                let h = (size.y * w / size.x.max(1.0)).min(360.0);
+                                let w = size.x * h / size.y.max(1.0);
+                                // On a white card, so dark lines show in dark mode.
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), h + 12.0),
+                                    Sense::click(),
+                                );
+                                let card = Rect::from_center_size(
+                                    rect.center(),
+                                    Vec2::new(w + 12.0, h + 12.0),
+                                );
+                                ui.painter().rect_filled(card, 6.0, Color32::WHITE);
+                                ui.painter().image(
+                                    tex.id(),
+                                    Rect::from_center_size(rect.center(), Vec2::new(w, h)),
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                if resp.hovered() {
+                                    ui.painter().rect_stroke(
+                                        card,
+                                        6.0,
+                                        Stroke::new(2.0, accent),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                                resp
+                            }
+                            None => ui.add(
+                                egui::Label::new(
+                                    RichText::new("Diagram (empty) · open").color(accent),
+                                )
+                                .sense(Sense::click()),
+                            ),
+                        };
+                        let resp = resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Click to edit the diagram; right-click for more");
+                        if resp.clicked() {
+                            request = Some(NotesRequest::Diagram(id.clone()));
+                        }
+                        let preview = d.preview.clone();
+                        resp.context_menu(|ui| {
+                            if ui.button("Edit diagram").clicked() {
+                                request = Some(NotesRequest::Diagram(id.clone()));
+                                ui.close();
+                            }
+                            if let Some(name) = &preview
+                                && ui.button("Save picture…").clicked()
+                            {
+                                request = Some(NotesRequest::SavePicture(name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Remove diagram").clicked() {
+                                request = Some(NotesRequest::RemoveDiagram(id.clone()));
+                                ui.close();
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    // The note box starts three lines tall and grows with its
+                    // text; edits save automatically.
+                    let te_id = Id::unique(("note-edit", &id));
+                    // After a formatting button: the selection to put back,
+                    // with the keyboard back in the note.
+                    let mut refocus: Option<(usize, usize)> = None;
+                    // Formatting bar for the selected note.
+                    if is_active {
+                        let new_sel = format_bar(
+                            ui,
+                            &id,
+                            &mut ex.note,
+                            te_id,
+                            &mut fmt.0,
+                            &mut fmt.1,
+                            &rich::SIZES,
+                        );
+                        if new_sel.is_some() {
+                            before.get_or_insert_with(|| snapshot.clone());
+                            ex.updated_at = model::now_string();
+                            changed = true;
+                            refocus = new_sel;
+                        }
+                    }
+                    // Always keep two empty lines below the text, so the
+                    // box grows as soon as you start a new line.
+                    let rows_id = Id::unique(("note-rows", &id));
+                    let rows: usize = ui.data(|d| d.get_temp(rows_id)).unwrap_or(1);
+                    let look = rich::Look {
+                        hide_marks: false,
+                        font: fmt.0.clone(),
+                        size: fmt.1,
+                        text: ui.visuals().text_color(),
+                        strong: ui.visuals().strong_text_color(),
+                        faint: ui.visuals().weak_text_color().gamma_multiply(0.7),
+                        accent,
+                        highlight: if dark {
+                            Color32::from_rgba_unmultiplied(255, 200, 0, 90)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 220, 0, 150)
+                        },
+                    };
+                    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                        let mut job = rich::layout(buf.as_str(), &look);
+                        job.wrap.max_width = wrap;
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    };
+                    let breaks_before = ex.note.matches('\n').count();
+                    let out = TextEdit::multiline(&mut ex.note)
+                        .id(te_id)
+                        .hint_text("Add a note…")
+                        .font(FontId::new(fmt.1, fmt.0.family(false)))
+                        .desired_rows(note_rows(rows))
+                        .desired_width(f32::INFINITY)
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    if let Some((x, y)) = refocus {
+                        let mut st = out.state.clone();
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(x),
+                            egui::text::CCursor::new(y),
+                        )));
+                        st.store(ui.ctx(), te_id);
+                        ui.memory_mut(|m| m.request_focus(te_id));
+                    }
+                    let now_rows = out.galley.rows.len().max(1);
+                    if now_rows != rows {
+                        ui.data_mut(|d| d.insert_temp(rows_id, now_rows));
+                        ui.ctx().request_repaint();
+                    }
+                    let r = out.response;
                     if r.gained_focus() {
+                        // One undo step for each round of typing in a note.
+                        before.get_or_insert_with(|| snapshot.clone());
                         goto = goto.take().or(Some((id.clone(), usize::MAX)));
                     }
+                    if r.changed() {
+                        // Enter in a list starts the next item.
+                        // (one more line break than before)
+                        if ex.note.matches('\n').count() == breaks_before + 1
+                            && let Some(c) = out.cursor_range.map(|c| c.primary.index.0)
+                        {
+                            let ls = rich::line_start(&ex.note, c);
+                            let nls = rich::continue_list(&mut ex.note, ls);
+                            let nc = (c as isize + nls as isize - ls as isize).max(0) as usize;
+                            if nc != c {
+                                let mut st = out.state.clone();
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                    egui::text::CCursor::new(nc),
+                                )));
+                                st.store(ui.ctx(), te_id);
+                            }
+                        }
+                        ex.updated_at = model::now_string();
+                        changed = true;
+                    }
+                    if is_active {
+                        ui.horizontal(|ui| {
+                            if camera_button(ui).clicked() {
+                                request = Some(NotesRequest::Screenshot(id.clone()));
+                            }
+                            let tip = if ex.diagram.is_some() {
+                                "Edit this note's diagram (draw.io)"
+                            } else {
+                                "Draw a diagram for this note (draw.io)"
+                            };
+                            if icon_button(ui, crate::icons::DIAGRAM, "◇", 2)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                request = Some(NotesRequest::Diagram(id.clone()));
+                            }
+                        });
+                    }
                 });
-                // Accent strip on the left edge of the card.
+                // Accent bar just inside the card's left edge, kept clear of
+                // its rounded corners.
                 let r = card.response.rect;
                 ui.painter().rect_filled(
                     Rect::from_min_max(
-                        r.min + Vec2::new(1.0, 1.0),
-                        Pos2::new(r.min.x + 5.0, r.max.y - 1.0),
+                        Pos2::new(r.min.x + 5.0, r.min.y + 14.0),
+                        Pos2::new(r.min.x + 9.0, (r.max.y - 14.0).max(r.min.y + 18.0)),
                     ),
-                    CornerRadius {
-                        nw: 6,
-                        sw: 6,
-                        ne: 0,
-                        se: 0,
-                    },
+                    CornerRadius::same(2),
                     accent,
                 );
                 if is_active && scroll_to_active {
@@ -1008,6 +3950,7 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
         }
     }
     if let Some(id) = delete {
+        before.get_or_insert_with(|| snapshot.clone());
         doc.state.remove(&id);
         if doc.active.as_deref() == Some(id.as_str()) {
             doc.active = None;
@@ -1017,12 +3960,209 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) {
         }
         changed = true;
     }
+    if let Some(b) = before {
+        push_undo(&mut doc.undo, &mut doc.redo, b);
+    }
     if changed {
         doc.mark_dirty();
     }
+    request
 }
 
 // ----- helpers -------------------------------------------------------------
+
+/// Height of a note box, in lines, for a note that takes `rows` lines:
+/// three at least, and always two empty lines below the text.
+fn note_rows(rows: usize) -> usize {
+    (rows + 2).max(3)
+}
+
+/// Loads the background picture, scaled down to at most 2560 pixels across.
+fn load_background(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    let img = image::open(path).ok()?;
+    let img = if img.width().max(img.height()) > 2560 {
+        img.resize(2560, 2560, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let img = img.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let colour = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture("background", colour, egui::TextureOptions::LINEAR))
+}
+
+/// Loads a PNG from the note pictures folder as a texture.
+fn load_picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    let img = image::open(path).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let colour = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture(path.to_string_lossy(), colour, egui::TextureOptions::LINEAR))
+}
+
+/// A small bin icon button for deleting.
+fn bin_button(ui: &mut egui::Ui, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hovered = resp.hovered();
+        if hovered {
+            p.rect_filled(rect, 7.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        let colour = if hovered {
+            Color32::from_rgb(0xe1, 0x1d, 0x2e)
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let s = if resp.is_pointer_button_down_on() {
+            15.0
+        } else {
+            18.0
+        };
+        if !crate::icons::paint(p, crate::icons::TRASH, rect.center(), s, colour) {
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "🗑",
+                FontId::proportional(14.0),
+                colour,
+            );
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
+/// A small camera icon button (no words) that starts a screenshot for a note.
+fn camera_button(ui: &mut egui::Ui) -> egui::Response {
+    icon_button(ui, crate::icons::CAMERA, "📷", 1)
+        .on_hover_text("Add a screenshot: drag a box over the page; the picture goes in this note")
+}
+
+/// A small icon button (no words) on a note card.
+fn icon_button(
+    ui: &mut egui::Ui,
+    svg: &'static str,
+    fallback: &str,
+    tone: usize,
+) -> egui::Response {
+    let size = Vec2::new(34.0, 26.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let dark = ui.visuals().dark_mode;
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hovered = resp.hovered();
+        if hovered {
+            p.rect_filled(rect, 7.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        let colour = crate::icons::colour(tone, dark);
+        let s = if resp.is_pointer_button_down_on() {
+            18.0
+        } else if hovered {
+            22.0
+        } else {
+            20.0
+        };
+        if !crate::icons::paint(p, svg, rect.center(), s, colour) {
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                fallback,
+                FontId::proportional(16.0),
+                colour,
+            );
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// What a click on a tray tile did.
+enum TileClick {
+    None,
+    Pick,
+    Star,
+}
+
+/// Adds `item` to the list, or takes it out if it is there.
+fn toggle(list: &mut Vec<String>, item: &str) {
+    if let Some(k) = list.iter().position(|x| x == item) {
+        list.remove(k);
+    } else {
+        list.push(item.to_string());
+    }
+}
+
+/// A sticker in the tray, with a star in its corner for favourites.
+fn sticker_tile(ui: &mut egui::Ui, art: &str, size: Vec2, fav: bool) -> TileClick {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return TileClick::None;
+    }
+    let p = ui.painter();
+    let hovered = resp.hovered();
+    if hovered {
+        p.rect_filled(
+            rect.shrink(1.0),
+            8.0,
+            ui.visuals().widgets.hovered.weak_bg_fill,
+        );
+    }
+    let pad = if hovered { 5.0 } else { 7.0 };
+    crate::stickers::paint(p, art, rect.shrink(pad), 1.0);
+    let star = Rect::from_min_size(rect.right_top() + Vec2::new(-16.0, 1.0), Vec2::splat(15.0));
+    let over_star = resp
+        .hover_pos()
+        .is_some_and(|q| star.expand(2.0).contains(q));
+    if fav || hovered {
+        p.text(
+            star.center(),
+            Align2::CENTER_CENTER,
+            if fav { "★" } else { "☆" },
+            FontId::proportional(if over_star { 15.0 } else { 13.0 }),
+            if fav {
+                Color32::from_rgb(0xf5, 0xb3, 0x00)
+            } else {
+                ui.visuals().weak_text_color()
+            },
+        );
+    }
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if over_star {
+            if fav {
+                "Take off the wheel".to_string()
+            } else {
+                "Put on the wheel (favourite)".to_string()
+            }
+        } else {
+            crate::stickers::label(art)
+        });
+    if resp.clicked() {
+        if over_star {
+            TileClick::Star
+        } else {
+            TileClick::Pick
+        }
+    } else {
+        TileClick::None
+    }
+}
+
+/// Highlighted text in a note shows this many lines before it folds.
+const QUOTE_LINES: usize = 8;
+
+/// Where to fold laid-out text after `lines` lines: the number of
+/// characters in those lines, or `None` if it fits.
+fn fold_point(g: &egui::Galley, lines: usize) -> Option<usize> {
+    if g.rows.len() <= lines {
+        return None;
+    }
+    Some(
+        g.rows[..lines]
+            .iter()
+            .map(|r| r.char_count_including_newline().0)
+            .sum(),
+    )
+}
 
 fn truncate(s: &str, max_chars: usize) -> String {
     let s = s.trim();
@@ -1055,6 +4195,15 @@ fn sanitize_file_name(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::note_rows;
+
+    #[test]
+    fn note_box_grows_from_the_second_line() {
+        assert_eq!(note_rows(1), 3);
+        assert_eq!(note_rows(2), 4);
+        assert_eq!(note_rows(5), 7);
+    }
+
     use super::*;
 
     #[test]
@@ -1067,5 +4216,24 @@ mod tests {
     fn file_names_are_safe_on_windows_and_mac() {
         assert_eq!(sanitize_file_name("a/b:c*?"), "a_b_c__");
         assert_eq!(sanitize_file_name("..."), "MarkitPDF");
+    }
+
+    #[test]
+    fn wavy_line_spans_the_width() {
+        let pts = wavy_points(10.0, 50.0, 100.0, 2.0, 8.0);
+        assert_eq!(pts.first().unwrap().x, 10.0);
+        assert!((pts.last().unwrap().x - 50.0).abs() < 1e-3);
+        assert!(pts.iter().all(|p| (p.y - 100.0).abs() <= 2.0 + 1e-3));
+        assert!(pts.iter().any(|p| p.y > 101.5) && pts.iter().any(|p| p.y < 98.5));
+    }
+
+    #[test]
+    fn undo_history_is_capped_and_new_changes_clear_redo() {
+        let (mut undo, mut redo) = (Vec::new(), vec![DocState::new()]);
+        for _ in 0..MAX_UNDO + 5 {
+            push_undo(&mut undo, &mut redo, DocState::new());
+        }
+        assert_eq!(undo.len(), MAX_UNDO);
+        assert!(redo.is_empty());
     }
 }
