@@ -4,6 +4,18 @@
 use eframe::egui;
 use markitpdf::app::MarkitApp;
 
+/// The app's own icon for the window, taskbar and (on a Mac, when run
+/// outside the .app bundle) the Dock. Bundled builds also carry it as
+/// `assets/icon/markitpdf.icns` (Mac) and `markitpdf.ico` (Windows .exe).
+fn app_icon() -> egui::IconData {
+    // Mac icons leave a margin round the tile, as the system's own do.
+    #[cfg(target_os = "macos")]
+    let png: &[u8] = include_bytes!("../assets/icon/markitpdf-mac-512.png");
+    #[cfg(not(target_os = "macos"))]
+    let png: &[u8] = include_bytes!("../assets/icon/markitpdf-256.png");
+    eframe::icon_data::from_png_bytes(png).unwrap_or_default()
+}
+
 fn main() -> eframe::Result {
     // `markitpdf path/to/file.pdf` opens that file (also used by "Open with" on Windows).
     let open_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
@@ -13,7 +25,8 @@ fn main() -> eframe::Result {
         .with_app_id("com.markitpdf.MarkitPDF")
         .with_inner_size([1280.0, 860.0])
         .with_min_inner_size([720.0, 480.0])
-        .with_drag_and_drop(true);
+        .with_drag_and_drop(true)
+        .with_icon(app_icon());
     // On a Mac the backdrop runs up under a see-through title bar, as in
     // the system's own apps.
     #[cfg(target_os = "macos")]

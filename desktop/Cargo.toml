@@ -34,6 +34,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 
+[build-dependencies]
+# Embeds the app icon in the Windows .exe (only used when building for Windows).
+winresource = "0.1"
+
 [dev-dependencies]
 tempfile = "3"
 
