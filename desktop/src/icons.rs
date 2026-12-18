@@ -28,6 +28,13 @@ pub const DIAGRAM: &str = icon!("tree-structure");
 /// Delete (a bin).
 pub const TRASH: &str = icon!("trash");
 pub const STICKER: &str = icon!("smiley-sticker");
+/// The start screen.
+pub const BOOK_OPEN: &str = icon!("book-open");
+pub const FILE_PLUS: &str = icon!("file-plus");
+pub const FILE_PDF: &str = icon!("file-pdf");
+pub const RECENT: &str = icon!("clock-counter-clockwise");
+pub const NOTES: &str = icon!("note-pencil");
+pub const DROP: &str = icon!("tray-arrow-down");
 
 pub fn tool_svg(tool: Tool) -> &'static str {
     match tool {
@@ -172,7 +179,8 @@ mod tests {
             .iter()
             .map(|t| tool_svg(*t))
             .chain(Button::ALL.iter().map(|b| button_svg(*b)));
-        for svg in svgs.chain([REACTOR, REACTOR_CORE]) {
+        let home = [BOOK_OPEN, FILE_PLUS, FILE_PDF, RECENT, NOTES, DROP];
+        for svg in svgs.chain([REACTOR, REACTOR_CORE]).chain(home) {
             let img = rasterize(svg, Color32::RED, 48).expect("icon draws");
             assert_eq!(img.resolution(), [48, 48]);
             // Something was drawn, in red.
