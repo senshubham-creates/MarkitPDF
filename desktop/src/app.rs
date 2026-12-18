@@ -2024,7 +2024,8 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                     if resp.hovered() {
                         let icon = if hover_mark.as_ref().is_some_and(|(_, ink)| !ink) {
                             egui::CursorIcon::PointingHand
-                        } else if doc.pdf.chars(i).is_empty() {
+                        } else if doc.pdf.chars(i).is_empty() || tool == Tool::Cursor {
+                            // The Cursor tool keeps the arrow pointer.
                             egui::CursorIcon::Default
                         } else {
                             egui::CursorIcon::Text
