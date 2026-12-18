@@ -16,6 +16,7 @@ use crate::model::{
     self, DocState, Ink, Mark, MarkKind, PageRect, Priority, STICKY_SIZE, Segment, Style,
 };
 use crate::pdf::PdfDoc;
+use crate::rich::{self, Block};
 use crate::selection;
 use crate::store::{self, RecentDoc, Settings, Store};
 use crate::wheel::{self, Action, Button, Tool, WheelState, WheelView};
@@ -149,6 +150,8 @@ struct OpenDoc {
     erased: bool,
     /// Set while the Screenshot button waits for a box to be dragged.
     snip: Option<Snip>,
+    /// Text of the last selection (marked straight away), for Copy.
+    last_text: Option<String>,
     /// Where the pictures in this PDF's notes are kept.
     image_dir: Option<PathBuf>,
     /// Loaded note pictures, by file name (`None` if it couldn't be read).
@@ -341,6 +344,7 @@ impl MarkitApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open_path: Option<PathBuf>) -> Self {
         // Ctrl +/- zoom the PDF, not the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        crate::rich::install_fonts(&cc.egui_ctx);
         cc.egui_ctx.global_style_mut(|s| {
             s.spacing.item_spacing = Vec2::new(8.0, 6.0);
             s.spacing.button_padding = Vec2::new(10.0, 5.0);
@@ -444,6 +448,7 @@ impl MarkitApp {
             moving: None,
             erased: false,
             snip: None,
+            last_text: None,
             pictures: HashMap::new(),
         })
     }
@@ -571,6 +576,9 @@ impl MarkitApp {
             let (s, e) = sel.range();
             ctx.copy_text(selection::text_for_range(doc.pdf.chars(sel.page), s, e));
             doc.popup_at = None;
+            self.status = Some(("Copied".into(), false));
+        } else if let Some(t) = &doc.last_text {
+            ctx.copy_text(t.clone());
             self.status = Some(("Copied".into(), false));
         }
     }
@@ -872,7 +880,10 @@ impl MarkitApp {
             zoom: self.zoom,
             ink: self.settings.ink,
             tool: self.settings.tool,
-            can_copy: self.doc.as_ref().is_some_and(|d| d.selection.is_some()),
+            can_copy: self
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.selection.is_some() || d.last_text.is_some()),
             can_undo: self.doc.as_ref().is_some_and(|d| !d.undo.is_empty()),
             can_redo: self.doc.as_ref().is_some_and(|d| !d.redo.is_empty()),
             merge: self.settings.merge,
@@ -1161,16 +1172,27 @@ impl eframe::App for MarkitApp {
             .show(ui, |ui| self.footer(ui));
 
         let mut notes_request = None;
+        let mut notes_rect = None;
+        let mut settings_dirty = false;
         if self.doc.is_some() && self.settings.notes_visible {
-            egui::Panel::right("notes")
+            let panel = egui::Panel::right("notes")
                 .resizable(true)
                 .default_size(340.0)
                 .min_size(240.0)
                 .show(ui, |ui| {
                     if let Some(doc) = &mut self.doc {
-                        notes_request = notes_panel(ui, doc);
+                        let mut fmt = (self.settings.note_font, self.settings.note_size);
+                        notes_request = notes_panel(ui, doc, &mut fmt);
+                        if fmt != (self.settings.note_font, self.settings.note_size) {
+                            (self.settings.note_font, self.settings.note_size) = fmt;
+                            settings_dirty = true;
+                        }
                     }
                 });
+            notes_rect = Some(panel.response.rect);
+        }
+        if settings_dirty {
+            self.save_settings();
         }
         match notes_request {
             Some(NotesRequest::Screenshot(id)) => self.start_screenshot_for(Some(id)),
@@ -1219,7 +1241,17 @@ impl eframe::App for MarkitApp {
                 .then(|| i.pointer.interact_pos())
                 .flatten()
         });
-        if let Some(at) = right
+        // A double-click does the same (on the wheel too), except in the
+        // notes panel or while typing.
+        let double = ctx.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        let double = double
+            .filter(|p| !notes_rect.is_some_and(|r| r.contains(*p)) && !ctx.text_edit_focused());
+        if let Some(at) = right.or(double)
             && !egui::Popup::is_any_open(&ctx)
             && matches!(self.shot, Shot::Idle)
         {
@@ -1364,6 +1396,27 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
         doc.popup_at = None;
         doc.snip = None;
         doc.finish_editing();
+    }
+    if doc.selection.is_none() && !typing {
+        if copy && let Some(t) = &doc.last_text {
+            ctx.copy_text(t.clone());
+        }
+        // 1–4 right after marking (or with a note selected) changes its
+        // priority.
+        if let Some(n) = number
+            && let Some(id) = doc.active.clone()
+        {
+            let before = doc.state.clone();
+            let ink: Ink = Priority::ALL[n].into();
+            if let Some(ex) = doc.state.find_mut(&id)
+                && ex.ink() != ink
+            {
+                ex.set_ink(ink);
+                ex.updated_at = model::now_string();
+                push_undo(&mut doc.undo, &mut doc.redo, before);
+                doc.mark_dirty();
+            }
+        }
     }
     if let Some(sel) = doc.selection {
         if copy && !typing {
@@ -1787,11 +1840,16 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                     if resp.drag_stopped()
                         && let (Some(sel), Some(p)) = (doc.selection, resp.interact_pointer_pos())
                     {
+                        let _ = p;
                         let (s, e) = sel.range();
-                        if selection::text_for_range(doc.pdf.chars(i), s, e).is_empty() {
+                        let text = selection::text_for_range(doc.pdf.chars(i), s, e);
+                        if text.trim().is_empty() {
                             doc.selection = None;
                         } else {
-                            doc.popup_at = Some(p + Vec2::new(0.0, 12.0));
+                            // Marked straight away in the wheel's colour and
+                            // style; the text stays ready to copy.
+                            doc.last_text = Some(text);
+                            add_highlight(doc, tools.ink, text_style(tool), tools.merge);
                         }
                     }
                     if resp.clicked()
@@ -2252,7 +2310,11 @@ fn add_highlight(doc: &mut OpenDoc, ink: Ink, style: Style, merge: bool) {
 
 // ----- notes panel ---------------------------------------------------------
 
-fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) -> Option<NotesRequest> {
+fn notes_panel(
+    ui: &mut egui::Ui,
+    doc: &mut OpenDoc,
+    fmt: &mut (rich::NoteFont, f32),
+) -> Option<NotesRequest> {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Notes").strong().size(15.0));
@@ -2444,16 +2506,173 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) -> Option<NotesRequest> {
                     }
                     // The note box starts three lines tall and grows with its
                     // text; edits save automatically.
+                    let te_id = Id::unique(("note-edit", &id));
+                    // After a formatting button: the selection to put back,
+                    // with the keyboard back in the note.
+                    let mut refocus: Option<(usize, usize)> = None;
+                    // Formatting bar for the selected note.
+                    if is_active {
+                        let state = egui::text_edit::TextEditState::load(ui.ctx(), te_id)
+                            .unwrap_or_default();
+                        let (ca, cb) = state
+                            .cursor
+                            .char_range()
+                            .map(|r| (r.secondary.index.0, r.primary.index.0))
+                            .unwrap_or_else(|| {
+                                let n = ex.note.chars().count();
+                                (n, n)
+                            });
+                        let (lo, hi) = (ca.min(cb), ca.max(cb));
+                        let mut new_sel: Option<(usize, usize)> = None;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
+                            egui::ComboBox::from_id_salt(("note-font", &id))
+                                .selected_text(fmt.0.label())
+                                .width(58.0)
+                                .show_ui(ui, |ui| {
+                                    for f in rich::NoteFont::ALL {
+                                        ui.selectable_value(&mut fmt.0, f, f.label());
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Font for notes");
+                            let size_name = rich::SIZES
+                                .iter()
+                                .find(|(_, v)| (*v - fmt.1).abs() < 0.1)
+                                .map_or("Medium", |(n, _)| n);
+                            egui::ComboBox::from_id_salt(("note-size", &id))
+                                .selected_text(size_name)
+                                .width(66.0)
+                                .show_ui(ui, |ui| {
+                                    for (n, v) in rich::SIZES {
+                                        ui.selectable_value(&mut fmt.1, v, n);
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Text size in notes");
+                            let line: String = ex
+                                .note
+                                .chars()
+                                .take(lo)
+                                .collect::<String>()
+                                .rsplit('\n')
+                                .next()
+                                .unwrap_or("")
+                                .to_string();
+                            let line_full: String = line
+                                + &ex
+                                    .note
+                                    .chars()
+                                    .skip(lo)
+                                    .take_while(|c| *c != '\n')
+                                    .collect::<String>();
+                            let current = Block::of_line(&line_full).0;
+                            let mut block = current;
+                            egui::ComboBox::from_id_salt(("note-block", &id))
+                                .selected_text(block.label())
+                                .width(96.0)
+                                .show_ui(ui, |ui| {
+                                    for b in Block::ALL {
+                                        ui.selectable_value(&mut block, b, b.label());
+                                    }
+                                });
+                            if block != current {
+                                let d = rich::set_block(&mut ex.note, lo, hi, block);
+                                let mv = |c: usize| (c as isize + d).max(0) as usize;
+                                new_sel = Some((mv(lo), mv(hi)));
+                            }
+                            let fmt_button = |ui: &mut egui::Ui, text: RichText, hint: &str| {
+                                ui.add(egui::Button::new(text).min_size(Vec2::new(24.0, 0.0)))
+                                    .on_hover_text(hint)
+                                    .clicked()
+                            };
+                            let mut mark = None;
+                            if fmt_button(ui, RichText::new("B").strong(), "Bold (wraps in **)") {
+                                mark = Some("**");
+                            }
+                            if fmt_button(ui, RichText::new("I").italics(), "Italic (wraps in *)") {
+                                mark = Some("*");
+                            }
+                            if fmt_button(
+                                ui,
+                                RichText::new("U").underline(),
+                                "Underline (wraps in ++)",
+                            ) {
+                                mark = Some("++");
+                            }
+                            if fmt_button(
+                                ui,
+                                RichText::new("H")
+                                    .background_color(Color32::from_rgba_unmultiplied(
+                                        255, 214, 0, 140,
+                                    ))
+                                    .color(Color32::BLACK),
+                                "Highlight (wraps in ==)",
+                            ) {
+                                mark = Some("==");
+                            }
+                            if let Some(m) = mark {
+                                new_sel = Some(rich::toggle_mark(&mut ex.note, lo, hi, m));
+                            }
+                            for (label, numbered, hint) in [
+                                ("• List", false, "Bullet points"),
+                                ("1. List", true, "Numbered list"),
+                            ] {
+                                if fmt_button(ui, RichText::new(label), hint) {
+                                    let d = rich::toggle_list(&mut ex.note, lo, hi, numbered);
+                                    let mv = |c: usize| (c as isize + d).max(0) as usize;
+                                    new_sel = Some((mv(lo), mv(hi)));
+                                }
+                            }
+                        });
+                        if new_sel.is_some() {
+                            before.get_or_insert_with(|| snapshot.clone());
+                            ex.updated_at = model::now_string();
+                            changed = true;
+                            refocus = new_sel;
+                        }
+                    }
                     // Always keep two empty lines below the text, so the
                     // box grows as soon as you start a new line.
                     let rows_id = Id::unique(("note-rows", &id));
                     let rows: usize = ui.data(|d| d.get_temp(rows_id)).unwrap_or(1);
+                    let look = rich::Look {
+                        font: fmt.0,
+                        size: fmt.1,
+                        text: ui.visuals().text_color(),
+                        strong: ui.visuals().strong_text_color(),
+                        faint: ui.visuals().weak_text_color().gamma_multiply(0.7),
+                        accent,
+                        highlight: if dark {
+                            Color32::from_rgba_unmultiplied(255, 200, 0, 90)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 220, 0, 150)
+                        },
+                    };
+                    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                        let mut job = rich::layout(buf.as_str(), &look);
+                        job.wrap.max_width = wrap;
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    };
+                    let breaks_before = ex.note.matches('\n').count();
                     let out = TextEdit::multiline(&mut ex.note)
-                        .id_salt(("note", &id))
+                        .id(te_id)
                         .hint_text("Add a note…")
+                        .font(FontId::new(fmt.1, fmt.0.family(false)))
                         .desired_rows(note_rows(rows))
                         .desired_width(f32::INFINITY)
+                        .layouter(&mut layouter)
                         .show(ui);
+                    if let Some((x, y)) = refocus {
+                        let mut st = out.state.clone();
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(x),
+                            egui::text::CCursor::new(y),
+                        )));
+                        st.store(ui.ctx(), te_id);
+                        ui.memory_mut(|m| m.request_focus(te_id));
+                    }
                     let now_rows = out.galley.rows.len().max(1);
                     if now_rows != rows {
                         ui.data_mut(|d| d.insert_temp(rows_id, now_rows));
@@ -2466,6 +2685,22 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) -> Option<NotesRequest> {
                         goto = goto.take().or(Some((id.clone(), usize::MAX)));
                     }
                     if r.changed() {
+                        // Enter in a list starts the next item.
+                        // (one more line break than before)
+                        if ex.note.matches('\n').count() == breaks_before + 1
+                            && let Some(c) = out.cursor_range.map(|c| c.primary.index.0)
+                        {
+                            let ls = rich::line_start(&ex.note, c);
+                            let nls = rich::continue_list(&mut ex.note, ls);
+                            let nc = (c as isize + nls as isize - ls as isize).max(0) as usize;
+                            if nc != c {
+                                let mut st = out.state.clone();
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                    egui::text::CCursor::new(nc),
+                                )));
+                                st.store(ui.ctx(), te_id);
+                            }
+                        }
                         ex.updated_at = model::now_string();
                         changed = true;
                     }

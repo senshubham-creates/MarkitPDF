@@ -3,6 +3,7 @@ pub mod composite;
 pub mod export_pdf;
 pub mod model;
 pub mod pdf;
+pub mod rich;
 pub mod selection;
 pub mod store;
 pub mod wheel;

@@ -42,8 +42,9 @@ System Settings, Privacy & Security, and click **Open Anyway**).
     to open it again. Drag the wheel to move it.
   - The ring holds the tools: Highlight (H), Underline (U), Wavy underline
     (W), Pen (P), Text box (T), Sticky note (N) and Eraser (E).
-  - **Right-click** anywhere (or tap with two fingers on a trackpad) to bring
-    the wheel to the pointer and open it; right-click again to fold it.
+  - **Double-click or right-click** anywhere (or tap with two fingers on a
+    trackpad) to bring the wheel to the pointer and open it; do it again to
+    fold it. (Not inside the notes panel or while typing.)
   - Round buttons on the left, bottom to top: Undo, Redo, Copy, Paste,
     Screenshot, Merge highlights (dark when on), Export notes, and the menu
     (Open, Save PDF with your marks, Export Markdown, Recent, Merge
@@ -53,9 +54,10 @@ System Settings, Privacy & Security, and click **Open Anyway**).
 - **Open a PDF** from the wheel's menu, Ctrl+O (Cmd+O on a Mac), by dropping a
   PDF on the window, or from Recent. On Windows you can also run
   `MarkitPDF.exe path\to\file.pdf`.
-- **Highlight, Underline, Wavy**: drag across text, then pick P1 to P4 (or the
-  palette colour) in the popup, press 1 to 4, or Enter for the wheel's colour.
-  Highlights have no outline and the text under them stays crisp.
+- **Highlight, Underline, Wavy**: drag across text and it is marked straight
+  away in the wheel's colour. Press 1 to 4 right after to change its priority.
+  Highlights have no outline and the text under them stays crisp. Copy still
+  copies the text you just marked.
 - **Pen**: draw freehand curves; strokes are smoothed.
 - **Text box**: click the page and type. Click a box to edit it, drag its edge
   to move it. An empty box disappears.
@@ -75,6 +77,13 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   highlights, underlines, pen strokes and sticky notes as standard PDF
   annotations (they show in Acrobat, Preview and browsers, and notes appear as
   annotation comments) and text boxes as text on the page.
+- **Note formatting**: click a note to show its formatting bar: font (Sans,
+  Serif, Mono), size, paragraph style (Heading 1 to 3, Subheading), bold,
+  italic, underline, highlight, bullets and numbered lists (Enter carries a
+  list on; Enter on an empty item ends it). Notes are stored as Markdown-style
+  text (`# `, `**bold**`, `*italic*`, `++underline++`, `==highlight==`), so
+  Markdown export keeps the formatting. Fonts: Noto Sans and Noto Serif (SIL
+  Open Font License, in `assets/fonts`).
 - **Notes**: each highlight, underline or screenshot gets a card on the
   right. Its note box starts three lines tall and always keeps two empty lines
   below your text, so it grows as soon as you start a new line. It saves

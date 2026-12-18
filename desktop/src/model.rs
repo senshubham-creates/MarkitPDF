@@ -581,9 +581,9 @@ pub fn export_markdown(title: &str, state: &DocState) -> String {
             for img in &e.images {
                 out.push_str(&format!("![Screenshot](images/{img})\n\n"));
             }
-            let note = e.note.trim();
+            let note = crate::rich::to_markdown(e.note.trim());
             if !note.is_empty() {
-                out.push_str(note);
+                out.push_str(&note);
                 out.push_str("\n\n");
             }
         }

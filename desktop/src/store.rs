@@ -39,6 +39,9 @@ pub struct Settings {
     /// "Merge highlights": new highlights join the selected note.
     pub merge: bool,
     pub notes_visible: bool,
+    /// Font and text size in notes.
+    pub note_font: crate::rich::NoteFont,
+    pub note_size: f32,
 }
 
 impl Default for Settings {
@@ -50,6 +53,8 @@ impl Default for Settings {
             tool: Tool::default(),
             merge: false,
             notes_visible: true,
+            note_font: crate::rich::NoteFont::default(),
+            note_size: 14.0,
         }
     }
 }
@@ -235,6 +240,7 @@ mod tests {
             tool: Tool::Pen,
             merge: true,
             notes_visible: false,
+            ..Settings::default()
         };
         store.save_settings(&s).unwrap();
         assert_eq!(store.settings(), s);
