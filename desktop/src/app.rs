@@ -2387,11 +2387,22 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) -> Option<NotesRequest> {
                     }
                     // The note box starts three lines tall and grows with its
                     // text; edits save automatically.
-                    let edit = TextEdit::multiline(&mut ex.note)
+                    // Always keep two empty lines below the text, so the
+                    // box grows as soon as you start a new line.
+                    let rows_id = Id::unique(("note-rows", &id));
+                    let rows: usize = ui.data(|d| d.get_temp(rows_id)).unwrap_or(1);
+                    let out = TextEdit::multiline(&mut ex.note)
+                        .id_salt(("note", &id))
                         .hint_text("Add a note…")
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY);
-                    let r = ui.add(edit);
+                        .desired_rows(note_rows(rows))
+                        .desired_width(f32::INFINITY)
+                        .show(ui);
+                    let now_rows = out.galley.rows.len().max(1);
+                    if now_rows != rows {
+                        ui.data_mut(|d| d.insert_temp(rows_id, now_rows));
+                        ui.ctx().request_repaint();
+                    }
+                    let r = out.response;
                     if r.gained_focus() {
                         // One undo step for each round of typing in a note.
                         before.get_or_insert_with(|| snapshot.clone());
@@ -2462,6 +2473,12 @@ fn notes_panel(ui: &mut egui::Ui, doc: &mut OpenDoc) -> Option<NotesRequest> {
 
 // ----- helpers -------------------------------------------------------------
 
+/// Height of a note box, in lines, for a note that takes `rows` lines:
+/// three at least, and always two empty lines below the text.
+fn note_rows(rows: usize) -> usize {
+    (rows + 2).max(3)
+}
+
 /// Loads a PNG from the note pictures folder as a texture.
 fn load_picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
     let img = image::open(path).ok()?.to_rgba8();
@@ -2501,6 +2518,15 @@ fn sanitize_file_name(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::note_rows;
+
+    #[test]
+    fn note_box_grows_from_the_second_line() {
+        assert_eq!(note_rows(1), 3);
+        assert_eq!(note_rows(2), 4);
+        assert_eq!(note_rows(5), 7);
+    }
+
     use super::*;
 
     #[test]

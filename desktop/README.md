@@ -31,14 +31,15 @@ System Settings, Privacy & Security, and click **Open Anyway**).
     strip of quick colours (P1 red, P2 blue, P3 yellow, P4 grey, and your
     last other colour) underneath. The colours were picked to stay apart for
     colour-blind eyes.
-  - Tap the coloured middle to open the outer colour layer: a large disc
-    grows out of the wheel, a dark band of P1 to P4 and greys sweeps round
-    it, and colour tiles fly out and settle in columns. Drag the tiles (or
-    scroll) to turn the ring, tap a colour to choose it, or tap away to close.
-    Colours outside P1 to P4 carry no priority; notes made with them are
-    listed under "Other colours".
-  - Drag the wheel to move it. Double-click the middle to fold it to a small
-    dot; tap the dot to open it again.
+  - Tap the rainbow chip at the end of the strip to open the outer colour
+    layer: a large disc grows out of the wheel, a dark band of P1 to P4 and
+    greys sweeps round it, and colour tiles fly out and settle in columns.
+    Drag the tiles (or scroll) to turn the ring and tap a colour to choose it.
+    It closes by itself when you pick a colour or anything else on the wheel,
+    tap away, or press Esc. Colours outside P1 to P4 carry no priority; notes
+    made with them are listed under "Other colours".
+  - Tap the coloured middle to fold the wheel to a small dot, and tap the dot
+    to open it again. Drag the wheel to move it.
   - The ring holds the tools: Highlight (H), Underline (U), Wavy underline
     (W), Pen (P), Text box (T), Sticky note (N) and Eraser (E).
   - Round buttons on the left: menu (Open, Save PDF with your marks, Export
@@ -72,7 +73,8 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   annotations (they show in Acrobat, Preview and browsers, and notes appear as
   annotation comments) and text boxes as text on the page.
 - **Notes**: each highlight, underline or screenshot gets a card on the
-  right. Its note box starts three lines tall, grows as you write and saves
+  right. Its note box starts three lines tall and always keeps two empty lines
+  below your text, so it grows as soon as you start a new line. It saves
   by itself. Exporting Markdown copies the pictures into an `images` folder
   next to the file.
 - **Merge highlights**: when on, new marks of the same colour and style are

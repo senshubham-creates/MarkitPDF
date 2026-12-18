@@ -6,12 +6,14 @@
 //!   sticky note, eraser) with the chosen one dark, small round buttons on
 //!   the left (undo, redo, copy, paste, screenshot, menu) and a strip of
 //!   quick colours below it (P1–P4 and the last palette colour).
-//! - **Outer layer** (tap the coloured middle): a large disc opens around
+//! - **Outer layer** (tap the rainbow chip): a large disc opens around
 //!   the wheel with a band of priority colours and greys, and around it
 //!   columns of colour tiles that fly out into place. Drag the tiles (or
-//!   scroll) to turn the ring; tap one to choose it.
+//!   scroll) to turn the ring; tap one to choose it. It closes when you pick
+//!   a colour or anything else on the wheel, tap away, or press Esc.
 //!
-//! Drag the wheel to move it; double-click the middle to fold it to a dot.
+//! Tap the middle to fold the wheel to a dot and open it again; drag it to
+//! move it.
 //! Geometry and hit testing are plain functions so they can be unit-tested
 //! without a window.
 
@@ -479,7 +481,7 @@ impl WheelView {
 
     fn hover_text(&self, p: Part) -> String {
         match p {
-            Part::Hub => "Tap for colours. Drag to move. Double-click to fold the wheel.".into(),
+            Part::Hub => "Tap to close or open the wheel. Drag to move.".into(),
             Part::ZoomOut => "Zoom out (Ctrl/Cmd −)".into(),
             Part::ZoomIn => "Zoom in (Ctrl/Cmd +)".into(),
             Part::ZoomReset => "Reset zoom to 100% (Ctrl/Cmd 0)".into(),
@@ -488,7 +490,7 @@ impl WheelView {
                 "{}. With text selected, marks it in this colour.",
                 p.label()
             ),
-            Part::More => "All colours".into(),
+            Part::More => "All colours (tap again to close)".into(),
             Part::Swatch(i) => match cells().get(i).map(|c| c.ink) {
                 Some(Ink::Priority(p)) => p.label().into(),
                 Some(Ink::Custom(c)) => format!(
@@ -568,8 +570,11 @@ pub fn show(
     } else {
         pointer.and_then(|p| hit(p - center, t > 0.5, layer_live, state.turn))
     };
-    // A press away from the open colour layer closes it.
-    if state.palette_open && over.is_none() && !dragging && ctx.input(|i| i.pointer.any_pressed()) {
+    // A press away from the open colour ring, or Esc, closes it.
+    if state.palette_open
+        && ((over.is_none() && !dragging && ctx.input(|i| i.pointer.any_pressed()))
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+    {
         state.palette_open = false;
     }
     let mut action = None;
@@ -627,18 +632,18 @@ pub fn show(
                     ctx.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
                 }
             }
-            if resp.double_clicked() && part == Part::Hub && state.open {
-                // Fold the wheel to a dot.
-                state.open = false;
-                state.palette_open = false;
-                changed = true;
-            } else if resp.clicked() && enabled {
+            if resp.clicked() && enabled {
+                // Choosing anything on the wheel closes the colour ring.
+                let ring_was_open = state.palette_open;
+                if !matches!(part, Part::More | Part::Layer) {
+                    state.palette_open = false;
+                }
                 match part {
                     Part::Hub => {
-                        if state.open {
-                            state.palette_open = !state.palette_open;
-                        } else {
-                            state.open = true;
+                        // With the colour ring open, the middle just closes
+                        // it; otherwise it folds or opens the wheel.
+                        if !ring_was_open {
+                            state.open = !state.open;
                         }
                         changed = true;
                     }
@@ -647,7 +652,7 @@ pub fn show(
                     Part::ZoomReset => action = Some(Action::ZoomReset),
                     Part::Tool(tool) => action = Some(Action::Tool(tool)),
                     Part::Colour(p) => action = Some(Action::Ink(Ink::Priority(p))),
-                    Part::More => state.palette_open = true,
+                    Part::More => state.palette_open = !state.palette_open,
                     Part::Swatch(i) => {
                         state.palette_open = false;
                         if let Some(c) = cells().get(i) {
