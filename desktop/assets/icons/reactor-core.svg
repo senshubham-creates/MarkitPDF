@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<!-- MarkitPDF open wheel middle: the reactor's glowing triangle. currentColor = the colour in use. -->
+<defs><radialGradient id="g" cx="50" cy="49" r="48" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="currentColor" stop-opacity=".6"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></radialGradient></defs>
+<circle cx="50" cy="50" r="48" fill="url(#g)"/>
+<polygon points="25.2,34.4 74.8,34.4 50.0,78.5" fill="currentColor" stroke="#22242a" stroke-width="6" stroke-linejoin="round"/>
+<polygon points="35.1,40.2 64.9,40.2 50.0,66.7" fill="#ffffff" fill-opacity=".35"/>
+<polygon points="43.0,45.0 57.0,45.0 50.0,57.3" fill="#ffffff" fill-opacity=".8"/>
+</svg>

@@ -14,6 +14,12 @@ macro_rules! icon {
     };
 }
 
+/// The folded wheel: an original reactor-style disc (MarkitPDF's own
+/// drawing); `currentColor` is the colour in use.
+pub const REACTOR: &str = include_str!("../assets/icons/reactor.svg");
+/// The open wheel's middle: the reactor's glowing triangle.
+pub const REACTOR_CORE: &str = include_str!("../assets/icons/reactor-core.svg");
+
 pub fn tool_svg(tool: Tool) -> &'static str {
     match tool {
         Tool::Cursor => icon!("cursor"),
@@ -99,6 +105,18 @@ fn cache() -> &'static Mutex<HashMap<Key, Option<TextureHandle>>> {
 /// Paints the icon `svg` centred at `c`, `s` points across. Returns false
 /// if it couldn't be drawn (the caller then draws its own).
 pub fn paint(p: &Painter, svg: &'static str, c: Pos2, s: f32, colour: Color32) -> bool {
+    paint_turned(p, svg, c, s, colour, 0.0)
+}
+
+/// Like [`paint`], turned by `angle` (radians, clockwise) about its middle.
+pub fn paint_turned(
+    p: &Painter,
+    svg: &'static str,
+    c: Pos2,
+    s: f32,
+    colour: Color32,
+    angle: f32,
+) -> bool {
     let ppp = p.ctx().pixels_per_point();
     // Sizes are rounded up to steps of 8 pixels, so an icon that grows in
     // an animation reuses a few pictures (scaled a little) rather than
@@ -121,12 +139,16 @@ pub fn paint(p: &Painter, svg: &'static str, c: Pos2, s: f32, colour: Color32) -
         return false;
     };
     let rect = Rect::from_center_size(c, Vec2::splat(s));
-    p.image(
-        tex.id(),
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    mesh.add_rect_with_uv(
         rect,
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         Color32::WHITE,
     );
+    if angle != 0.0 {
+        mesh.rotate(egui::emath::Rot2::from_angle(angle), c);
+    }
+    p.add(egui::Shape::mesh(mesh));
     true
 }
 
@@ -140,7 +162,7 @@ mod tests {
             .iter()
             .map(|t| tool_svg(*t))
             .chain(Button::ALL.iter().map(|b| button_svg(*b)));
-        for svg in svgs {
+        for svg in svgs.chain([REACTOR, REACTOR_CORE]) {
             let img = rasterize(svg, Color32::RED, 48).expect("icon draws");
             assert_eq!(img.resolution(), [48, 48]);
             // Something was drawn, in red.

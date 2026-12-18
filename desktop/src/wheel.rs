@@ -1361,20 +1361,19 @@ fn paint(
         );
     }
 
-    // The coloured middle: tap to close.
-    let hub_ring = if hovered == Some(Part::Hub) { 3.0 } else { 2.0 };
-    p.circle(c, r(HUB_R), fill, Stroke::new(hub_ring, accent));
-    p.text(
-        c,
-        Align2::CENTER_CENTER,
-        if matches!(ink, Ink::Custom(_)) {
-            String::new()
+    // The middle: the reactor's triangle, glowing in the colour; tap to
+    // fold. It turns into place as the wheel opens.
+    let _ = fill;
+    let hub_size = r(HUB_R * 2.0)
+        * if hovered == Some(Part::Hub) {
+            1.08
         } else {
-            ink.short().to_string()
-        },
-        FontId::proportional(r(14.0)),
-        wc().ink,
-    );
+            1.0
+        };
+    let settle = (1.0 - soft_back_out(phase(t, 0.0, 0.8))) * TAU / 3.0;
+    if !crate::icons::paint_turned(&p, crate::icons::REACTOR_CORE, c, hub_size, accent, -settle) {
+        p.circle(c, r(HUB_R), fill, Stroke::new(2.0, accent));
+    }
 }
 
 /// The folded wheel: a reactor-style disc (an original drawing in the
@@ -1386,29 +1385,9 @@ fn paint(
 /// spreads it out for the opening animation; `scale` makes it give under a
 /// press and lift while dragged.
 fn paint_reactor(p: &Painter, c: Pos2, open: f32, scale: f32, ink: Ink, hover: bool) {
-    let fill = ink.fill_rgb();
     let accent = rgb(ink.accent_rgb());
     let r = CLOSED_R * scale * (1.0 + open * 0.55);
-    let ri = r * 0.78;
-    let rot = open * TAU / 3.0;
-    // A point given in units of the outer radius (y down), turned and placed.
-    let at = |x: f32, y: f32| -> Pos2 {
-        let (s, co) = rot.sin_cos();
-        c + Vec2::new(x * co - y * s, x * s + y * co) * r
-    };
-    let on_ring = |deg: f32| -> Pos2 {
-        let a = deg.to_radians();
-        at(a.cos() * 0.8, a.sin() * 0.8)
-    };
-    let mix = |a: [u8; 3], b: [u8; 3], f: f32| {
-        Color32::from_rgb(
-            (a[0] as f32 + (b[0] as f32 - a[0] as f32) * f) as u8,
-            (a[1] as f32 + (b[1] as f32 - a[1] as f32) * f) as u8,
-            (a[2] as f32 + (b[2] as f32 - a[2] as f32) * f) as u8,
-        )
-    };
-
-    // Glow round the whole disc, in the colour.
+    // Glow round the disc, in the colour.
     for k in 0..9 {
         let f = 1.0 - k as f32 / 9.0;
         p.circle_stroke(
@@ -1418,85 +1397,19 @@ fn paint_reactor(p: &Painter, c: Pos2, open: f32, scale: f32, ink: Ink, hover: b
         );
     }
     shadow(p, c + Vec2::new(0.0, (scale - 1.0).max(0.0) * 40.0), r);
-
-    // The dark body, then the light panels, faintly lit by the colour.
-    let dark = Color32::from_rgb(0x22, 0x24, 0x2a);
-    p.circle_filled(c, r, dark);
-    p.circle_filled(c, ri, mix([0xf2, 0xf6, 0xfa], fill, 0.18));
-
-    // The inner triangle glows in the colour: bright in the middle.
-    let tri = [at(-0.27, -0.17), at(0.27, -0.17), at(0.0, 0.31)];
-    let mid = at(0.0, -0.01);
-    // Light spilling from the triangle onto the panels round it.
-    for k in 0..8 {
-        p.circle_filled(
-            mid,
-            r * (0.62 - k as f32 * 0.06),
-            accent.gamma_multiply(0.07),
-        );
-    }
-    p.add(Shape::convex_polygon(tri.to_vec(), accent, Stroke::NONE));
-    let inner: Vec<Pos2> = tri.iter().map(|q| mid + (*q - mid) * 0.6).collect();
-    p.add(Shape::convex_polygon(inner, rgb(fill), Stroke::NONE));
-    let core: Vec<Pos2> = tri.iter().map(|q| mid + (*q - mid) * 0.28).collect();
-    p.add(Shape::convex_polygon(
-        core,
-        mix(fill, [255, 255, 255], 0.75),
-        Stroke::NONE,
-    ));
-
-    // Dark struts (with a faint highlight along each, like printed plastic).
-    let sw = r * 0.068;
-    let sheen = Color32::from_rgb(0x3e, 0x42, 0x4c);
-    let big = [at(-0.62, -0.40), at(0.62, -0.40), at(0.0, 0.77)];
-    let y_chord: f32 = -0.40;
-    let x_chord = (0.79f32 * 0.79 - y_chord * y_chord).sqrt();
-    let along = |a: Pos2, b: Pos2, t: f32| a + (b - a) * t;
-    let struts = [
-        // The long top bar, wall to wall.
-        (at(-x_chord, y_chord), at(x_chord, y_chord)),
-        // The big triangle's sides.
-        (big[0], big[2]),
-        (big[1], big[2]),
-        // The inner triangle and the bars joining its corners to the big one.
-        (tri[0], tri[1]),
-        (tri[1], tri[2]),
-        (tri[2], tri[0]),
-        (tri[0], big[0]),
-        (tri[1], big[1]),
-        (tri[2], big[2]),
-        // Spokes out to the ring: two up, one each side, two down.
-        (at(-0.21, y_chord), on_ring(-110.0)),
-        (at(0.21, y_chord), on_ring(-70.0)),
-        (along(big[0], big[2], 0.35), on_ring(186.0)),
-        (along(big[1], big[2], 0.35), on_ring(-6.0)),
-        (along(big[0], big[2], 0.66), on_ring(126.0)),
-        (along(big[1], big[2], 0.66), on_ring(54.0)),
-    ];
-    for (a, b) in struts {
-        p.line_segment([a, b], Stroke::new(sw, dark));
-        p.circle_filled(a, sw / 2.0, dark);
-        p.circle_filled(b, sw / 2.0, dark);
-    }
-    for (a, b) in struts {
-        p.line_segment([a, b], Stroke::new(sw * 0.22, sheen));
-    }
-
-    // The thick outer ring, lit from the top left.
-    p.circle_stroke(
-        c,
-        r - 1.0,
-        Stroke::new(1.2, Color32::from_rgb(0x5a, 0x5f, 0x6b)),
-    );
-    sector(
+    // The disc itself is a vector icon (assets/icons/reactor.svg), drawn
+    // sharp at its exact size; it turns a third of a turn as it opens.
+    if !crate::icons::paint_turned(
         p,
+        crate::icons::REACTOR,
         c,
-        (r - 2.2, r - 0.4),
-        (-PI * 0.95, -PI * 0.45),
-        Color32::from_white_alpha(70),
-        Stroke::NONE,
-    );
-    p.circle_stroke(c, ri, Stroke::new(1.0, Color32::from_rgb(0x12, 0x13, 0x17)));
+        r * 2.0,
+        accent,
+        open * TAU / 3.0,
+    ) {
+        p.circle_filled(c, r, Color32::from_rgb(0x22, 0x24, 0x2a));
+        p.circle_filled(c, r * 0.45, accent);
+    }
     if hover {
         p.circle_stroke(c, r + 2.0, Stroke::new(2.0, accent));
     }
