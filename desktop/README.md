@@ -145,7 +145,10 @@ System Settings, Privacy & Security, and click **Open Anyway**).
 - **App icon**: a tilted page with a highlight, a wavy underline and a
   blue sticky note with a small "m" (our own drawing, `assets/icon/markitpdf.svg`).
   The Mac .app uses `markitpdf.icns`, the Windows .exe has `markitpdf.ico`
-  built in (`build.rs`), and the window sets it too.
+  built in (`build.rs`), and the window sets it too. When packaging a Mac
+  build by hand, fill `__BUILD__` in `packaging/macos/Info.plist` with a
+  number that rises each build (e.g. `git rev-list --count HEAD`); macOS
+  caches icons by bundle version and otherwise keeps a stale, blank icon.
 - **Text boxes** have the same formatting bar as notes while you type in
   them (font, size 8–48, headings, bold, italic, underline, highlight,
   lists), plus text colour, background colour (on/off) and a border
