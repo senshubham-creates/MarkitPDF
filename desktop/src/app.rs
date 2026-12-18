@@ -324,6 +324,7 @@ impl MarkitApp {
             center: settings.wheel_center.map(|[x, y]| Pos2::new(x, y)),
             open: settings.wheel_open,
             palette_open: false,
+            turn: 0.0,
         };
         let fatal = crate::pdf::pdfium().err().map(|e| format!("{e:#}"));
         MarkitApp {
@@ -777,7 +778,7 @@ impl MarkitApp {
         let (pivot, pos) = if to_right {
             (
                 Align2::LEFT_CENTER,
-                Pos2::new(wheel_center.x + wheel::COLOUR_ACTIVE_OUT + 10.0, anchor.y),
+                Pos2::new(wheel_center.x + wheel::RING_R + 12.0, anchor.y),
             )
         } else {
             (

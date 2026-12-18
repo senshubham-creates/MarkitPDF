@@ -1,19 +1,22 @@
 //! The round tool wheel that floats over the pages, in the style of a
-//! drawing app's brush wheel.
+//! drawing app's brush wheel. It has two layers:
 //!
-//! - Tap the coloured middle to open or close it; drag any part to move it.
-//! - Inner disc: zoom (− 100% +).
-//! - Ring: the marking tools (highlight, underline, wavy underline, pen,
-//!   text box, sticky note, eraser). The chosen tool is dark.
-//! - Around the outside: the P1–P4 colours and "More", which opens a full
-//!   palette around the wheel. Palette colours carry no priority.
-//! - Small round buttons beside it: undo, redo, copy, paste, screenshot and
-//!   a menu for files.
+//! - **Inner layer** (the wheel itself): the zoom disc (− 100% +), a ring of
+//!   marking tools (highlight, underline, wavy underline, pen, text box,
+//!   sticky note, eraser) with the chosen one dark, small round buttons on
+//!   the left (undo, redo, copy, paste, screenshot, menu) and a strip of
+//!   quick colours below it (P1–P4 and the last palette colour).
+//! - **Outer layer** (tap the coloured middle): a large disc opens around
+//!   the wheel with a band of priority colours and greys, and around it
+//!   columns of colour tiles that fly out into place. Drag the tiles (or
+//!   scroll) to turn the ring; tap one to choose it.
 //!
+//! Drag the wheel to move it; double-click the middle to fold it to a dot.
 //! Geometry and hit testing are plain functions so they can be unit-tested
 //! without a window.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, LayerId, Order, Painter, Pos2,
@@ -23,34 +26,48 @@ use eframe::egui::{
 use crate::model::{Ink, Priority};
 
 // Radii, in points, of the open wheel.
-/// The coloured middle (tap to open/close).
+/// The coloured middle (tap for the colour layer).
 pub const HUB_R: f32 = 24.0;
-/// The grey inner disc with the zoom controls.
+/// The grey disc with zoom controls.
 pub const INNER_R: f32 = 66.0;
-/// Outer edge of the white ring of tools.
+/// The white ring of tools.
 pub const RING_R: f32 = 114.0;
-/// The colour arcs around the outside.
-pub const COLOUR_IN: f32 = 119.0;
-pub const COLOUR_OUT: f32 = 143.0;
-/// The chosen colour sticks out a little further.
-pub const COLOUR_ACTIVE_OUT: f32 = 153.0;
-/// The palette's rings of colours, outside the colour arcs.
-pub const PALETTE_IN: f32 = 160.0;
-pub const PALETTE_RING: f32 = 18.0;
-pub const PALETTE_RINGS: usize = 4;
-pub const PALETTE_STEPS: usize = 24;
-pub const PALETTE_OUT: f32 = PALETTE_IN + PALETTE_RING * PALETTE_RINGS as f32;
-/// The small round buttons beside the wheel.
+/// The small buttons sit on this circle.
 pub const BUTTON_ORBIT: f32 = 177.0;
 pub const BUTTON_R: f32 = 16.0;
-/// Radius of the whole closed wheel.
+/// Radius of the closed wheel (a dot).
 pub const CLOSED_R: f32 = 31.0;
-/// Space kept between the wheel and the window edge.
+
+// The quick colour strip under the wheel.
+const CHIPS: usize = 5;
+const CHIP_W: f32 = 30.0;
+const CHIP_H: f32 = 20.0;
+const CHIP_GAP: f32 = 6.0;
+const CHIP_Y: f32 = RING_R + 26.0;
+
+// The colour layer.
+/// The light disc behind the wheel.
+pub const DISC_R: f32 = 232.0;
+/// The dark band of priority colours and greys.
+pub const BAND_IN: f32 = 236.0;
+pub const BAND_OUT: f32 = 268.0;
+/// Colour tiles start here and stack outwards.
+pub const TILE_IN: f32 = 273.0;
+pub const TILE_H: f32 = 23.0;
+const TILE_STEP: f32 = 25.0;
+pub const MAX_TILES: usize = 8;
+pub const LAYER_OUT: f32 = TILE_IN + TILE_STEP * MAX_TILES as f32;
+/// Tile columns around the ring (one every 5°).
+pub const COLUMNS: usize = 72;
+/// Priority segments in the band, then this many greys.
+const GREYS: usize = 24;
+
+/// Keep this far from the window's edges.
 const EDGE: f32 = 6.0;
-/// How long opening or closing takes.
+/// How long the wheel takes to open or close.
 const OPEN_SECS: f32 = 0.34;
-/// Gap between two colour arcs, in radians.
-const COLOUR_GAP: f32 = 0.05;
+/// How long the colour layer takes to open or close.
+const LAYER_SECS: f32 = 0.6;
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, Default,
@@ -146,14 +163,17 @@ pub enum Part {
     ZoomIn,
     ZoomReset,
     Tool(Tool),
+    /// A quick colour chip under the wheel.
     Colour(Priority),
-    /// The "More colours" arc that opens the palette.
+    /// The last chip: opens the colour layer.
     More,
-    /// A palette colour, as an index into [`palette`].
+    /// A cell of the colour layer, as an index into [`cells`].
     Swatch(usize),
     Button(Button),
     /// On the wheel, but not on anything you can press (only drags it).
     Body,
+    /// On the open colour layer between colours (drag to turn it).
+    Layer,
 }
 
 /// What the wheel asks the app to do this frame.
@@ -173,17 +193,15 @@ fn angle(v: Vec2) -> f32 {
     v.y.atan2(v.x).rem_euclid(TAU)
 }
 
+/// Difference of two angles, in `(-PI, PI]`.
+fn angle_diff(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(TAU);
+    if d > PI { d - TAU } else { d }
+}
+
 /// Middle angle of a tool's slice. Tool 0 is at the top.
 pub fn tool_angle(i: usize) -> f32 {
     -PI / 2.0 + i as f32 * TAU / Tool::ALL.len() as f32
-}
-
-/// Number of arcs around the outside: P1–P4 and "More".
-const COLOUR_ARCS: usize = 5;
-
-/// Middle angle of a colour arc: P1 top-left, then clockwise, "More" last.
-pub fn colour_angle(i: usize) -> f32 {
-    -PI / 2.0 - PI / COLOUR_ARCS as f32 + i as f32 * TAU / COLOUR_ARCS as f32
 }
 
 /// Centre of a small button, relative to the wheel's centre. They sit in an
@@ -194,25 +212,11 @@ pub fn button_offset(i: usize) -> Vec2 {
     Vec2::angled(a) * BUTTON_ORBIT
 }
 
-/// The palette, ring by ring from the inside out: light, medium and strong
-/// colours in 24 hues, then 12 greys (white to black) and 12 earth tones.
-pub fn palette() -> Vec<[u8; 3]> {
-    let mut out = Vec::with_capacity(PALETTE_RINGS * PALETTE_STEPS);
-    for (s, l) in [(0.95, 0.82), (0.85, 0.66), (0.85, 0.46)] {
-        for i in 0..PALETTE_STEPS {
-            out.push(hsl(i as f32 / PALETTE_STEPS as f32 * 360.0, s, l));
-        }
-    }
-    for i in 0..12 {
-        let v = (255.0 * (1.0 - i as f32 / 11.0)).round() as u8;
-        out.push([v, v, v]);
-    }
-    for i in 0..12 {
-        let h = 18.0 + i as f32 * 2.5;
-        let l = 0.78 - i as f32 * 0.05;
-        out.push(hsl(h, 0.45, l));
-    }
-    out
+/// A quick colour chip, relative to the wheel's centre: P1–P4, then the
+/// one that opens the colour layer.
+pub fn chip_rect(i: usize) -> Rect {
+    let x = (i as f32 - (CHIPS as f32 - 1.0) / 2.0) * (CHIP_W + CHIP_GAP);
+    Rect::from_center_size(Pos2::new(x, CHIP_Y), Vec2::new(CHIP_W, CHIP_H))
 }
 
 /// HSL (degrees, 0–1, 0–1) to RGB.
@@ -232,8 +236,135 @@ pub fn hsl(h: f32, s: f32, l: f32) -> [u8; 3] {
     [r, g, b].map(|v| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8)
 }
 
-/// Which part of the wheel is at offset `v` from its centre.
-pub fn hit(v: Vec2, open: bool, palette_open: bool) -> Option<Part> {
+/// A small, steady pseudo-random number in `[0, 1)` for `n`, so the tiles
+/// look hand-placed but are the same every run.
+fn jitter(n: u32) -> f32 {
+    let mut x = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x % 10_000) as f32 / 10_000.0
+}
+
+/// One colour on the colour layer: a slice of a ring at angle `a` (before
+/// the layer is turned), between radii `r0` and `r1`.
+#[derive(Clone, Debug)]
+pub struct Cell {
+    pub ink: Ink,
+    pub label: String,
+    pub a: f32,
+    pub half: f32,
+    pub r0: f32,
+    pub r1: f32,
+    /// When it starts flying in, as a fraction of the opening.
+    pub delay: f32,
+    /// Part of the dark band (rather than a tile).
+    pub band: bool,
+}
+
+/// Families of tile columns, clockwise from the top: name, hue, and how
+/// colourful the six columns of the family are.
+const FAMILIES: [(&str, f32, [f32; 6]); 12] = [
+    ("R", 356.0, [0.92, 0.82, 0.7, 0.55, 0.42, 0.3]),
+    ("YR", 22.0, [0.95, 0.85, 0.72, 0.58, 0.45, 0.32]),
+    ("Y", 48.0, [0.95, 0.88, 0.78, 0.62, 0.48, 0.34]),
+    ("YG", 78.0, [0.75, 0.66, 0.56, 0.46, 0.36, 0.26]),
+    ("G", 128.0, [0.7, 0.6, 0.5, 0.42, 0.34, 0.25]),
+    ("BG", 172.0, [0.75, 0.65, 0.55, 0.45, 0.35, 0.25]),
+    ("B", 202.0, [0.9, 0.8, 0.68, 0.55, 0.42, 0.3]),
+    ("BV", 228.0, [0.75, 0.65, 0.55, 0.45, 0.35, 0.25]),
+    ("V", 268.0, [0.7, 0.6, 0.5, 0.42, 0.34, 0.25]),
+    ("RV", 312.0, [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]),
+    ("RP", 338.0, [0.85, 0.75, 0.62, 0.5, 0.4, 0.3]),
+    ("E", 26.0, [0.5, 0.42, 0.36, 0.3, 0.24, 0.18]),
+];
+
+/// Every colour on the colour layer: first the band (P1–P4, then greys
+/// from white to black), then the tiles, column by column.
+pub fn cells() -> &'static [Cell] {
+    static CELLS: OnceLock<Vec<Cell>> = OnceLock::new();
+    CELLS.get_or_init(|| {
+        let mut out = Vec::new();
+        // The band: four priority blocks of 30°, centred on the top, then
+        // greys going clockwise round the rest.
+        let p_w = 30.0_f32.to_radians();
+        let start = -PI / 2.0 - 2.0 * p_w;
+        for (i, p) in Priority::ALL.into_iter().enumerate() {
+            out.push(Cell {
+                ink: Ink::Priority(p),
+                label: p.short().into(),
+                a: start + (i as f32 + 0.5) * p_w,
+                half: p_w / 2.0,
+                r0: BAND_IN,
+                r1: BAND_OUT,
+                delay: 0.1 + 0.02 * i as f32,
+                band: true,
+            });
+        }
+        let g_w = (TAU - 4.0 * p_w) / GREYS as f32;
+        for i in 0..GREYS {
+            let v = (255.0 * (1.0 - i as f32 / (GREYS - 1) as f32)).round() as u8;
+            let label = match i {
+                0 => "White".to_string(),
+                n if n == GREYS - 1 => "Black".to_string(),
+                n => format!("N{n}"),
+            };
+            out.push(Cell {
+                ink: Ink::Custom([v, v, v]),
+                label,
+                a: start + 4.0 * p_w + (i as f32 + 0.5) * g_w,
+                half: g_w / 2.0,
+                r0: BAND_IN,
+                r1: BAND_OUT,
+                delay: 0.18 + 0.12 * i as f32 / GREYS as f32,
+                band: true,
+            });
+        }
+        // The tiles: columns of one hue, strong next to the band and paler
+        // further out, with ragged ends.
+        let col_w = TAU / COLUMNS as f32;
+        for col in 0..COLUMNS {
+            let (name, hue, sats) = FAMILIES[col / 6];
+            let k = col % 6;
+            let n = 4 + (jitter(col as u32 * 7 + 3) * 5.0) as usize;
+            let h = hue + k as f32 * 2.0;
+            let earth = name == "E";
+            for j in 0..n.min(MAX_TILES) {
+                let f = j as f32 / (MAX_TILES - 1) as f32;
+                let l = if earth {
+                    0.3 + 0.55 * f
+                } else {
+                    0.42 + 0.48 * f
+                };
+                let r0 = TILE_IN + j as f32 * TILE_STEP;
+                out.push(Cell {
+                    ink: Ink::Custom(hsl(h, sats[k], l)),
+                    label: format!("{name}{k}{j}"),
+                    a: -PI / 2.0 + (col as f32 + 0.5) * col_w,
+                    half: col_w / 2.0,
+                    r0,
+                    r1: r0 + TILE_H,
+                    delay: 0.16 + 0.24 * jitter(col as u32 * 13 + 1) + 0.025 * j as f32,
+                    band: false,
+                });
+            }
+        }
+        out
+    })
+}
+
+/// How far out the tiles of the column at angle `a` (layer turned by
+/// `turn`) reach.
+fn column_out(a: f32, turn: f32) -> f32 {
+    let col_w = TAU / COLUMNS as f32;
+    let col = ((a - turn + PI / 2.0).rem_euclid(TAU) / col_w) as usize % COLUMNS;
+    let n = 4 + (jitter(col as u32 * 7 + 3) * 5.0) as usize;
+    TILE_IN + TILE_STEP * n.min(MAX_TILES) as f32
+}
+
+/// Which part of the wheel is at offset `v` from its centre. `layer` is
+/// whether the colour layer is open, `turn` how far it is turned.
+pub fn hit(v: Vec2, open: bool, layer: bool, turn: f32) -> Option<Part> {
     let r = v.length();
     if !open {
         return (r <= CLOSED_R).then_some(Part::Hub);
@@ -256,41 +387,41 @@ pub fn hit(v: Vec2, open: bool, palette_open: bool) -> Option<Part> {
         let i = ((a + PI / 2.0 + PI / n).rem_euclid(TAU) / (TAU / n)) as usize;
         return Some(Part::Tool(Tool::ALL[i.min(Tool::ALL.len() - 1)]));
     }
-    if r < COLOUR_IN {
-        return Some(Part::Body);
-    }
-    if r <= COLOUR_ACTIVE_OUT {
-        let n = COLOUR_ARCS as f32;
-        let i = ((a + PI / 2.0 + 2.0 * PI / n).rem_euclid(TAU) / (TAU / n)) as usize;
-        return Some(match i {
-            0..=3 => Part::Colour(Priority::ALL[i]),
-            _ => Part::More,
-        });
-    }
-    if palette_open {
-        if (PALETTE_IN..=PALETTE_OUT).contains(&r) {
-            let ring = (((r - PALETTE_IN) / PALETTE_RING) as usize).min(PALETTE_RINGS - 1);
-            let step = TAU / PALETTE_STEPS as f32;
-            // Swatch 0 is centred at the top.
-            let i = ((a + PI / 2.0 + step / 2.0).rem_euclid(TAU) / step) as usize;
-            return Some(Part::Swatch(
-                ring * PALETTE_STEPS + i.min(PALETTE_STEPS - 1),
-            ));
+    if layer {
+        if r >= BAND_IN
+            && let Some(i) = cells().iter().position(|c| {
+                (c.r0..=c.r1).contains(&r) && angle_diff(a, c.a + turn).abs() <= c.half
+            })
+        {
+            return Some(Part::Swatch(i));
+        }
+        if r <= BAND_OUT || r <= column_out(a, turn) {
+            return Some(Part::Layer);
         }
         return None;
     }
-    Button::ALL
+    if let Some((_, b)) = Button::ALL
         .iter()
         .enumerate()
         .find(|(i, _)| (v - button_offset(*i)).length() <= BUTTON_R + 1.0)
-        .map(|(_, b)| Part::Button(*b))
+    {
+        return Some(Part::Button(*b));
+    }
+    let p = Pos2::ZERO + v;
+    (0..CHIPS)
+        .find(|i| chip_rect(*i).expand(2.0).contains(p))
+        .map(|i| match i {
+            0..=3 => Part::Colour(Priority::ALL[i]),
+            _ => Part::More,
+        })
 }
 
-/// How far the wheel reaches from its centre.
-pub fn reach(open: bool, palette_open: bool) -> f32 {
-    match (open, palette_open) {
+/// How far the wheel reaches from its centre (with the colour layer, how
+/// far that reaches).
+pub fn reach(open: bool, layer: bool) -> f32 {
+    match (open, layer) {
         (false, _) => CLOSED_R,
-        (true, true) => PALETTE_OUT + 2.0,
+        (true, true) => LAYER_OUT + 2.0,
         (true, false) => BUTTON_ORBIT + BUTTON_R + 2.0,
     }
 }
@@ -317,7 +448,10 @@ pub struct WheelState {
     /// Centre of the wheel. `None` until first shown, then placed top-left.
     pub center: Option<Pos2>,
     pub open: bool,
+    /// The colour layer is open.
     pub palette_open: bool,
+    /// How far the colour layer is turned, in radians.
+    pub turn: f32,
 }
 
 /// What the wheel shows; read from the app each frame.
@@ -343,9 +477,9 @@ impl WheelView {
         }
     }
 
-    fn hover_text(&self, p: Part, palette: &[[u8; 3]]) -> String {
+    fn hover_text(&self, p: Part) -> String {
         match p {
-            Part::Hub => "Tap to open or close. Drag to move.".into(),
+            Part::Hub => "Tap for colours. Drag to move. Double-click to fold the wheel.".into(),
             Part::ZoomOut => "Zoom out (Ctrl/Cmd −)".into(),
             Part::ZoomIn => "Zoom in (Ctrl/Cmd +)".into(),
             Part::ZoomReset => "Reset zoom to 100% (Ctrl/Cmd 0)".into(),
@@ -354,11 +488,18 @@ impl WheelView {
                 "{}. With text selected, marks it in this colour.",
                 p.label()
             ),
-            Part::More => "More colours (no priority)".into(),
-            Part::Swatch(i) => {
-                let c = palette.get(i).copied().unwrap_or_default();
-                format!("#{:02X}{:02X}{:02X} (no priority)", c[0], c[1], c[2])
-            }
+            Part::More => "All colours".into(),
+            Part::Swatch(i) => match cells().get(i).map(|c| c.ink) {
+                Some(Ink::Priority(p)) => p.label().into(),
+                Some(Ink::Custom(c)) => format!(
+                    "{} · #{:02X}{:02X}{:02X} (no priority)",
+                    cells()[i].label,
+                    c[0],
+                    c[1],
+                    c[2]
+                ),
+                None => String::new(),
+            },
             Part::Button(b) => match b {
                 Button::Undo => "Undo (Ctrl/Cmd Z)",
                 Button::Redo => "Redo (Ctrl/Cmd Shift Z)",
@@ -369,6 +510,7 @@ impl WheelView {
             }
             .into(),
             Part::Body => "Drag to move".into(),
+            Part::Layer => "Drag to turn the colours".into(),
         }
     }
 }
@@ -399,79 +541,121 @@ pub fn show(
     let ctx = ui.ctx().clone();
     let bounds = ctx.content_rect();
     let id = Id::unique("tool-wheel");
-    let palette = palette();
 
     let t = ctx.animate_bool_with_time(id.with("open"), state.open, OPEN_SECS);
     let tp = ctx.animate_bool_with_time(
         id.with("palette"),
         state.open && state.palette_open,
-        OPEN_SECS,
+        LAYER_SECS,
     );
-    let full = reach(true, false) + (reach(true, true) - reach(true, false)) * tp;
-    let radius = CLOSED_R + (full - CLOSED_R) * t;
+    // The wheel itself stays inside the window; the colour layer may run
+    // off the edge (turn it to reach those colours).
+    let wheel_r = CLOSED_R + (reach(true, false) - CLOSED_R) * t;
+    let radius = if tp > 0.0 { reach(true, true) } else { wheel_r };
     let start = state
         .center
         .unwrap_or(bounds.min + Vec2::splat(reach(true, false) + 24.0));
-    let mut center = clamp_center(start, radius, bounds);
+    let mut center = clamp_center(start, wheel_r, bounds);
     let mut changed = state.center != Some(center) && state.center.is_some();
 
-    // Only claim the pointer while it is over the round wheel, so the square
+    // Only claim the pointer while it is over the wheel, so the square
     // corners around it still reach the page underneath.
     let dragging = ctx.dragged_id() == Some(id);
     let pointer = ctx.input(|i| i.pointer.hover_pos());
-    let palette_live = state.palette_open && tp > 0.5;
+    let layer_live = state.palette_open && tp > 0.5;
     let over = if hidden {
         None
     } else {
-        pointer.and_then(|p| hit(p - center, t > 0.5, palette_live))
+        pointer.and_then(|p| hit(p - center, t > 0.5, layer_live, state.turn))
     };
+    // A press away from the open colour layer closes it.
+    if state.palette_open && over.is_none() && !dragging && ctx.input(|i| i.pointer.any_pressed()) {
+        state.palette_open = false;
+    }
     let mut action = None;
     let mut hovered_part = None;
     if over.is_some() || dragging {
         let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
+        // A drag that starts on the colour layer turns it; anywhere else it
+        // moves the wheel.
+        let turning_id = id.with("turning");
+        if resp.drag_started() {
+            let origin = ctx.input(|i| i.pointer.press_origin());
+            let on_layer = layer_live
+                && origin.is_some_and(|o| {
+                    matches!(
+                        hit(o - center, true, true, state.turn),
+                        Some(Part::Layer | Part::Swatch(_))
+                    )
+                });
+            ctx.data_mut(|d| d.insert_temp(turning_id, on_layer));
+        }
+        let turning = ctx
+            .data(|d| d.get_temp::<bool>(turning_id))
+            .unwrap_or(false);
         if resp.dragged() {
-            center = clamp_center(center + resp.drag_delta(), radius, bounds);
-            changed = true;
-            ctx.set_cursor_icon(CursorIcon::Grabbing);
+            if turning {
+                if let Some(p) = pointer {
+                    let prev = p - resp.drag_delta();
+                    state.turn = (state.turn + angle_diff(angle(p - center), angle(prev - center)))
+                        .rem_euclid(TAU);
+                }
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+            } else {
+                center = clamp_center(center + resp.drag_delta(), wheel_r, bounds);
+                changed = true;
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+            }
         } else if let Some(part) = over {
             hovered_part = Some(part);
             let enabled = view.part_enabled(part);
             ctx.set_cursor_icon(match part {
-                Part::Body => CursorIcon::Grab,
+                Part::Body | Part::Layer => CursorIcon::Grab,
                 _ if enabled => CursorIcon::PointingHand,
                 _ => CursorIcon::Default,
             });
             if !resp.is_pointer_button_down_on() {
-                resp.clone()
-                    .on_hover_text_at_pointer(view.hover_text(part, &palette));
+                resp.clone().on_hover_text_at_pointer(view.hover_text(part));
             }
-            if resp.clicked() && enabled {
+            // Scrolling over the colour layer turns it.
+            if matches!(part, Part::Layer | Part::Swatch(_)) {
+                let s = ctx.input(|i| i.smooth_scroll_delta);
+                let d = if s.y.abs() > s.x.abs() { s.y } else { -s.x };
+                if d != 0.0 {
+                    state.turn = (state.turn - d * 0.004).rem_euclid(TAU);
+                    ctx.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+                }
+            }
+            if resp.double_clicked() && part == Part::Hub && state.open {
+                // Fold the wheel to a dot.
+                state.open = false;
+                state.palette_open = false;
+                changed = true;
+            } else if resp.clicked() && enabled {
                 match part {
                     Part::Hub => {
-                        state.open = !state.open;
-                        state.palette_open = false;
+                        if state.open {
+                            state.palette_open = !state.palette_open;
+                        } else {
+                            state.open = true;
+                        }
                         changed = true;
                     }
                     Part::ZoomOut => action = Some(Action::ZoomOut),
                     Part::ZoomIn => action = Some(Action::ZoomIn),
                     Part::ZoomReset => action = Some(Action::ZoomReset),
                     Part::Tool(tool) => action = Some(Action::Tool(tool)),
-                    Part::Colour(p) => {
-                        state.palette_open = false;
-                        action = Some(Action::Ink(Ink::Priority(p)));
-                    }
-                    Part::More => {
-                        state.palette_open = !state.palette_open;
-                    }
+                    Part::Colour(p) => action = Some(Action::Ink(Ink::Priority(p))),
+                    Part::More => state.palette_open = true,
                     Part::Swatch(i) => {
                         state.palette_open = false;
-                        if let Some(c) = palette.get(i) {
-                            action = Some(Action::Ink(Ink::Custom(*c)));
+                        if let Some(c) = cells().get(i) {
+                            action = Some(Action::Ink(c.ink));
                         }
                     }
                     Part::Button(b) => action = Some(Action::Button(b)),
-                    Part::Body => {}
+                    Part::Body | Part::Layer => {}
                 }
             }
         }
@@ -481,7 +665,7 @@ pub fn show(
     if !hidden {
         // Paint above the pages and notes, below popups and menus.
         let painter = ctx.layer_painter(LayerId::new(Order::Middle, id));
-        paint(&painter, center, (t, tp), view, hovered_part, &palette);
+        paint(&painter, center, (t, tp), state.turn, view, hovered_part);
     }
 
     let menu_i = Button::ALL
@@ -556,7 +740,9 @@ fn shadow(painter: &Painter, c: Pos2, r: f32) {
     painter.add(s.as_shape(rect, CornerRadius::same(r.min(255.0) as u8)));
 }
 
-const RING_BG: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+const RING_BG: Color32 = Color32::from_rgb(0xfb, 0xfb, 0xfb);
+const LAYER_BG: Color32 = Color32::from_rgb(0xf3, 0xf3, 0xf2);
+const BAND_BG: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x2e);
 const INNER_BG: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf2);
 const LINE: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xe2);
 const INK: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
@@ -757,15 +943,15 @@ fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
         }
     }
 }
-
-/// `t` is how far the wheel is open, `tp` how far the palette is.
+/// `t` is how far the wheel is open, `tp` how far the colour layer is,
+/// `turn` how far the colour layer is turned.
 fn paint(
     painter: &Painter,
     c: Pos2,
     (t, tp): (f32, f32),
+    turn: f32,
     view: &WheelView,
     hovered: Option<Part>,
-    palette: &[[u8; 3]],
 ) {
     let ink = view.ink;
     let fill = rgb(ink.fill_rgb());
@@ -796,7 +982,11 @@ fn paint(
         p.text(
             c,
             Align2::CENTER_CENTER,
-            ink.short(),
+            if matches!(ink, Ink::Custom(_)) {
+                String::new()
+            } else {
+                ink.short().to_string()
+            },
             FontId::proportional(13.0),
             INK,
         );
@@ -819,47 +1009,18 @@ fn paint(
     let k = CLOSED_R / RING_R + (1.0 - CLOSED_R / RING_R) * soft_back_out(phase(t, 0.0, 0.8));
     let r = |v: f32| v * k;
 
+    // The colour layer opens behind the wheel.
+    if tp > 0.0 {
+        paint_layer(&p, c, tp, turn, ink, hovered);
+    }
     shadow(&p, c, r(RING_R));
 
-    // The palette: rings of colours that sweep open around the wheel.
-    if tp > 0.0 {
-        let mut pp = p.clone();
-        pp.multiply_opacity(phase(tp, 0.0, 0.5));
-        let step = TAU / PALETTE_STEPS as f32;
-        for (idx, col) in palette.iter().enumerate() {
-            let ring = idx / PALETTE_STEPS;
-            let i = idx % PALETTE_STEPS;
-            // Each ring opens a little after the one inside it.
-            let grow = phase(tp, 0.1 * ring as f32, 0.6 + 0.1 * ring as f32);
-            if grow <= 0.0 {
-                continue;
-            }
-            let r0 = PALETTE_IN + ring as f32 * PALETTE_RING;
-            let a = -PI / 2.0 + i as f32 * step;
-            let half = (step / 2.0 - 0.012) * grow;
-            let is_hover = hovered == Some(Part::Swatch(idx));
-            let chosen = ink == Ink::Custom(*col);
-            let (lift, stroke) = if is_hover || chosen {
-                (3.0, Stroke::new(2.0, INK))
-            } else {
-                (0.0, Stroke::NONE)
-            };
-            sector(
-                &pp,
-                c,
-                (r(r0 + 1.0 - lift), r(r0 + PALETTE_RING - 1.0 + lift)),
-                (a - half, a + half),
-                rgb(*col),
-                stroke,
-            );
-        }
-    }
-
-    // The small buttons beside the wheel (hidden while the palette is open).
-    let buttons_t = phase(t, 0.45, 0.95) * (1.0 - phase(tp, 0.0, 0.4));
-    if buttons_t > 0.0 {
+    // The small buttons beside the wheel and the colour strip under it
+    // (both hidden while the colour layer is open).
+    let side_t = phase(t, 0.45, 0.95) * (1.0 - phase(tp, 0.0, 0.3));
+    if side_t > 0.0 {
         for (i, b) in Button::ALL.into_iter().enumerate() {
-            let ti = phase(buttons_t, i as f32 * 0.05, 0.7 + i as f32 * 0.05);
+            let ti = phase(side_t, i as f32 * 0.05, 0.7 + i as f32 * 0.05);
             if ti <= 0.0 {
                 continue;
             }
@@ -878,105 +1039,80 @@ fn paint(
             );
             button_icon(&bp, b, bc, br * 1.8, if enabled { INK } else { DISABLED });
         }
-    }
-
-    // Colour arcs around the outside: P1–P4, then "More".
-    for i in 0..COLOUR_ARCS {
-        let a = colour_angle(i);
-        let grow = phase(t, 0.2 + 0.07 * i as f32, 0.75 + 0.07 * i as f32);
-        if grow <= 0.0 {
-            continue;
-        }
-        let mut p = p.clone();
-        p.multiply_opacity(grow);
-        // Each arc sweeps open from its middle.
-        let w = (PI / COLOUR_ARCS as f32 - COLOUR_GAP) * egui::emath::easing::cubic_out(grow);
-        if i < 4 {
-            let pr = Priority::ALL[i];
-            let active = ink == Ink::Priority(pr);
-            let is_hover = hovered == Some(Part::Colour(pr));
-            let out = if active || is_hover {
-                COLOUR_ACTIVE_OUT
-            } else {
-                COLOUR_OUT
+        for i in 0..CHIPS {
+            let ti = phase(side_t, 0.1 + i as f32 * 0.06, 0.7 + i as f32 * 0.06);
+            if ti <= 0.0 {
+                continue;
+            }
+            let mut cp = p.clone();
+            cp.multiply_opacity(ti);
+            let part = match i {
+                0..=3 => Part::Colour(Priority::ALL[i]),
+                _ => Part::More,
             };
-            let stroke = if active {
+            let chosen = match part {
+                Part::Colour(pr) => ink == Ink::Priority(pr),
+                _ => matches!(ink, Ink::Custom(_)),
+            };
+            let lift = if chosen || hovered == Some(part) {
+                3.0
+            } else {
+                0.0
+            };
+            let base = chip_rect(i);
+            let rect = Rect::from_center_size(
+                c + base.center().to_vec2() * k - Vec2::new(0.0, lift),
+                base.size() * (0.7 + 0.3 * ti),
+            );
+            let corner = CornerRadius::same(4);
+            shadow_rect(&cp, rect);
+            match part {
+                Part::Colour(pr) => {
+                    cp.rect_filled(rect, corner, rgb(pr.fill_rgb()));
+                    cp.rect_filled(
+                        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 4.0), rect.max),
+                        CornerRadius {
+                            sw: 4,
+                            se: 4,
+                            ..Default::default()
+                        },
+                        rgb(pr.accent_rgb()),
+                    );
+                    cp.text(
+                        rect.center() - Vec2::new(0.0, 1.5),
+                        Align2::CENTER_CENTER,
+                        pr.short(),
+                        FontId::proportional(11.0),
+                        INK,
+                    );
+                }
+                _ => {
+                    if let Ink::Custom(col) = ink {
+                        cp.rect_filled(rect, corner, rgb(col));
+                    } else {
+                        // A little rainbow: all the colours.
+                        let n = 12;
+                        let w = rect.width() / n as f32;
+                        for j in 0..n {
+                            let x = rect.left() + w * j as f32;
+                            cp.rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(x, rect.top()),
+                                    Vec2::new(w + 0.5, rect.height()),
+                                ),
+                                CornerRadius::ZERO,
+                                rgb(hsl(j as f32 * 30.0, 0.8, 0.62)),
+                            );
+                        }
+                    }
+                }
+            }
+            let stroke = if chosen {
                 Stroke::new(2.0, INK)
             } else {
-                Stroke::new(1.0, rgb(pr.accent_rgb()).gamma_multiply(0.6))
+                Stroke::new(1.0, Color32::from_black_alpha(40))
             };
-            sector(
-                &p,
-                c,
-                (r(COLOUR_IN), r(out)),
-                (a - w, a + w),
-                rgb(pr.fill_rgb()),
-                stroke,
-            );
-            // A band of the stronger colour along the outer edge.
-            sector(
-                &p,
-                c,
-                (r(out - 4.0), r(out)),
-                (a - w, a + w),
-                rgb(pr.accent_rgb()),
-                Stroke::NONE,
-            );
-            let mid = c + Vec2::angled(a) * r((COLOUR_IN + out - 4.0) / 2.0);
-            p.text(
-                mid,
-                Align2::CENTER_CENTER,
-                pr.short(),
-                FontId::proportional(r(13.0)),
-                INK,
-            );
-        } else {
-            // "More": a little rainbow, with the chosen palette colour on it.
-            let active = matches!(ink, Ink::Custom(_));
-            let is_hover = hovered == Some(Part::More);
-            let out = if active || is_hover || tp > 0.5 {
-                COLOUR_ACTIVE_OUT
-            } else {
-                COLOUR_OUT
-            };
-            let n = 12;
-            for j in 0..n {
-                let a0 = a - w + 2.0 * w * j as f32 / n as f32;
-                let a1 = a - w + 2.0 * w * (j + 1) as f32 / n as f32;
-                let col = hsl(j as f32 * 30.0, 0.85, 0.66);
-                sector(
-                    &p,
-                    c,
-                    (r(COLOUR_IN), r(out)),
-                    (a0, a1 + 0.01),
-                    rgb(col),
-                    Stroke::NONE,
-                );
-            }
-            if let Ink::Custom(col) = ink {
-                sector(
-                    &p,
-                    c,
-                    (r(COLOUR_IN + 4.0), r(out - 4.0)),
-                    (a - w * 0.55, a + w * 0.55),
-                    rgb(col),
-                    Stroke::new(1.0, INK),
-                );
-            }
-            if active {
-                p.add(Shape::closed_line(
-                    sector_points(c, r(COLOUR_IN), r(out), a - w, a + w),
-                    Stroke::new(2.0, INK),
-                ));
-            }
-            let mid = c + Vec2::angled(a) * r((COLOUR_IN + out) / 2.0);
-            p.text(
-                mid,
-                Align2::CENTER_CENTER,
-                "More",
-                FontId::proportional(r(11.5)),
-                INK,
-            );
+            cp.rect_stroke(rect, corner, stroke, egui::StrokeKind::Outside);
         }
     }
 
@@ -1124,10 +1260,213 @@ fn paint(
     p.text(
         c,
         Align2::CENTER_CENTER,
-        ink.short(),
+        if matches!(ink, Ink::Custom(_)) {
+            String::new()
+        } else {
+            ink.short().to_string()
+        },
         FontId::proportional(r(14.0)),
         INK,
     );
+}
+
+fn shadow_rect(painter: &Painter, rect: Rect) {
+    let s = Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(45),
+    };
+    painter.add(s.as_shape(rect, CornerRadius::same(4)));
+}
+
+/// Black or white, whichever reads better on `c`.
+fn text_on(c: [u8; 3]) -> Color32 {
+    let lum = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+    if lum > 150.0 {
+        Color32::from_black_alpha(150)
+    } else {
+        Color32::from_white_alpha(200)
+    }
+}
+
+/// Text centred at `at`, turned to run along angle `a` (kept the right way
+/// up).
+fn turned_text(p: &Painter, at: Pos2, a: f32, text: &str, size: f32, colour: Color32) {
+    let a = if a.cos() < 0.0 { a + PI } else { a };
+    let galley = p.layout_no_wrap(text.to_string(), FontId::proportional(size), colour);
+    let s = galley.size();
+    let pos = at - Vec2::angled(a) * (s.x / 2.0) - Vec2::angled(a + PI / 2.0) * (s.y / 2.0);
+    p.add(egui::epaint::TextShape::new(pos, galley, colour).with_angle(a));
+}
+
+/// The colour layer: a light disc that grows out of the wheel, the dark
+/// band of priority colours and greys sweeping round it, and colour tiles
+/// that fly out from the wheel and settle in ragged columns.
+fn paint_layer(p: &Painter, c: Pos2, tp: f32, turn: f32, ink: Ink, hovered: Option<Part>) {
+    let grow = egui::emath::easing::cubic_out(phase(tp, 0.0, 0.55));
+    let mut lp = p.clone();
+    lp.multiply_opacity(phase(tp, 0.0, 0.25));
+    let disc_r = RING_R + (DISC_R - RING_R) * grow;
+    shadow(&lp, c, disc_r);
+    lp.circle(c, disc_r, LAYER_BG, Stroke::new(1.0, LINE));
+
+    // The band's dark backing sweeps open both ways from the top.
+    let sweep = egui::emath::easing::cubic_out(phase(tp, 0.08, 0.5));
+    if sweep > 0.0 {
+        sector(
+            &lp,
+            c,
+            (BAND_IN - 2.0, BAND_OUT + 2.0),
+            (-PI / 2.0 - PI * sweep, -PI / 2.0 + PI * sweep),
+            BAND_BG,
+            Stroke::NONE,
+        );
+    }
+
+    for (i, cell) in cells().iter().enumerate() {
+        let local = ((tp - cell.delay) / 0.4).clamp(0.0, 1.0);
+        if local <= 0.0 {
+            continue;
+        }
+        let is_hover = hovered == Some(Part::Swatch(i));
+        let chosen = cell.ink == ink;
+        let mut cp = lp.clone();
+        if cell.band {
+            let s = egui::emath::easing::cubic_out(local);
+            let gap = if matches!(cell.ink, Ink::Priority(_)) {
+                0.012
+            } else {
+                0.004
+            };
+            let a = cell.a + turn;
+            let half = cell.half - gap;
+            let (r0, r1) = (cell.r0 + 1.0, cell.r0 + 1.0 + (cell.r1 - cell.r0 - 2.0) * s);
+            let lift = if is_hover || chosen { 4.0 } else { 0.0 };
+            let stroke = if chosen {
+                Stroke::new(2.0, Color32::WHITE)
+            } else {
+                Stroke::NONE
+            };
+            match cell.ink {
+                Ink::Priority(pr) => {
+                    sector(
+                        &cp,
+                        c,
+                        (r0, r1 + lift),
+                        (a - half, a + half),
+                        rgb(pr.fill_rgb()),
+                        stroke,
+                    );
+                    sector(
+                        &cp,
+                        c,
+                        (r1 + lift - 5.0 * s, r1 + lift),
+                        (a - half, a + half),
+                        rgb(pr.accent_rgb()),
+                        Stroke::NONE,
+                    );
+                    if s > 0.8 {
+                        cp.text(
+                            c + Vec2::angled(a) * ((r0 + r1 + lift - 5.0) / 2.0),
+                            Align2::CENTER_CENTER,
+                            &cell.label,
+                            FontId::proportional(13.0),
+                            INK,
+                        );
+                    }
+                }
+                Ink::Custom(col) => {
+                    sector(
+                        &cp,
+                        c,
+                        (r0, r1 + lift),
+                        (a - half, a + half),
+                        rgb(col),
+                        stroke,
+                    );
+                    if s > 0.8 && (cell.label == "White" || cell.label == "Black") {
+                        turned_text(
+                            &cp,
+                            c + Vec2::angled(a) * ((r0 + r1) / 2.0),
+                            a + PI / 2.0,
+                            &cell.label,
+                            8.0,
+                            text_on(col),
+                        );
+                    }
+                }
+            }
+            continue;
+        }
+        // A tile: flies out from the band with a slight swirl, grows and
+        // lands with a small overshoot.
+        let e = soft_back_out(local);
+        let mid_final = (cell.r0 + cell.r1) / 2.0;
+        let mut mid = BAND_OUT + (mid_final - BAND_OUT) * e;
+        let a = cell.a + turn + (1.0 - e) * (jitter(i as u32 * 31 + 7) - 0.5) * 0.7;
+        let scale = 0.45 + 0.55 * egui::emath::easing::cubic_out(local);
+        cp.multiply_opacity(phase(local, 0.0, 0.35));
+        let (stroke, lift) = if is_hover || chosen {
+            (Stroke::new(1.5, INK), 4.0)
+        } else {
+            (Stroke::NONE, 0.0)
+        };
+        mid += lift;
+        let hh = TILE_H / 2.0 * scale;
+        let half = (cell.half - 0.006) * scale;
+        let col = cell.ink.fill_rgb();
+        sector(
+            &cp,
+            c,
+            (mid - hh, mid + hh),
+            (a - half, a + half),
+            rgb(col),
+            stroke,
+        );
+        if local >= 1.0 {
+            turned_text(
+                &cp,
+                c + Vec2::angled(a) * mid,
+                a,
+                &cell.label,
+                7.0,
+                text_on(col),
+            );
+        }
+    }
+
+    // Inside the disc: the chosen colour and a hint.
+    let info = phase(tp, 0.45, 0.85);
+    if info > 0.0 {
+        let mut ip = lp.clone();
+        ip.multiply_opacity(info);
+        let at = c + Vec2::new((RING_R + DISC_R) / 2.0 + 6.0, -8.0);
+        ip.circle(
+            at,
+            15.0,
+            rgb(ink.fill_rgb()),
+            Stroke::new(2.0, rgb(ink.accent_rgb())),
+        );
+        let name = match ink {
+            Ink::Priority(pr) => pr.label().to_string(),
+            Ink::Custom(col) => format!("#{:02X}{:02X}{:02X}", col[0], col[1], col[2]),
+        };
+        ip.text(
+            at + Vec2::new(0.0, 24.0),
+            Align2::CENTER_TOP,
+            name,
+            FontId::proportional(11.0),
+            INK,
+        );
+        ip.text(
+            c + Vec2::new(0.0, (RING_R + DISC_R) / 2.0 + 8.0),
+            Align2::CENTER_CENTER,
+            "Drag to turn · tap a colour",
+            FontId::proportional(10.5),
+            MUTED,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1138,21 +1477,28 @@ mod tests {
         Vec2::angled(deg.to_radians()) * r
     }
 
+    fn hit_open(v: Vec2) -> Option<Part> {
+        hit(v, true, false, 0.0)
+    }
+
     #[test]
     fn closed_wheel_is_just_the_hub() {
-        assert_eq!(hit(Vec2::ZERO, false, false), Some(Part::Hub));
-        assert_eq!(hit(at(30.0, CLOSED_R - 1.0), false, false), Some(Part::Hub));
-        assert_eq!(hit(at(30.0, CLOSED_R + 2.0), false, false), None);
+        assert_eq!(hit(Vec2::ZERO, false, false, 0.0), Some(Part::Hub));
+        assert_eq!(
+            hit(at(30.0, CLOSED_R - 1.0), false, false, 0.0),
+            Some(Part::Hub)
+        );
+        assert_eq!(hit(at(30.0, CLOSED_R + 2.0), false, false, 0.0), None);
     }
 
     #[test]
     fn inner_disc_has_zoom_controls() {
         let r = (HUB_R + INNER_R) / 2.0;
-        assert_eq!(hit(at(-90.0, r), true, false), Some(Part::ZoomReset)); // top
-        assert_eq!(hit(at(0.0, r), true, false), Some(Part::ZoomIn)); // right
-        assert_eq!(hit(at(180.0, r), true, false), Some(Part::ZoomOut)); // left
-        assert_eq!(hit(at(90.0, r), true, false), Some(Part::Body)); // bottom
-        assert_eq!(hit(at(45.0, HUB_R - 1.0), true, false), Some(Part::Hub));
+        assert_eq!(hit_open(at(-90.0, r)), Some(Part::ZoomReset)); // top
+        assert_eq!(hit_open(at(0.0, r)), Some(Part::ZoomIn)); // right
+        assert_eq!(hit_open(at(180.0, r)), Some(Part::ZoomOut)); // left
+        assert_eq!(hit_open(at(90.0, r)), Some(Part::Body)); // bottom
+        assert_eq!(hit_open(at(45.0, HUB_R - 1.0)), Some(Part::Hub));
     }
 
     #[test]
@@ -1161,77 +1507,98 @@ mod tests {
         let half = 360.0 / Tool::ALL.len() as f32 / 2.0;
         for (i, tool) in Tool::ALL.into_iter().enumerate() {
             let deg = tool_angle(i).to_degrees();
-            assert_eq!(
-                hit(at(deg, r), true, false),
-                Some(Part::Tool(tool)),
-                "{tool:?}"
-            );
-            // Still the same tool near both edges of its slice.
-            assert_eq!(
-                hit(at(deg - half + 2.0, r), true, false),
-                Some(Part::Tool(tool))
-            );
-            assert_eq!(
-                hit(at(deg + half - 2.0, r), true, false),
-                Some(Part::Tool(tool))
-            );
+            assert_eq!(hit_open(at(deg, r)), Some(Part::Tool(tool)), "{tool:?}");
+            assert_eq!(hit_open(at(deg - half + 2.0, r)), Some(Part::Tool(tool)));
+            assert_eq!(hit_open(at(deg + half - 2.0, r)), Some(Part::Tool(tool)));
         }
-        assert_eq!(
-            hit(at(-90.0, r), true, false),
-            Some(Part::Tool(Tool::Highlight))
-        );
+        assert_eq!(hit_open(at(-90.0, r)), Some(Part::Tool(Tool::Highlight)));
     }
 
     #[test]
-    fn colours_and_more_sit_around_the_outside() {
-        let r = (COLOUR_IN + COLOUR_OUT) / 2.0;
+    fn colour_strip_sits_under_the_wheel() {
         for (i, p) in Priority::ALL.into_iter().enumerate() {
-            let deg = colour_angle(i).to_degrees();
-            assert_eq!(hit(at(deg, r), true, false), Some(Part::Colour(p)), "{p:?}");
-            assert_eq!(hit(at(deg + 30.0, r), true, false), Some(Part::Colour(p)));
+            let v = chip_rect(i).center().to_vec2();
+            assert_eq!(hit_open(v), Some(Part::Colour(p)), "{p:?}");
         }
-        assert_eq!(
-            hit(at(colour_angle(4).to_degrees(), r), true, false),
-            Some(Part::More)
-        );
-        // P1 is top-left.
-        assert!(colour_angle(0).to_degrees() < -90.0);
+        assert_eq!(hit_open(chip_rect(4).center().to_vec2()), Some(Part::More));
+        // Left to right, below the ring.
+        assert!(chip_rect(0).center().x < chip_rect(3).center().x);
+        assert!(chip_rect(0).top() > RING_R);
+        // Clear of the buttons and inside the wheel's reach.
+        for i in 0..CHIPS {
+            let r = chip_rect(i);
+            for corner in [r.left_bottom(), r.right_bottom()] {
+                assert!(corner.to_vec2().length() < reach(true, false));
+            }
+            for b in 0..Button::ALL.len() {
+                let d = (r.center().to_vec2() - button_offset(b)).length();
+                assert!(d > BUTTON_R + CHIP_W / 2.0, "chip {i} near button {b}");
+            }
+        }
     }
 
     #[test]
-    fn buttons_only_when_the_palette_is_closed() {
+    fn buttons_only_when_the_colour_layer_is_closed() {
         for (i, b) in Button::ALL.into_iter().enumerate() {
-            assert_eq!(hit(button_offset(i), true, false), Some(Part::Button(b)));
+            assert_eq!(hit_open(button_offset(i)), Some(Part::Button(b)));
+            // Under the open layer they are part of its disc.
+            assert_eq!(hit(button_offset(i), true, true, 0.0), Some(Part::Layer));
         }
-        assert_eq!(hit(at(0.0, BUTTON_ORBIT), true, false), None);
-        // With the palette open, that ring is palette colours instead.
-        let p = hit(at(180.0, PALETTE_IN + 1.0), true, true);
-        assert!(matches!(p, Some(Part::Swatch(_))), "{p:?}");
+        assert_eq!(hit_open(at(0.0, BUTTON_ORBIT)), None);
     }
 
     #[test]
-    fn palette_rings_and_steps() {
-        let pal = palette();
-        assert_eq!(pal.len(), PALETTE_RINGS * PALETTE_STEPS);
-        // Top of the innermost ring is swatch 0; the outer ring starts with
-        // white and its 12th swatch is black.
+    fn colour_layer_has_priorities_greys_and_tiles() {
+        let all = cells();
+        // The band starts with P1–P4 at the top, P1 left of P2.
+        let band_mid = (BAND_IN + BAND_OUT) / 2.0;
+        for (i, p) in Priority::ALL.into_iter().enumerate() {
+            assert_eq!(all[i].ink, Ink::Priority(p));
+        }
         assert_eq!(
-            hit(at(-90.0, PALETTE_IN + 2.0), true, true),
-            Some(Part::Swatch(0))
-        );
-        let outer = (PALETTE_RINGS - 1) * PALETTE_STEPS;
-        assert_eq!(
-            hit(at(-90.0, PALETTE_OUT - 2.0), true, true),
-            Some(Part::Swatch(outer))
-        );
-        assert_eq!(pal[outer], [255, 255, 255]);
-        assert_eq!(pal[outer + 11], [0, 0, 0]);
-        // Clockwise: the next swatch is to the right of the top.
-        assert_eq!(
-            hit(at(-90.0 + 15.0, PALETTE_IN + 2.0), true, true),
+            hit(at(-91.0, band_mid), true, true, 0.0),
             Some(Part::Swatch(1))
         );
-        assert_eq!(hit(at(0.0, PALETTE_OUT + 4.0), true, true), None);
+        assert_eq!(
+            hit(at(-89.0, band_mid), true, true, 0.0),
+            Some(Part::Swatch(2))
+        );
+        // Then 24 greys, white to black.
+        assert_eq!(all[4].ink, Ink::Custom([255, 255, 255]));
+        assert_eq!(all[4 + GREYS - 1].ink, Ink::Custom([0, 0, 0]));
+        // Every tile column has 4 to 8 tiles; every tile is reachable.
+        let tiles = &all[4 + GREYS..];
+        assert!(tiles.len() >= COLUMNS * 4 && tiles.len() <= COLUMNS * MAX_TILES);
+        for (j, cell) in tiles.iter().enumerate() {
+            let v = Vec2::angled(cell.a) * ((cell.r0 + cell.r1) / 2.0);
+            assert_eq!(
+                hit(v, true, true, 0.0),
+                Some(Part::Swatch(4 + GREYS + j)),
+                "{}",
+                cell.label
+            );
+            assert!(matches!(cell.ink, Ink::Custom(_)));
+        }
+        // Inside the disc but off the wheel: the layer itself.
+        assert_eq!(hit(at(0.0, 180.0), true, true, 0.0), Some(Part::Layer));
+        // Far outside: nothing.
+        assert_eq!(hit(at(0.0, LAYER_OUT + 5.0), true, true, 0.0), None);
+    }
+
+    #[test]
+    fn turning_the_layer_moves_the_colours() {
+        let band_mid = (BAND_IN + BAND_OUT) / 2.0;
+        let p1 = cells()[0].a;
+        let turn = 1.0;
+        let v = Vec2::angled(p1 + turn) * band_mid;
+        assert_eq!(hit(v, true, true, turn), Some(Part::Swatch(0)));
+        assert_ne!(hit(v, true, true, 0.0), Some(Part::Swatch(0)));
+    }
+
+    #[test]
+    fn angle_diff_wraps() {
+        assert!((angle_diff(0.1, TAU - 0.1) - 0.2).abs() < 1e-5);
+        assert!((angle_diff(TAU - 0.1, 0.1) + 0.2).abs() < 1e-5);
     }
 
     #[test]
@@ -1247,7 +1614,6 @@ mod tests {
         let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
         let c = clamp_center(Pos2::new(-50.0, 700.0), 100.0, bounds);
         assert_eq!(c, Pos2::new(106.0, 494.0));
-        // A window smaller than the wheel centres it.
         let tiny = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
         assert_eq!(
             clamp_center(Pos2::new(0.0, 0.0), 100.0, tiny),

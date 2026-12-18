@@ -26,18 +26,21 @@ System Settings, Privacy & Security, and click **Open Anyway**).
 - **The tool wheel**: all tools live in a round wheel that floats over the
   page, like the brush wheel in a drawing app. There is no toolbar along the
   top.
-  - Tap the coloured middle to open or close it. Closed, it is a small dot.
-    It opens with a short spring, the colours and tools arriving one after
-    another.
-  - Drag any part of it to move it anywhere in the window.
-  - The inner disc zooms: − and +, and tap the percentage for 100%.
+  - The wheel has two layers. The inner layer is the wheel itself: zoom in
+    the middle disc, the tools in the ring, round buttons on the left and a
+    strip of quick colours (P1 red, P2 blue, P3 yellow, P4 grey, and your
+    last other colour) underneath. The colours were picked to stay apart for
+    colour-blind eyes.
+  - Tap the coloured middle to open the outer colour layer: a large disc
+    grows out of the wheel, a dark band of P1 to P4 and greys sweeps round
+    it, and colour tiles fly out and settle in columns. Drag the tiles (or
+    scroll) to turn the ring, tap a colour to choose it, or tap away to close.
+    Colours outside P1 to P4 carry no priority; notes made with them are
+    listed under "Other colours".
+  - Drag the wheel to move it. Double-click the middle to fold it to a small
+    dot; tap the dot to open it again.
   - The ring holds the tools: Highlight (H), Underline (U), Wavy underline
     (W), Pen (P), Text box (T), Sticky note (N) and Eraser (E).
-  - The colours sit around the outside: P1 red, P2 blue, P3 yellow, P4 grey,
-    chosen to stay apart for colour-blind eyes. "More" opens a full palette
-    (light, medium and strong shades of 24 hues, greys and earth tones).
-    Palette colours carry no priority; notes made with them are listed under
-    "Other colours".
   - Round buttons on the left: menu (Open, Save PDF with your marks, Export
     Markdown, Recent, Merge highlights, Show notes panel), Screenshot, Paste,
     Copy, Redo and Undo.
