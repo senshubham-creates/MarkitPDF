@@ -16,6 +16,7 @@ macro_rules! icon {
 
 pub fn tool_svg(tool: Tool) -> &'static str {
     match tool {
+        Tool::Cursor => icon!("cursor"),
         Tool::Highlight => icon!("highlighter"),
         Tool::Underline => icon!("text-underline"),
         Tool::Wavy => icon!("wave-sine"),

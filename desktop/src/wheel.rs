@@ -75,6 +75,8 @@ const LAYER_SECS: f32 = 0.6;
     Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, Default,
 )]
 pub enum Tool {
+    /// Select and copy text without marking it.
+    Cursor,
     #[default]
     Highlight,
     Underline,
@@ -87,7 +89,8 @@ pub enum Tool {
 
 impl Tool {
     /// Clockwise from the top.
-    pub const ALL: [Tool; 7] = [
+    pub const ALL: [Tool; 8] = [
+        Tool::Cursor,
         Tool::Highlight,
         Tool::Underline,
         Tool::Wavy,
@@ -99,6 +102,7 @@ impl Tool {
 
     pub fn label(self) -> &'static str {
         match self {
+            Tool::Cursor => "Cursor",
             Tool::Highlight => "Highlight",
             Tool::Underline => "Underline",
             Tool::Wavy => "Wavy",
@@ -112,6 +116,7 @@ impl Tool {
     /// Keyboard shortcut (no modifiers).
     pub fn key(self) -> egui::Key {
         match self {
+            Tool::Cursor => egui::Key::V,
             Tool::Highlight => egui::Key::H,
             Tool::Underline => egui::Key::U,
             Tool::Wavy => egui::Key::W,
@@ -124,6 +129,10 @@ impl Tool {
 
     fn hint(self) -> &'static str {
         match self {
+            Tool::Cursor => {
+                "Cursor: select text to copy it, without marking it (V). \
+                 Pick a highlight tool after to mark what you selected."
+            }
             Tool::Highlight => "Highlight: drag across text (H)",
             Tool::Underline => "Underline: drag across text (U)",
             Tool::Wavy => "Wavy underline: drag across text (W)",
@@ -827,6 +836,18 @@ fn tool_icon(p: &Painter, tool: Tool, c: Pos2, s: f32, ink: Color32, colour: Col
             .collect()
     };
     match tool {
+        Tool::Cursor => {
+            // An arrow pointer.
+            let k = s * 0.4;
+            let pts = [
+                c + Vec2::new(-0.6, -1.0) * k,
+                c + Vec2::new(0.7, 0.25) * k,
+                c + Vec2::new(0.05, 0.35) * k,
+                c + Vec2::new(-0.25, 1.0) * k,
+            ];
+            p.add(Shape::convex_polygon(pts.to_vec(), ink, Stroke::NONE));
+            let _ = w;
+        }
         Tool::Highlight => {
             let r = Rect::from_center_size(c, Vec2::new(s * 0.78, s * 0.5));
             p.rect_filled(r, 2.0, colour);
@@ -1608,7 +1629,7 @@ mod tests {
             assert_eq!(hit_open(at(deg - half + 2.0, r)), Some(Part::Tool(tool)));
             assert_eq!(hit_open(at(deg + half - 2.0, r)), Some(Part::Tool(tool)));
         }
-        assert_eq!(hit_open(at(-90.0, r)), Some(Part::Tool(Tool::Highlight)));
+        assert_eq!(hit_open(at(-90.0, r)), Some(Part::Tool(Tool::Cursor)));
     }
 
     #[test]

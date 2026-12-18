@@ -560,9 +560,23 @@ impl MarkitApp {
     }
 
     fn set_tool(&mut self, tool: Tool) {
+        let was = self.settings.tool;
         self.settings.tool = tool;
         if let Some(doc) = &mut self.doc {
             doc.finish_editing();
+            // Text picked with the cursor, then a marking tool: mark it.
+            if was == Tool::Cursor
+                && tool != Tool::Cursor
+                && is_text_tool(tool)
+                && doc.selection.is_some()
+            {
+                add_highlight(
+                    doc,
+                    self.settings.ink,
+                    text_style(tool),
+                    self.settings.merge,
+                );
+            }
             if !is_text_tool(tool) {
                 doc.selection = None;
                 doc.popup_at = None;
@@ -1403,8 +1417,12 @@ fn text_style(tool: Tool) -> Style {
     }
 }
 
+/// Tools that select text: the cursor, and the ones that mark it.
 fn is_text_tool(tool: Tool) -> bool {
-    matches!(tool, Tool::Highlight | Tool::Underline | Tool::Wavy)
+    matches!(
+        tool,
+        Tool::Cursor | Tool::Highlight | Tool::Underline | Tool::Wavy
+    )
 }
 
 /// Points of a wavy line along `y` from `x0` to `x1`.
@@ -2002,7 +2020,7 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
             }
 
             match tool {
-                Tool::Highlight | Tool::Underline | Tool::Wavy => {
+                Tool::Cursor | Tool::Highlight | Tool::Underline | Tool::Wavy => {
                     if resp.hovered() {
                         let icon = if hover_mark.as_ref().is_some_and(|(_, ink)| !ink) {
                             egui::CursorIcon::PointingHand
@@ -2050,6 +2068,10 @@ fn pages_view(ui: &mut egui::Ui, doc: &mut OpenDoc, tools: &PageTools) -> Option
                         let text = selection::text_for_range(doc.pdf.chars(i), s, e);
                         if text.trim().is_empty() {
                             doc.selection = None;
+                        } else if tool == Tool::Cursor {
+                            // Just selected, ready to copy (or to mark by
+                            // picking a highlight tool next).
+                            doc.last_text = Some(text);
                         } else {
                             // Marked straight away in the wheel's colour and
                             // style; the text stays ready to copy.

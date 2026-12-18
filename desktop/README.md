@@ -41,7 +41,10 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   - Tap the coloured middle to fold the wheel to a small dot, and tap the dot
     to open it again. Drag the wheel to move it.
   - The ring holds the tools: Highlight (H), Underline (U), Wavy underline
-    (W), Pen (P), Text box (T), Sticky note (N) and Eraser (E).
+    (W), Pen (P), Text box (T), Sticky note (N) and Eraser (E), plus Cursor
+    (V) at the top: select and copy text without marking it (picking a
+    highlight tool next marks what you selected). The wheel remembers the
+    tool when it folds.
   - **Double-click or right-click** anywhere (or tap with two fingers on a
     trackpad) to bring the wheel to the pointer and open it; do it again to
     fold it. (Not inside the notes panel or while typing.)
