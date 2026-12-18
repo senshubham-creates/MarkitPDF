@@ -2896,8 +2896,27 @@ fn notes_panel(
                     } else if ex.style != Style::Highlight {
                         quote = format!("{} · {quote}", ex.style.label());
                     }
+                    // The whole highlighted text; past QUOTE_LINES lines it
+                    // folds, with an arrow to open it all.
+                    let open_id = Id::unique("note-quote-open").with(&id);
+                    let open = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let width = ui.available_width();
+                    let cut = ui.fonts_mut(|f| {
+                        let g = f.layout(quote.clone(), font, Color32::WHITE, width);
+                        fold_point(&g, QUOTE_LINES)
+                    });
+                    let shown = match cut {
+                        Some(n) if !open => {
+                            let head: String = quote.chars().take(n).collect();
+                            format!("{}…", head.trim_end())
+                        }
+                        _ => quote.clone(),
+                    };
                     let quote_label = egui::Label::new(
-                        RichText::new(truncate(&quote, 320))
+                        RichText::new(shown)
                             .italics()
                             .color(ui.visuals().weak_text_color()),
                     )
@@ -2905,9 +2924,30 @@ fn notes_panel(
                     if ui
                         .add(quote_label)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Go to this on the page")
                         .clicked()
                     {
                         goto = Some((id.clone(), ex.first_page()));
+                    }
+                    if cut.is_some() {
+                        let (arrow, tip) = if open {
+                            ("▴ Show less", "Fold the text again")
+                        } else {
+                            ("▾ Show all", "Show the whole highlighted text")
+                        };
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(arrow).size(13.0).color(accent).strong(),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
+                        }
                     }
                     ui.add_space(2.0);
                     // Pictures in the note.
@@ -3156,6 +3196,23 @@ fn camera_button(ui: &mut egui::Ui) -> egui::Response {
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Add a screenshot: drag a box over the page; the picture goes in this note")
+}
+
+/// Highlighted text in a note shows this many lines before it folds.
+const QUOTE_LINES: usize = 8;
+
+/// Where to fold laid-out text after `lines` lines: the number of
+/// characters in those lines, or `None` if it fits.
+fn fold_point(g: &egui::Galley, lines: usize) -> Option<usize> {
+    if g.rows.len() <= lines {
+        return None;
+    }
+    Some(
+        g.rows[..lines]
+            .iter()
+            .map(|r| r.char_count_including_newline().0)
+            .sum(),
+    )
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {
