@@ -38,7 +38,7 @@ pub const RING_R: f32 = 114.0;
 pub const BUTTON_ORBIT: f32 = 177.0;
 pub const BUTTON_R: f32 = 16.0;
 /// Radius of the closed wheel (a dot).
-pub const CLOSED_R: f32 = 31.0;
+pub const CLOSED_R: f32 = 34.0;
 
 // The quick colour strip under the wheel.
 const CHIPS: usize = 5;
@@ -706,7 +706,24 @@ pub fn show(
     if !hidden {
         // Paint above the pages and notes, below popups and menus.
         let painter = ctx.layer_painter(LayerId::new(Order::Middle, id));
-        paint(&painter, center, (t, tp), state.turn, view, hovered_part);
+        // Tactile: the folded wheel gives a little under a press and springs
+        // back; it lifts while dragged; and it trails the pointer, settling
+        // with a small wobble when let go.
+        let pressed = over == Some(Part::Hub) && ctx.input(|i| i.pointer.primary_down());
+        let lift = if dragging && !state.open { 1.08 } else { 1.0 };
+        let target = if pressed && !dragging { 0.9 } else { lift };
+        let press_scale = spring(&ctx, id.with("press"), target, 520.0, 18.0);
+        let first = !ctx.data(|d| d.get_temp::<bool>(id.with("seen")).unwrap_or(false));
+        ctx.data_mut(|d| d.insert_temp(id.with("seen"), true));
+        let shown = trailing(&ctx, id.with("trail"), center, first);
+        paint(
+            &painter,
+            shown,
+            (t, tp, press_scale),
+            state.turn,
+            view,
+            hovered_part,
+        );
     }
 
     let menu_i = Button::ALL
@@ -1037,7 +1054,7 @@ fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
 fn paint(
     painter: &Painter,
     c: Pos2,
-    (t, tp): (f32, f32),
+    (t, tp, press_scale): (f32, f32, f32),
     turn: f32,
     view: &WheelView,
     hovered: Option<Part>,
@@ -1047,46 +1064,19 @@ fn paint(
     let accent = rgb(ink.accent_rgb());
 
     if t < 1.0 {
-        // Closed: a small white disc with the colour in the middle and the
-        // four priority colours as a thin band around it.
+        // Closed: a small glowing reactor with the colour at its core.
         let mut p = painter.clone();
-        // The dot fades quickly while the open wheel grows out of it.
-        p.set_opacity(1.0 - phase(t, 0.0, 0.35));
-        shadow(&p, c, CLOSED_R);
-        p.circle_filled(c, CLOSED_R, wc().ring);
-        p.circle_stroke(c, CLOSED_R - 0.75, Stroke::new(1.2, wc().rim));
-        for (i, pr) in Priority::ALL.into_iter().enumerate() {
-            let a = -3.0 * PI / 4.0 + i as f32 * PI / 2.0;
-            let w = PI / 4.0 - 0.06;
-            sector(
-                &p,
-                c,
-                (CLOSED_R - 5.0, CLOSED_R - 1.0),
-                (a - w, a + w),
-                rgb(pr.accent_rgb()),
-                Stroke::NONE,
-            );
-        }
-        let hub_r = CLOSED_R - 9.0;
-        p.circle(c, hub_r, fill, Stroke::new(2.5, accent));
-        p.text(
+        // It opens like an iris: the ring of segments turns and spreads out
+        // as it fades, while the open wheel grows from the middle.
+        p.set_opacity(1.0 - phase(t, 0.0, 0.5));
+        paint_reactor(
+            &p,
             c,
-            Align2::CENTER_CENTER,
-            if matches!(ink, Ink::Custom(_)) {
-                String::new()
-            } else {
-                ink.short().to_string()
-            },
-            FontId::proportional(13.0),
-            wc().ink,
+            soft_back_out(phase(t, 0.0, 0.5)),
+            press_scale,
+            ink,
+            hovered == Some(Part::Hub),
         );
-        if hovered == Some(Part::Hub) {
-            p.circle_stroke(
-                c,
-                CLOSED_R + 1.5,
-                Stroke::new(2.0, Color32::from_rgb(0x25, 0x63, 0xeb)),
-            );
-        }
     }
     if t <= 0.0 {
         return;
@@ -1385,6 +1375,175 @@ fn paint(
         FontId::proportional(r(14.0)),
         wc().ink,
     );
+}
+
+/// The folded wheel: a reactor-style disc (an original drawing in the
+/// style of a 3D-printed reactor): a thick dark ring, light panels split by
+/// dark struts, a large inverted triangle with a small one inside it, and
+/// that inner triangle glowing in the colour last marked with.
+///
+/// `open` (0 folded, 1 open) turns the whole frame a third of a turn and
+/// spreads it out for the opening animation; `scale` makes it give under a
+/// press and lift while dragged.
+fn paint_reactor(p: &Painter, c: Pos2, open: f32, scale: f32, ink: Ink, hover: bool) {
+    let fill = ink.fill_rgb();
+    let accent = rgb(ink.accent_rgb());
+    let r = CLOSED_R * scale * (1.0 + open * 0.55);
+    let ri = r * 0.78;
+    let rot = open * TAU / 3.0;
+    // A point given in units of the outer radius (y down), turned and placed.
+    let at = |x: f32, y: f32| -> Pos2 {
+        let (s, co) = rot.sin_cos();
+        c + Vec2::new(x * co - y * s, x * s + y * co) * r
+    };
+    let on_ring = |deg: f32| -> Pos2 {
+        let a = deg.to_radians();
+        at(a.cos() * 0.8, a.sin() * 0.8)
+    };
+    let mix = |a: [u8; 3], b: [u8; 3], f: f32| {
+        Color32::from_rgb(
+            (a[0] as f32 + (b[0] as f32 - a[0] as f32) * f) as u8,
+            (a[1] as f32 + (b[1] as f32 - a[1] as f32) * f) as u8,
+            (a[2] as f32 + (b[2] as f32 - a[2] as f32) * f) as u8,
+        )
+    };
+
+    // Glow round the whole disc, in the colour.
+    for k in 0..9 {
+        let f = 1.0 - k as f32 / 9.0;
+        p.circle_stroke(
+            c,
+            r + 1.0 + k as f32 * 1.4,
+            Stroke::new(1.6, accent.gamma_multiply(0.2 * f * f)),
+        );
+    }
+    shadow(p, c + Vec2::new(0.0, (scale - 1.0).max(0.0) * 40.0), r);
+
+    // The dark body, then the light panels, faintly lit by the colour.
+    let dark = Color32::from_rgb(0x22, 0x24, 0x2a);
+    p.circle_filled(c, r, dark);
+    p.circle_filled(c, ri, mix([0xf2, 0xf6, 0xfa], fill, 0.18));
+
+    // The inner triangle glows in the colour: bright in the middle.
+    let tri = [at(-0.27, -0.17), at(0.27, -0.17), at(0.0, 0.31)];
+    let mid = at(0.0, -0.01);
+    // Light spilling from the triangle onto the panels round it.
+    for k in 0..8 {
+        p.circle_filled(
+            mid,
+            r * (0.62 - k as f32 * 0.06),
+            accent.gamma_multiply(0.07),
+        );
+    }
+    p.add(Shape::convex_polygon(tri.to_vec(), accent, Stroke::NONE));
+    let inner: Vec<Pos2> = tri.iter().map(|q| mid + (*q - mid) * 0.6).collect();
+    p.add(Shape::convex_polygon(inner, rgb(fill), Stroke::NONE));
+    let core: Vec<Pos2> = tri.iter().map(|q| mid + (*q - mid) * 0.28).collect();
+    p.add(Shape::convex_polygon(
+        core,
+        mix(fill, [255, 255, 255], 0.75),
+        Stroke::NONE,
+    ));
+
+    // Dark struts (with a faint highlight along each, like printed plastic).
+    let sw = r * 0.068;
+    let sheen = Color32::from_rgb(0x3e, 0x42, 0x4c);
+    let big = [at(-0.62, -0.40), at(0.62, -0.40), at(0.0, 0.77)];
+    let y_chord: f32 = -0.40;
+    let x_chord = (0.79f32 * 0.79 - y_chord * y_chord).sqrt();
+    let along = |a: Pos2, b: Pos2, t: f32| a + (b - a) * t;
+    let struts = [
+        // The long top bar, wall to wall.
+        (at(-x_chord, y_chord), at(x_chord, y_chord)),
+        // The big triangle's sides.
+        (big[0], big[2]),
+        (big[1], big[2]),
+        // The inner triangle and the bars joining its corners to the big one.
+        (tri[0], tri[1]),
+        (tri[1], tri[2]),
+        (tri[2], tri[0]),
+        (tri[0], big[0]),
+        (tri[1], big[1]),
+        (tri[2], big[2]),
+        // Spokes out to the ring: two up, one each side, two down.
+        (at(-0.21, y_chord), on_ring(-110.0)),
+        (at(0.21, y_chord), on_ring(-70.0)),
+        (along(big[0], big[2], 0.35), on_ring(186.0)),
+        (along(big[1], big[2], 0.35), on_ring(-6.0)),
+        (along(big[0], big[2], 0.66), on_ring(126.0)),
+        (along(big[1], big[2], 0.66), on_ring(54.0)),
+    ];
+    for (a, b) in struts {
+        p.line_segment([a, b], Stroke::new(sw, dark));
+        p.circle_filled(a, sw / 2.0, dark);
+        p.circle_filled(b, sw / 2.0, dark);
+    }
+    for (a, b) in struts {
+        p.line_segment([a, b], Stroke::new(sw * 0.22, sheen));
+    }
+
+    // The thick outer ring, lit from the top left.
+    p.circle_stroke(
+        c,
+        r - 1.0,
+        Stroke::new(1.2, Color32::from_rgb(0x5a, 0x5f, 0x6b)),
+    );
+    sector(
+        p,
+        c,
+        (r - 2.2, r - 0.4),
+        (-PI * 0.95, -PI * 0.45),
+        Color32::from_white_alpha(70),
+        Stroke::NONE,
+    );
+    p.circle_stroke(c, ri, Stroke::new(1.0, Color32::from_rgb(0x12, 0x13, 0x17)));
+    if hover {
+        p.circle_stroke(c, r + 2.0, Stroke::new(2.0, accent));
+    }
+}
+
+/// A value that follows `target` like a spring (a little overshoot), kept
+/// between frames. Asks for repaints until it settles.
+fn spring(ctx: &egui::Context, id: Id, target: f32, stiffness: f32, damping: f32) -> f32 {
+    let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+    let (mut x, mut v) = ctx
+        .data(|d| d.get_temp::<(f32, f32)>(id))
+        .unwrap_or((target, 0.0));
+    let a = stiffness * (target - x) - damping * v;
+    v += a * dt;
+    x += v * dt;
+    if (target - x).abs() < 0.0005 && v.abs() < 0.001 {
+        x = target;
+        v = 0.0;
+    } else {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (x, v)));
+    x
+}
+
+/// Where the wheel is drawn: it trails behind the pointer a little when
+/// dragged and settles with a small wobble, so moving it feels physical.
+fn trailing(ctx: &egui::Context, id: Id, target: Pos2, snap: bool) -> Pos2 {
+    if snap {
+        ctx.data_mut(|d| d.insert_temp(id, (target, Vec2::ZERO)));
+        return target;
+    }
+    let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+    let (mut x, mut v) = ctx
+        .data(|d| d.get_temp::<(Pos2, Vec2)>(id))
+        .unwrap_or((target, Vec2::ZERO));
+    let a = (target - x) * 320.0 - v * 26.0;
+    v += a * dt;
+    x += v * dt;
+    if (target - x).length() < 0.2 && v.length() < 1.0 {
+        x = target;
+        v = Vec2::ZERO;
+    } else {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (x, v)));
+    x
 }
 
 fn shadow_rect(painter: &Painter, rect: Rect) {

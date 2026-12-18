@@ -38,7 +38,10 @@ System Settings, Privacy & Security, and click **Open Anyway**).
     It closes by itself when you pick a colour or anything else on the wheel,
     tap away, or press Esc. Colours outside P1 to P4 carry no priority; notes
     made with them are listed under "Other colours".
-  - Tap the coloured middle to fold the wheel to a small dot, and tap the dot
+  - Tap the coloured middle to fold the wheel to a small reactor-style disc
+    (its centre triangle glows in the colour last used; it gives under a
+    press, springs open, and trails a little behind the pointer when
+    dragged), and tap the disc
     to open it again. Drag the wheel to move it.
   - The ring holds the tools: Highlight (H), Underline (U), Wavy underline
     (W), Pen (P), Text box (T), Sticky note (N) and Eraser (E), plus Cursor
