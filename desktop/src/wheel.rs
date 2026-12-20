@@ -1488,12 +1488,6 @@ fn paint(
     let fill = rgb(ink.fill_rgb());
     let accent = rgb(ink.accent_rgb());
     let inky = view.dotty();
-    if inky && t > 0.0 {
-        let mut pp = painter.clone();
-        pp.multiply_opacity(phase(t, 0.0, 0.5));
-        let k = CLOSED_R / RING_R + (1.0 - CLOSED_R / RING_R) * soft_back_out(phase(t, 0.0, 0.8));
-        paint_ink_paper(&pp, c, (RING_R + 4.0) * k, PAPER_PATCH, 34.0);
-    }
 
     use crate::store::WheelStyle;
     // Ink and paper with the dot circle: the folded drop is the tool dots
@@ -1988,37 +1982,6 @@ fn icon_dots(svg: &'static str) -> &'static [IconDot] {
 /// How big a dot icon is on the open wheel, in points.
 const DOT_ICON: f32 = 34.0;
 
-/// A soft patch of paper under the open wheel, so the dot icons read over
-/// any page, fading out at its edge (no ring).
-const PAPER_PATCH: Color32 = Color32::from_rgba_premultiplied(233, 228, 217, 236);
-
-fn paint_ink_paper(p: &Painter, c: Pos2, r: f32, solid: Color32, feather: f32) {
-    let n = 72;
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(c, solid);
-    for (k, (rr, col)) in [(r, solid), (r + feather, Color32::TRANSPARENT)]
-        .into_iter()
-        .enumerate()
-    {
-        for i in 0..n {
-            let a = i as f32 / n as f32 * TAU;
-            mesh.colored_vertex(c + Vec2::angled(a) * rr, col);
-        }
-        let ring = 1 + k as u32 * n as u32;
-        for i in 0..n as u32 {
-            let j = (i + 1) % n as u32;
-            if k == 0 {
-                mesh.add_triangle(0, ring + i, ring + j);
-            } else {
-                let inner = 1;
-                mesh.add_triangle(inner + i, ring + i, ring + j);
-                mesh.add_triangle(inner + i, ring + j, inner + j);
-            }
-        }
-    }
-    p.add(Shape::mesh(mesh));
-}
-
 /// The tool icons in dots and the coloured middle. `ti` is how far open
 /// (0 folded into the drop, 1 open), `press` the folded drop's press scale.
 fn paint_ink_dots(
@@ -2204,6 +2167,59 @@ fn deepen(ink: Color32) -> Color32 {
     }
 }
 
+/// Dots with a faint dark halo under light ones, so white icons still
+/// read over a white page with nothing behind them.
+struct HaloDots {
+    back: crate::inkhome::Dots,
+    front: crate::inkhome::Dots,
+}
+
+impl HaloDots {
+    fn new(tex: &egui::TextureHandle, n: usize) -> Self {
+        HaloDots {
+            back: crate::inkhome::Dots::new(tex, n),
+            front: crate::inkhome::Dots::new(tex, n),
+        }
+    }
+    fn add(&mut self, at: Pos2, d: f32, col: Color32) {
+        if light(col) {
+            let a = col.a() as f32 / 255.0;
+            self.back
+                .add(at, d * 2.2, Color32::from_black_alpha((70.0 * a) as u8));
+        }
+        self.front.add(at, d, col);
+    }
+    fn paint(self, p: &Painter) {
+        self.back.paint(p);
+        self.front.paint(p);
+    }
+}
+
+fn light(c: Color32) -> bool {
+    let a = (c.a() as f32).max(1.0);
+    (0.3 * c.r() as f32 + 0.59 * c.g() as f32 + 0.11 * c.b() as f32) / a > 0.6
+}
+
+/// Text with a soft dark shadow when it is light (nothing behind it).
+fn halo_text(p: &Painter, at: Pos2, text: String, font: FontId, col: Color32) {
+    if light(col) {
+        for o in [
+            Vec2::new(0.0, 1.0),
+            Vec2::new(0.8, 0.6),
+            Vec2::new(-0.8, 0.6),
+        ] {
+            p.text(
+                at + o,
+                Align2::CENTER_CENTER,
+                &text,
+                font.clone(),
+                Color32::from_black_alpha(90),
+            );
+        }
+    }
+    p.text(at, Align2::CENTER_CENTER, text, font, col);
+}
+
 /// The middle's colour: it follows the colour you mark with, blending
 /// over a moment when that changes, with a little swell.
 fn centre_colour(ctx: &egui::Context, target: Color32) -> Color32 {
@@ -2259,11 +2275,7 @@ fn paint_dot_buttons(
     let ease = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3);
     let grid = view.grid();
     let accent = centre_colour(&ctx, rgb(view.ink.accent_rgb()));
-    let (line, patch) = if grid {
-        (wc().ink, wc().ring)
-    } else {
-        (crate::glass::PEN, PAPER_PATCH)
-    };
+    let line = if grid { wc().ink } else { crate::glass::PEN };
     let cube_s = {
         let folded = CLOSED_R * 2.2 * press;
         folded + (46.0 - folded) * ease(t * 1.4)
@@ -2271,7 +2283,7 @@ fn paint_dot_buttons(
     let drop_r = CLOSED_R * 0.9 * press;
     let now = ctx.input(|i| i.time) as f32;
     let tex = crate::inkhome::dot_texture(&ctx);
-    let mut dots = crate::inkhome::Dots::new(tex, 3000);
+    let mut dots = HaloDots::new(tex, 3000);
     for (i, b) in Button::ALL.into_iter().enumerate() {
         let part = Part::Button(b);
         let enabled = view.part_enabled(part);
@@ -2279,13 +2291,6 @@ fn paint_dot_buttons(
         let pp = pop(p, part, hovered);
         let bt = phase(t, 0.25 + i as f32 * 0.035, 0.8 + i as f32 * 0.035);
         let bc = c + button_offset(i) * k;
-        // A soft patch so the icon reads over the page (no outline).
-        let mut pp_ = p.clone();
-        pp_.multiply_opacity(phase(bt, 0.5, 1.0) * hide);
-        paint_ink_paper(&pp_, bc, BUTTON_R * 0.9, patch, 9.0);
-        if hover {
-            paint_ink_paper(&pp_, bc, BUTTON_R * 0.8, wc().hover, 6.0);
-        }
         let on = b == Button::Merge && view.merge;
         let col = if on {
             deepen(accent)
@@ -2351,9 +2356,6 @@ fn paint_grid(p: &Painter, c: Pos2, t: f32, press: f32, view: &WheelView, hovere
     let cube_s = folded + (opened - folded) * ease(t * 1.4);
 
     if t > 0.0 {
-        let mut bp = p.clone();
-        bp.multiply_opacity(phase(t, 0.2, 0.8));
-        paint_ink_paper(&bp, c, GRID_STEP * 1.6, wc().ring, 40.0);
         // The zoom strip above the grid.
         let mut zp = p.clone();
         zp.multiply_opacity(phase(t, 0.5, 1.0));
@@ -2366,28 +2368,23 @@ fn paint_grid(p: &Painter, c: Pos2, t: f32, press: f32, view: &WheelView, hovere
             let lift = 3.0 * pop(&zp, part, hovered);
             let rect = zoom_rect(i).translate(c.to_vec2() - Vec2::new(0.0, lift));
             let on = hovered == Some(part) && view.has_doc;
-            zp.rect_filled(
-                rect,
-                CornerRadius::same(8),
-                if on { wc().hover } else { wc().ring },
-            );
             let (text, size) = match part {
                 Part::ZoomOut => ("−".to_string(), 16.0),
                 Part::ZoomIn => ("+".to_string(), 16.0),
                 _ => (format!("{:.0}%", view.zoom * 100.0), 11.0),
             };
-            zp.text(
+            halo_text(
+                &zp,
                 rect.center(),
-                Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(size),
+                FontId::proportional(size * if on { 1.2 } else { 1.0 }),
                 zoom_ink,
             );
         }
     }
 
     let tex = crate::inkhome::dot_texture(&ctx);
-    let mut dots = crate::inkhome::Dots::new(tex, 6000);
+    let mut dots = HaloDots::new(tex, 6000);
     let line = wc().ink;
     let now = ctx.input(|i| i.time) as f32;
     for (i, tool) in Tool::ALL.into_iter().enumerate() {
@@ -2401,25 +2398,14 @@ fn paint_grid(p: &Painter, c: Pos2, t: f32, press: f32, view: &WheelView, hovere
         let hover = hovered == Some(part);
         let mid = c + grid_spot(i);
         let size = GRID_TILE * (1.0 + 0.06 * pp);
-        // Chosen or under the pointer: a soft glow, no border.
-        if picked || hover || pp > 0.02 {
-            let mut gp = p.clone();
-            gp.multiply_opacity(phase(tt, 0.6, 1.0));
-            let glow = if picked {
-                accent.gamma_multiply(0.28)
-            } else {
-                wc().hover
-            };
-            paint_ink_paper(&gp, mid, size * 0.36, glow, 12.0);
-        }
         let mut lp = p.clone();
         lp.multiply_opacity(phase(tt, 0.7, 1.0));
-        lp.text(
+        halo_text(
+            &lp,
             mid + Vec2::new(0.0, size * 0.33),
-            Align2::CENTER_CENTER,
-            tool.label(),
+            tool.label().to_string(),
             FontId::proportional(9.5),
-            if picked { deep } else { wc().muted },
+            if picked { deep } else { wc().ink },
         );
         // The icon, in dots, with its little move on hover.
         let svg = crate::icons::tool_svg(tool);
