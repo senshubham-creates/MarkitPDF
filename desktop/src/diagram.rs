@@ -428,7 +428,7 @@ impl Editor {
 }
 
 /// Child web views need a real window: on Linux only X11 (not Wayland).
-fn check_window(window: &impl wry::raw_window_handle::HasWindowHandle) -> Result<()> {
+pub(crate) fn check_window(window: &impl wry::raw_window_handle::HasWindowHandle) -> Result<()> {
     use wry::raw_window_handle::RawWindowHandle;
     let handle = window
         .window_handle()
@@ -443,7 +443,7 @@ fn check_window(window: &impl wry::raw_window_handle::HasWindowHandle) -> Result
 
 /// WebKitGTK needs GTK started on this thread (Linux only).
 #[cfg(target_os = "linux")]
-fn platform_init() -> Result<()> {
+pub(crate) fn platform_init() -> Result<()> {
     if !gtk::is_initialized_main_thread() {
         gtk::init().map_err(|e| anyhow!("could not start GTK for the diagram editor ({e})"))?;
     }
@@ -451,20 +451,20 @@ fn platform_init() -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn platform_init() -> Result<()> {
+pub(crate) fn platform_init() -> Result<()> {
     Ok(())
 }
 
 /// Lets WebKitGTK run its events (Linux only; elsewhere the system does it).
 #[cfg(target_os = "linux")]
-fn platform_pump() {
+pub(crate) fn platform_pump() {
     while gtk::events_pending() {
         gtk::main_iteration_do(false);
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn platform_pump() {}
+pub(crate) fn platform_pump() {}
 
 #[cfg(test)]
 mod tests {

@@ -99,6 +99,10 @@ macro_rules! font {
     };
 }
 
+/// Newsreader, the ink start screen's serif, and Inter for its UI text.
+pub const NEWSREADER: &[u8] = font!("Newsreader-Variable.ttf");
+pub const INTER: &[u8] = font!("Inter-Variable.ttf");
+
 const BUNDLED: [(&str, &str, &[u8], Bold); 14] = [
     (
         "Sans",
@@ -371,6 +375,19 @@ pub fn install_fonts(ctx: &egui::Context) {
             label: name,
             bundled: false,
         });
+    }
+    // The ink start screen's own type.
+    for (family, bytes, w) in [
+        ("ink-serif", NEWSREADER, 400.0),
+        ("ink-serif-medium", NEWSREADER, 500.0),
+        ("ink-sans", INTER, 400.0),
+        ("ink-sans-semibold", INTER, 600.0),
+    ] {
+        add(
+            &mut fonts,
+            family.to_string(),
+            FontData::from_static(bytes).tweak(weight(w)),
+        );
     }
     // The app's own text.
     let ui = UI_FONTS

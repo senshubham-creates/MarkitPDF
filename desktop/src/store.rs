@@ -22,6 +22,12 @@ pub struct RecentDoc {
     pub title: String,
     pub path: PathBuf,
     pub opened_at: String,
+    /// The page you were on (zero-based), to pick up where you left off.
+    #[serde(default)]
+    pub last_page: usize,
+    /// Pages in the PDF (0 if not known yet).
+    #[serde(default)]
+    pub page_count: usize,
 }
 
 /// Window settings kept between runs: where the tool wheel is, whether it is
@@ -55,6 +61,54 @@ pub struct Settings {
     pub fav_stamps: Vec<String>,
     /// Stamps with your own words.
     pub custom_stamps: Vec<String>,
+    /// The start screen's look.
+    pub start_screen: StartScreen,
+    /// How the folded tool wheel looks.
+    pub wheel_style: WheelStyle,
+}
+
+/// The folded tool wheel: a dotted cube that builds itself, the Iron Man
+/// style reactor disc, or a round drop of ink dots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WheelStyle {
+    #[default]
+    Cube,
+    IronMan,
+    DotCircle,
+}
+
+impl WheelStyle {
+    pub const ALL: [WheelStyle; 3] = [WheelStyle::Cube, WheelStyle::IronMan, WheelStyle::DotCircle];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WheelStyle::Cube => "Cube",
+            WheelStyle::IronMan => "Iron Man",
+            WheelStyle::DotCircle => "Dot circle",
+        }
+    }
+}
+
+/// How the start screen looks: ink and paper in 3D (dots that gather into
+/// a book) or 2D (a page drawn in ink), or the theme's own glass panes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartScreen {
+    #[default]
+    Ink3D,
+    Ink2D,
+    Glass,
+}
+
+impl StartScreen {
+    pub const ALL: [StartScreen; 3] = [StartScreen::Ink3D, StartScreen::Ink2D, StartScreen::Glass];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StartScreen::Ink3D => "Ink 3D",
+            StartScreen::Ink2D => "Ink 2D",
+            StartScreen::Glass => "Theme's own",
+        }
+    }
 }
 
 /// Light or dark look.
@@ -103,6 +157,8 @@ impl Default for Settings {
             fav_stickers: crate::stickers::default_favourite_stickers(),
             fav_stamps: crate::stickers::default_favourite_stamps(),
             custom_stamps: Vec::new(),
+            start_screen: StartScreen::default(),
+            wheel_style: WheelStyle::default(),
         }
     }
 }
@@ -211,6 +267,14 @@ impl Store {
         )
     }
 
+    /// Saves the recent list as it is (after the page you're on changed).
+    pub fn save_recent(&self, list: &[RecentDoc]) -> Result<()> {
+        write_atomic(
+            &self.root.join("recent.json"),
+            &serde_json::to_vec_pretty(list)?,
+        )
+    }
+
     /// Puts the document at the top of the recent list.
     pub fn touch_recent(&self, doc: RecentDoc) -> Result<Vec<RecentDoc>> {
         let mut list = self.recent();
@@ -288,6 +352,8 @@ mod tests {
             title: id.into(),
             path: PathBuf::from(format!("/{id}.pdf")),
             opened_at: "t".into(),
+            last_page: 0,
+            page_count: 0,
         };
         store.touch_recent(mk("a")).unwrap();
         store.touch_recent(mk("b")).unwrap();
@@ -295,6 +361,25 @@ mod tests {
         let ids: Vec<_> = list.iter().map(|d| d.doc_id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b"]);
         assert_eq!(store.recent(), list);
+    }
+
+    #[test]
+    fn older_recent_lists_load_and_page_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path()).unwrap();
+        // A list saved before the page was remembered.
+        fs::write(
+            dir.path().join("recent.json"),
+            r#"[{"doc_id":"a","title":"A","path":"/a.pdf","opened_at":"t"}]"#,
+        )
+        .unwrap();
+        let mut list = store.recent();
+        assert_eq!(list[0].last_page, 0);
+        list[0].last_page = 41;
+        list[0].page_count = 448;
+        store.save_recent(&list).unwrap();
+        assert_eq!(store.recent()[0].last_page, 41);
+        assert_eq!(store.recent()[0].page_count, 448);
     }
 
     #[test]

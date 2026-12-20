@@ -25,14 +25,18 @@ pub enum ThemeName {
     /// Anime/comic: a red-to-yellow sunburst, thick black ink outlines,
     /// hard comic shadows and Bangers lettering.
     Shonen,
+    /// Ink and paper: cobalt pen ink on cream paper (always light), and a
+    /// tool wheel made of ink-dot blots.
+    Ink,
 }
 
 impl ThemeName {
-    pub const ALL: [ThemeName; 4] = [
+    pub const ALL: [ThemeName; 5] = [
         ThemeName::Glass,
         ThemeName::Frosted,
         ThemeName::Classic,
         ThemeName::Shonen,
+        ThemeName::Ink,
     ];
 
     pub fn label(self) -> &'static str {
@@ -41,6 +45,7 @@ impl ThemeName {
             ThemeName::Frosted => "Frosted glass",
             ThemeName::Classic => "Classic",
             ThemeName::Shonen => "Shōnen Burst",
+            ThemeName::Ink => "Ink and paper",
         }
     }
 
@@ -70,6 +75,9 @@ pub fn accent(dark: bool) -> Color32 {
     if comic() {
         return COMIC_RED;
     }
+    if ink() {
+        return PEN;
+    }
     if dark {
         Color32::from_rgb(0x0a, 0x84, 0xff)
     } else {
@@ -81,6 +89,17 @@ pub fn accent(dark: bool) -> Color32 {
 pub fn comic() -> bool {
     current().0 == ThemeName::Shonen
 }
+
+/// The ink and paper theme is in use.
+pub fn ink() -> bool {
+    current().0 == ThemeName::Ink
+}
+
+/// Ink and paper: cobalt pen ink, a darker ink, and cream paper.
+pub const PEN: Color32 = Color32::from_rgb(0x27, 0x43, 0xa8);
+pub const PEN2: Color32 = Color32::from_rgb(0x1b, 0x25, 0x50);
+pub const PAPER: Color32 = Color32::from_rgb(0xf9, 0xf2, 0xe3);
+pub const SHEET: Color32 = Color32::from_rgb(0xfd, 0xf8, 0xec);
 
 /// Comic ink, red and yellow.
 pub const INK: Color32 = Color32::from_rgb(17, 17, 17);
@@ -138,6 +157,17 @@ pub fn look_for(theme: ThemeName, dark: bool) -> Look {
         },
     };
     match (theme, dark) {
+        // Always light: cream sheets with one pen outline, no shadow.
+        (ThemeName::Ink, _) => Look {
+            dark: false,
+            backdrop: true,
+            fill: rgba(0xfd, 0xf8, 0xec, 240),
+            inner: rgba(255, 252, 243, 235),
+            inner_raised: Color32::from_rgb(0xff, 0xfd, 0xf6),
+            rim: Stroke::new(1.5, PEN),
+            shadow: Shadow::NONE,
+            sheen: 0,
+        },
         (ThemeName::Glass, true) => Look {
             dark,
             backdrop: true,
@@ -265,6 +295,24 @@ pub fn wheel() -> WheelColours {
     };
     match (t, dark) {
         (ThemeName::Classic, _) => solid,
+        // The blots are drawn by the wheel itself; these are the paper and
+        // pen lines round them.
+        (ThemeName::Ink, _) => WheelColours {
+            ring: rgba(0xfd, 0xf8, 0xec, 245),
+            layer: Color32::from_rgb(0xfd, 0xf8, 0xec),
+            inner: Color32::from_rgb(0xfd, 0xf8, 0xec),
+            band: PEN2,
+            line: rgba(39, 67, 168, 90),
+            ink: PEN2,
+            muted: Color32::from_rgb(0x4a, 0x55, 0x7a),
+            disabled: rgba(39, 67, 168, 80),
+            hover: rgba(39, 67, 168, 30),
+            active_bg: PEN2,
+            rim: PEN,
+            shadow: 0,
+            outline: 1.2,
+            hard_shadow: false,
+        },
         (ThemeName::Frosted, _) => WheelColours {
             ring: rgba(0xfb, 0xfb, 0xfd, 222),
             layer: rgba(0xf4, 0xf4, 0xf7, 214),
@@ -386,6 +434,10 @@ pub fn title(text: &str, size: f32) -> egui::RichText {
         egui::RichText::new(text.to_uppercase())
             .family(crate::rich::comic_family())
             .size(size * 1.35)
+    } else if ink() {
+        egui::RichText::new(text)
+            .family(egui::FontFamily::Name("ink-serif-medium".into()))
+            .size(size * 1.25)
     } else {
         egui::RichText::new(text).strong().size(size)
     }
@@ -431,6 +483,10 @@ pub fn sheen(painter: &Painter, rect: Rect, radius: f32, dark: bool) {
 /// The backdrop behind everything: a soft wash of colour, like a desktop
 /// picture seen through frosted glass.
 pub fn backdrop(painter: &Painter, rect: Rect, dark: bool) {
+    if ink() {
+        crate::inkhome::paper_backdrop(painter, rect);
+        return;
+    }
     if comic() {
         sunburst(painter, rect, dark);
         return;
@@ -609,6 +665,12 @@ pub fn install(ctx: &egui::Context, name: ThemeName) {
                 comic_visuals(s, dark);
                 return;
             }
+            if name == ThemeName::Ink {
+                // Light in both modes: the paper never turns dark.
+                s.visuals = egui::Visuals::light();
+                ink_visuals(s);
+                return;
+            }
             let v = &mut s.visuals;
             let blue = if dark {
                 Color32::from_rgb(0x0a, 0x84, 0xff)
@@ -701,6 +763,59 @@ pub fn install(ctx: &egui::Context, name: ThemeName) {
             s.spacing.combo_height = 420.0;
         });
     }
+}
+
+/// Widgets in Ink and paper: cream boxes with pen outlines, cobalt when
+/// chosen, dark blue ink for text.
+fn ink_visuals(s: &mut egui::Style) {
+    let v = &mut s.visuals;
+    v.override_text_color = Some(PEN2);
+    v.panel_fill = Color32::TRANSPARENT;
+    v.window_fill = SHEET;
+    v.window_stroke = Stroke::new(1.5, PEN);
+    v.window_shadow = Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: rgba(20, 32, 94, 30),
+    };
+    v.popup_shadow = v.window_shadow;
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(12);
+    v.extreme_bg_color = Color32::from_rgb(0xff, 0xfd, 0xf6);
+    v.faint_bg_color = PAPER;
+    v.selection.bg_fill = rgba(39, 67, 168, 60);
+    v.selection.stroke = Stroke::new(1.0, PEN2);
+    v.hyperlink_color = PEN;
+    v.text_cursor.stroke = Stroke::new(2.0, PEN);
+    let round = CornerRadius::same(8);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, rgba(39, 67, 168, 70));
+    w.noninteractive.fg_stroke = Stroke::new(1.0, PEN2);
+    w.noninteractive.corner_radius = round;
+    w.inactive.weak_bg_fill = rgba(255, 252, 243, 200);
+    w.inactive.bg_fill = w.inactive.weak_bg_fill;
+    w.inactive.bg_stroke = Stroke::new(1.0, rgba(39, 67, 168, 110));
+    w.inactive.fg_stroke = Stroke::new(1.0, PEN2);
+    w.inactive.corner_radius = round;
+    w.hovered.weak_bg_fill = rgba(39, 67, 168, 22);
+    w.hovered.bg_fill = w.hovered.weak_bg_fill;
+    w.hovered.bg_stroke = Stroke::new(1.0, PEN);
+    w.hovered.fg_stroke = Stroke::new(1.5, PEN2);
+    w.hovered.corner_radius = round;
+    w.active.weak_bg_fill = rgba(39, 67, 168, 50);
+    w.active.bg_fill = w.active.weak_bg_fill;
+    w.active.bg_stroke = Stroke::new(1.5, PEN);
+    w.active.fg_stroke = Stroke::new(1.5, PEN2);
+    w.active.corner_radius = round;
+    w.open.weak_bg_fill = w.hovered.weak_bg_fill;
+    w.open.bg_fill = w.hovered.weak_bg_fill;
+    w.open.corner_radius = round;
+    s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+    s.spacing.button_padding = Vec2::new(10.0, 5.0);
+    s.spacing.menu_margin = Margin::same(8);
+    s.spacing.window_margin = Margin::same(12);
+    s.spacing.combo_height = 420.0;
 }
 
 /// Widgets in Shōnen Burst: white (or dark) boxes with ink outlines and

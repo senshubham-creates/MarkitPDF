@@ -353,6 +353,13 @@ enum Shot {
 pub struct MarkitApp {
     store: Option<Store>,
     recent: Vec<RecentDoc>,
+    /// The start screen's contents, worked out when it is first shown.
+    home: Option<crate::home::Home>,
+    /// Open the next PDF at this page (a note on the start screen).
+    pending_page: Option<usize>,
+    /// The wheel folds to its dot on the start screen, out of the way; it
+    /// opens again with the next PDF if it was open.
+    wheel_was_open: bool,
     doc: Option<OpenDoc>,
     zoom: f32,
     /// Colour, tool, Merge highlights, notes panel and wheel position; saved.
@@ -377,6 +384,10 @@ pub struct MarkitApp {
     diagram_next: Option<String>,
     /// The open diagram has changed (one undo step each time it opens).
     diagram_changed: bool,
+    /// Google, open in the search panel.
+    search: Option<crate::web::Search>,
+    /// Text to look up on Google on the next frame.
+    search_request: Option<String>,
 }
 
 /// The sticker tray: the whole sticker library, stamps and favourites.
@@ -652,6 +663,9 @@ impl MarkitApp {
         MarkitApp {
             store,
             recent,
+            home: None,
+            pending_page: None,
+            wheel_was_open: false,
             doc: None,
             zoom: 1.0,
             settings,
@@ -670,6 +684,8 @@ impl MarkitApp {
             diagram: None,
             diagram_next: None,
             diagram_changed: false,
+            search: None,
+            search_request: None,
         }
     }
 
@@ -682,10 +698,14 @@ impl MarkitApp {
         // The diagram is saved as it is drawn; its picture stays as it was.
         self.close_diagram_now();
         self.save_now();
+        self.home = None;
         match self.try_open(path) {
             Ok(doc) => {
                 self.status = None;
                 self.doc = Some(doc);
+                if std::mem::take(&mut self.wheel_was_open) {
+                    self.wheel.open = true;
+                }
             }
             Err(e) => {
                 self.status = Some((format!("Could not open {}: {e:#}", path.display()), true))
@@ -707,12 +727,26 @@ impl MarkitApp {
             .as_ref()
             .map(|s| s.load_doc(&doc_id))
             .unwrap_or_default();
+        // Pick up where you left off, or at the note chosen on the start screen.
+        let pages = pdf.page_count();
+        let left_off = self
+            .recent
+            .iter()
+            .find(|r| r.doc_id == doc_id)
+            .map_or(0, |r| r.last_page);
+        let start = self
+            .pending_page
+            .take()
+            .unwrap_or(left_off)
+            .min(pages.saturating_sub(1));
         if let Some(store) = &self.store {
             match store.touch_recent(RecentDoc {
                 doc_id: doc_id.clone(),
                 title: title.clone(),
                 path: path.to_path_buf(),
                 opened_at: model::now_string(),
+                last_page: start,
+                page_count: pages,
             }) {
                 Ok(list) => self.recent = list,
                 Err(e) => self.status = Some((format!("{e:#}"), true)),
@@ -732,9 +766,9 @@ impl MarkitApp {
             popup_at: None,
             active: None,
             last_created: None,
-            scroll_to_page: Some(0),
+            scroll_to_page: Some(start),
             scroll_notes_to_active: false,
-            current_page: 0,
+            current_page: start,
             view_center: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -900,6 +934,111 @@ impl MarkitApp {
         } else if let Some(t) = &doc.last_text {
             ctx.copy_text(t.clone());
             self.status = Some(("Copied".into(), false));
+        }
+    }
+
+    /// The text selected on the page, or the last text marked.
+    fn selected_text(&mut self) -> String {
+        let Some(doc) = &mut self.doc else {
+            return String::new();
+        };
+        if let Some(sel) = doc.selection {
+            let (s, e) = sel.range();
+            selection::text_for_range(doc.pdf.chars(sel.page), s, e)
+        } else {
+            doc.last_text.clone().unwrap_or_default()
+        }
+    }
+
+    /// Searches Google in the search panel, opening it if need be.
+    fn open_search(&mut self, window: &eframe::EmbeddedViews, q: String) {
+        if let Some(search) = &mut self.search {
+            search.search(&q);
+            return;
+        }
+        let data_dir = self
+            .store
+            .as_ref()
+            .map(|s| s.webview_dir().join("search"))
+            .unwrap_or_else(|| std::env::temp_dir().join("markitpdf-search"));
+        match crate::web::Search::open(window, &data_dir, &q) {
+            Ok(s) => self.search = Some(s),
+            Err(e) => self.status = Some((format!("Google can't open here: {e:#}"), true)),
+        }
+    }
+
+    /// The search panel: Google in a web view, with a box to search again.
+    fn search_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let dark = ui.visuals().dark_mode;
+        let inset = glass::INSET;
+        let mut close = false;
+        let full = ui.max_rect().width();
+        egui::Panel::right("search")
+            .resizable(true)
+            .default_size((full * 0.32).max(380.0))
+            .min_size(320.0)
+            .frame(glass::panel_frame(
+                dark,
+                Margin {
+                    left: 0,
+                    right: inset,
+                    top: inset,
+                    bottom: inset,
+                },
+                Margin::symmetric(8, 6),
+            ))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(glass::title("Google", 15.0));
+                    if ui.button("←").on_hover_text("Back").clicked() {
+                        search.back();
+                    }
+                    let mut q = search.query.clone();
+                    let width = (ui.available_width() - 160.0).max(80.0);
+                    let r = ui.add(
+                        TextEdit::singleline(&mut q)
+                            .desired_width(width)
+                            .hint_text("Search Google"),
+                    );
+                    if r.changed() {
+                        search.query = q.clone();
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        search.search(&q);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button("Close")
+                            .on_hover_text("Close the search")
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                        if ui
+                            .button("Browser")
+                            .on_hover_text("Open this page in your browser")
+                            .clicked()
+                        {
+                            let _ = crate::web::open_in_browser(&search.url());
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let rect = ui.available_rect_before_wrap();
+                egui::EmbeddedView::new(crate::web::view_id())
+                    .above()
+                    .show_in(ui, rect);
+                ui.allocate_rect(rect, Sense::hover());
+            });
+        if cfg!(target_os = "linux") {
+            search.pump();
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+        if close && let Some(s) = self.search.take() {
+            s.close();
         }
     }
 
@@ -1476,6 +1615,7 @@ impl MarkitApp {
             merge: self.settings.merge,
             fav_stamps: self.settings.fav_stamps.clone(),
             fav_stickers: self.settings.fav_stickers.clone(),
+            style: self.settings.wheel_style,
         };
         let hidden = !matches!(self.shot, Shot::Idle);
         let out = wheel::show(ui, &mut self.wheel, &view, hidden);
@@ -1523,6 +1663,17 @@ impl MarkitApp {
                 Button::Redo => self.redo(),
                 Button::Copy => self.copy(ui.ctx()),
                 Button::Paste => self.paste_from_clipboard(),
+                Button::Google => {
+                    self.search_request = Some(crate::web::query(&self.selected_text()));
+                }
+                Button::Claude => {
+                    let q = crate::web::query(&self.selected_text());
+                    self.status = Some(match crate::web::ask_claude(&q) {
+                        Ok(at) if q.is_empty() => (format!("Opened Claude in {at}"), false),
+                        Ok(at) => (format!("Asking Claude in {at}"), false),
+                        Err(e) => (format!("Couldn't open Claude: {e:#}"), true),
+                    });
+                }
                 Button::Screenshot => self.start_screenshot(),
                 Button::Merge => {
                     self.settings.merge = !self.settings.merge;
@@ -1536,7 +1687,6 @@ impl MarkitApp {
                         false,
                     ));
                 }
-                Button::Export => self.export_markdown(),
                 // The wheel opens its sticker rings itself.
                 Button::Stickers => {}
                 Button::Menu => {
@@ -1647,6 +1797,31 @@ impl MarkitApp {
                         }
                     });
                     ui.horizontal(|ui| {
+                        ui.label("Wheel style");
+                        for l in store::WheelStyle::ALL {
+                            if ui
+                                .selectable_value(&mut self.settings.wheel_style, l, l.label())
+                                .changed()
+                            {
+                                settings_changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Start screen");
+                        for l in store::StartScreen::ALL {
+                            if ui
+                                .selectable_value(&mut self.settings.start_screen, l, l.label())
+                                .changed()
+                            {
+                                if let Some(h) = &mut self.home {
+                                    h.ink = Default::default();
+                                }
+                                settings_changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
                         ui.label("Background");
                         if ui
                             .button("Picture…")
@@ -1749,9 +1924,9 @@ impl MarkitApp {
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.25).max(24.0));
-            if let Some(err) = &self.fatal {
+        if let Some(err) = &self.fatal {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.25).max(24.0));
                 ui.label(RichText::new("PDF engine not found").size(20.0).strong());
                 ui.add_space(8.0);
                 ui.label(
@@ -1760,32 +1935,55 @@ impl MarkitApp {
                 );
                 ui.add_space(8.0);
                 ui.weak(err);
-                return;
+            });
+            return;
+        }
+        if self.home.is_none() {
+            self.wheel_was_open |= self.wheel.open;
+            self.wheel.open = false;
+            self.home = Some(crate::home::Home::build(
+                ui.ctx(),
+                self.store.as_ref(),
+                &self.recent,
+            ));
+        }
+        let look = self.settings.start_screen;
+        let action = match (&mut self.home, look) {
+            (Some(h), store::StartScreen::Glass) => h.show(ui),
+            (Some(h), _) => h.show_ink(ui, look),
+            (None, _) => None,
+        };
+        match action {
+            Some(crate::home::HomeAction::Look(l)) => {
+                self.settings.start_screen = l;
+                self.save_settings();
             }
-            ui.label(glass::title("Open a PDF to start highlighting", 20.0));
-            ui.add_space(6.0);
-            ui.weak("Or drop a PDF onto this window.");
-            ui.add_space(12.0);
-            let open =
-                egui::Button::new(RichText::new("Open PDF…").color(Color32::WHITE).size(15.0))
-                    .fill(BLUE);
-            if ui.add(open).clicked() {
-                self.pick_and_open();
+            Some(crate::home::HomeAction::Open(path, page)) => {
+                self.pending_page = page;
+                self.pending_open = Some(path);
             }
-            if !self.recent.is_empty() {
-                ui.add_space(24.0);
-                ui.label(glass::title("Recent", 14.0));
-                for r in self.recent.clone() {
-                    if ui
-                        .link(truncate(&r.title, 70))
-                        .on_hover_text(r.path.display().to_string())
-                        .clicked()
-                    {
-                        self.pending_open = Some(r.path.clone());
-                    }
-                }
-            }
-        });
+            Some(crate::home::HomeAction::Pick) => self.pick_and_open(),
+            None => {}
+        }
+    }
+
+    /// Remembers the page you're on in the recent list, so the start screen
+    /// can offer to carry on from there.
+    fn remember_page(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let Some(r) = self.recent.iter_mut().find(|r| r.doc_id == doc.doc_id) else {
+            return;
+        };
+        if r.last_page == doc.current_page && r.page_count == doc.pdf.page_count() {
+            return;
+        }
+        r.last_page = doc.current_page;
+        r.page_count = doc.pdf.page_count();
+        if let Some(store) = &self.store
+            && let Err(e) = store.save_recent(&self.recent)
+        {
+            self.status = Some((format!("{e:#}"), true));
+        }
     }
 }
 
@@ -1797,6 +1995,9 @@ impl eframe::App for MarkitApp {
         }
         if let Some(next) = self.diagram_tick(&ctx) {
             self.open_diagram(&ctx, frame.embedded_views(), next);
+        }
+        if let Some(q) = self.search_request.take() {
+            self.open_search(frame.embedded_views(), q);
         }
         self.handle_input(&ctx);
 
@@ -1812,23 +2013,31 @@ impl eframe::App for MarkitApp {
         // Everything floats on a soft wash of colour, as panes of glass.
         let dark = ctx.global_style().visuals.dark_mode;
         glass::set_current(self.settings.theme, dark);
-        if !self.paint_background(ui) {
+        // The ink start screen is always cream paper, whatever the theme.
+        let ink_home = self.doc.is_none()
+            && self.fatal.is_none()
+            && self.settings.start_screen != store::StartScreen::Glass;
+        if ink_home {
+            crate::inkhome::paper_backdrop(ui.painter(), ui.max_rect());
+        } else if !self.paint_background(ui) {
             glass::backdrop(ui.painter(), ui.max_rect(), dark);
         }
         let inset = glass::INSET;
-        egui::Panel::bottom("footer")
-            .exact_size(32.0 + inset as f32)
-            .frame(glass::panel_frame(
-                dark,
-                Margin {
-                    left: inset,
-                    right: inset,
-                    top: 0,
-                    bottom: inset,
-                },
-                Margin::symmetric(14, 0),
-            ))
-            .show(ui, |ui| self.footer(ui));
+        if !ink_home || self.status.is_some() {
+            egui::Panel::bottom("footer")
+                .exact_size(32.0 + inset as f32)
+                .frame(glass::panel_frame(
+                    dark,
+                    Margin {
+                        left: inset,
+                        right: inset,
+                        top: 0,
+                        bottom: inset,
+                    },
+                    Margin::symmetric(14, 0),
+                ))
+                .show(ui, |ui| self.footer(ui));
+        }
 
         let mut notes_request = None;
         let mut notes_rect = None;
@@ -1883,6 +2092,11 @@ impl eframe::App for MarkitApp {
         }
 
         self.diagram_panel(ui);
+        if self.doc.is_some() {
+            self.search_panel(ui);
+        } else if let Some(s) = self.search.take() {
+            s.close();
+        }
 
         // On a Mac the window's title bar is see-through (the traffic
         // lights sit over the backdrop), so pages start below it.
@@ -1907,13 +2121,18 @@ impl eframe::App for MarkitApp {
                     self.empty_state(ui);
                 }
             });
+        self.remember_page();
         if let Some(snip) = snipped {
             self.status = None;
             self.shot = Shot::Hide(snip);
         }
 
-        // On top of everything else, and movable.
-        self.tool_wheel(ui);
+        // On top of everything else, and movable; only once a PDF is open.
+        if self.doc.is_some() {
+            self.tool_wheel(ui);
+        } else {
+            self.menu_at = None;
+        }
         self.sticker_tray(ui.ctx());
 
         // Right-click (or a two-finger tap) anywhere brings the wheel to the
@@ -2003,6 +2222,15 @@ impl eframe::App for MarkitApp {
                 .find(|v| v.id == diagram::view_id())
                 .map(|v| v.visible);
             ed.place(view, ctx.pixels_per_point());
+        }
+        if let Some(search) = &mut self.search {
+            let view = output
+                .platform_output
+                .embedded_views
+                .iter()
+                .find(|v| v.id == crate::web::view_id())
+                .map(|v| v.visible);
+            search.place(view, ctx.pixels_per_point());
         }
     }
 }
