@@ -15,6 +15,9 @@ pub fn view_id() -> eframe::egui::Id {
     eframe::egui::Id::unique("markitpdf-search-view")
 }
 
+const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) \
+AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
+
 /// Percent-encodes `s` for a URL query value.
 pub fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
@@ -23,7 +26,6 @@ pub fn encode(s: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(b as char)
             }
-            b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -57,7 +59,60 @@ pub fn claude_url(q: &str) -> String {
     }
 }
 
-/// Opens `url` in the default browser.
+/// A new chat in the Claude desktop app with `q` filled in.
+pub fn claude_app_url(q: &str) -> String {
+    if q.is_empty() {
+        "claude://claude.ai/new".into()
+    } else {
+        format!("claude://claude.ai/new?q={}", encode(q))
+    }
+}
+
+/// Whether something (the Claude desktop app) opens `claude://` links.
+fn claude_app_installed() -> bool {
+    use std::process::{Command, Stdio};
+    let quiet = |mut c: Command| {
+        c.stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+            .unwrap_or(false)
+    };
+    if cfg!(target_os = "macos") {
+        let home = std::env::var("HOME").unwrap_or_default();
+        if Path::new("/Applications/Claude.app").exists()
+            || Path::new(&home).join("Applications/Claude.app").exists()
+        {
+            return true;
+        }
+        // Anywhere else: ask Spotlight for the app's bundle id.
+        let mut c = Command::new("mdfind");
+        c.arg("kMDItemCFBundleIdentifier == 'com.anthropic.claudefordesktop'");
+        quiet(c)
+    } else if cfg!(windows) {
+        let mut c = Command::new("reg");
+        c.args(["query", r"HKCU\Software\Classes\claude"]);
+        let mut c2 = Command::new("reg");
+        c2.args(["query", r"HKCR\claude"]);
+        quiet(c) || quiet(c2)
+    } else {
+        let mut c = Command::new("xdg-mime");
+        c.args(["query", "default", "x-scheme-handler/claude"]);
+        quiet(c)
+    }
+}
+
+/// Asks Claude about `q`: in the Claude desktop app when it is installed,
+/// otherwise in the browser. Returns where it went.
+pub fn ask_claude(q: &str) -> Result<&'static str> {
+    if claude_app_installed() && open_in_browser(&claude_app_url(q)).is_ok() {
+        return Ok("the Claude app");
+    }
+    open_in_browser(&claude_url(q))?;
+    Ok("your browser")
+}
+
+/// Opens `url` in the default browser (or the app that owns its scheme).
 pub fn open_in_browser(url: &str) -> Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
@@ -97,6 +152,9 @@ impl Search {
         let mut context = wry::WebContext::new(Some(data_dir.to_path_buf()));
         let webview = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_url(google_url(q))
+            // A phone's browser name, so Google lays its page out to fit
+            // the narrow panel instead of a full desktop width.
+            .with_user_agent(MOBILE_UA)
             // Links that want a new window go to the browser.
             .with_new_window_req_handler(|url, _features| {
                 let _ = open_in_browser(&url);
@@ -202,11 +260,15 @@ mod tests {
     fn urls_encode_the_text() {
         assert_eq!(
             google_url("café & tea?"),
-            "https://www.google.com/search?q=caf%C3%A9+%26+tea%3F"
+            "https://www.google.com/search?q=caf%C3%A9%20%26%20tea%3F"
         );
         assert_eq!(
             claude_url("what is 2+2"),
-            "https://claude.ai/new?q=what+is+2%2B2"
+            "https://claude.ai/new?q=what%20is%202%2B2"
+        );
+        assert_eq!(
+            claude_app_url("what is 2+2"),
+            "claude://claude.ai/new?q=what%20is%202%2B2"
         );
         assert_eq!(claude_url(""), "https://claude.ai/new");
         assert_eq!(google_url(""), "https://www.google.com/");

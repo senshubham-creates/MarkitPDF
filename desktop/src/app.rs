@@ -997,7 +997,7 @@ impl MarkitApp {
                         search.back();
                     }
                     let mut q = search.query.clone();
-                    let width = (ui.available_width() - 150.0).max(80.0);
+                    let width = (ui.available_width() - 160.0).max(80.0);
                     let r = ui.add(
                         TextEdit::singleline(&mut q)
                             .desired_width(width)
@@ -1010,7 +1010,11 @@ impl MarkitApp {
                         search.search(&q);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("✕").on_hover_text("Close the search").clicked() {
+                        if ui
+                            .button("Close")
+                            .on_hover_text("Close the search")
+                            .clicked()
+                        {
                             close = true;
                         }
                         if ui
@@ -1663,15 +1667,11 @@ impl MarkitApp {
                 }
                 Button::Claude => {
                     let q = crate::web::query(&self.selected_text());
-                    self.status = Some(
-                        match crate::web::open_in_browser(&crate::web::claude_url(&q)) {
-                            Ok(()) if q.is_empty() => {
-                                ("Opened Claude in your browser".into(), false)
-                            }
-                            Ok(()) => ("Asking Claude in your browser".into(), false),
-                            Err(e) => (format!("Couldn't open Claude: {e:#}"), true),
-                        },
-                    );
+                    self.status = Some(match crate::web::ask_claude(&q) {
+                        Ok(at) if q.is_empty() => (format!("Opened Claude in {at}"), false),
+                        Ok(at) => (format!("Asking Claude in {at}"), false),
+                        Err(e) => (format!("Couldn't open Claude: {e:#}"), true),
+                    });
                 }
                 Button::Screenshot => self.start_screenshot(),
                 Button::Merge => {
@@ -1686,7 +1686,6 @@ impl MarkitApp {
                         false,
                     ));
                 }
-                Button::Export => self.export_markdown(),
                 // The wheel opens its sticker rings itself.
                 Button::Stickers => {}
                 Button::Menu => {

@@ -173,15 +173,13 @@ pub enum Button {
     Screenshot,
     /// Merge highlights on or off.
     Merge,
-    /// Export notes as Markdown.
-    Export,
     /// Opens the two sticker rings (favourite stamps and stickers).
     Stickers,
     Menu,
 }
 
 impl Button {
-    pub const ALL: [Button; 11] = [
+    pub const ALL: [Button; 10] = [
         Button::Undo,
         Button::Redo,
         Button::Copy,
@@ -190,7 +188,6 @@ impl Button {
         Button::Claude,
         Button::Screenshot,
         Button::Merge,
-        Button::Export,
         Button::Stickers,
         Button::Menu,
     ];
@@ -587,13 +584,9 @@ impl WheelView {
             Part::Button(Button::Undo) => self.can_undo,
             Part::Button(Button::Redo) => self.can_redo,
             Part::Button(Button::Copy) => self.can_copy,
-            Part::Button(
-                Button::Paste
-                | Button::Screenshot
-                | Button::Export
-                | Button::Google
-                | Button::Claude,
-            ) => self.has_doc,
+            Part::Button(Button::Paste | Button::Screenshot | Button::Google | Button::Claude) => {
+                self.has_doc
+            }
             Part::ZoomIn | Part::ZoomOut | Part::ZoomReset => self.has_doc,
             _ => true,
         }
@@ -634,7 +627,6 @@ impl WheelView {
                     "Merge highlights is ON: new marks join the selected note"
                 }
                 Button::Merge => "Merge highlights is off (tap to turn on)",
-                Button::Export => "Export notes as Markdown",
                 Button::Stickers => "Stickers and stamps",
                 Button::Menu => "Open, recent PDFs, save PDF with marks",
             }
@@ -1364,23 +1356,6 @@ fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
             p.line_segment([j, tip], stroke);
             p.line_segment([tip, tip + Vec2::new(-s * 0.12, -s * 0.1)], stroke);
             p.line_segment([tip, tip + Vec2::new(-s * 0.12, s * 0.1)], stroke);
-        }
-        Button::Export => {
-            // An arrow up out of a tray.
-            let top = c + Vec2::new(0.0, -s * 0.3);
-            let bottom = c + Vec2::new(0.0, s * 0.08);
-            p.line_segment([bottom, top], stroke);
-            p.line_segment([top, top + Vec2::new(-s * 0.12, s * 0.12)], stroke);
-            p.line_segment([top, top + Vec2::new(s * 0.12, s * 0.12)], stroke);
-            p.add(Shape::line(
-                vec![
-                    c + Vec2::new(-s * 0.26, -s * 0.02),
-                    c + Vec2::new(-s * 0.26, s * 0.26),
-                    c + Vec2::new(s * 0.26, s * 0.26),
-                    c + Vec2::new(s * 0.26, -s * 0.02),
-                ],
-                stroke,
-            ));
         }
         Button::Stickers => {
             p.circle_stroke(c, s * 0.28, stroke);

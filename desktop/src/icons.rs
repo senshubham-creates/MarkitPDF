@@ -35,6 +35,8 @@ pub const FILE_PDF: &str = icon!("file-pdf");
 pub const RECENT: &str = icon!("clock-counter-clockwise");
 pub const NOTES: &str = icon!("note-pencil");
 pub const DROP: &str = icon!("tray-arrow-down");
+/// The Claude button: a small pixel bot, MarkitPDF's own drawing.
+pub const CLAUDE_BOT: &str = include_str!("../assets/icons/claude-bot.svg");
 
 pub fn tool_svg(tool: Tool) -> &'static str {
     match tool {
@@ -57,11 +59,10 @@ pub fn button_svg(b: Button) -> &'static str {
         Button::Paste => icon!("clipboard-text"),
         Button::Screenshot => icon!("selection-plus"),
         Button::Merge => icon!("git-merge"),
-        Button::Export => icon!("export"),
         Button::Stickers => icon!("smiley-sticker"),
         Button::Menu => icon!("list"),
         Button::Google => icon!("google-logo"),
-        Button::Claude => icon!("chat-circle-dots"),
+        Button::Claude => CLAUDE_BOT,
     }
 }
 
@@ -760,8 +761,8 @@ fn move_named(name: &str) -> Move {
                 }
             ]
         ),
-        // Claude: the chat bubble hops and settles, as if about to answer.
-        "chat-circle-dots" => mv!(
+        // Claude: the little bot hops and settles, as if about to answer.
+        "claude-bot" => mv!(
             0.9,
             [
                 K0,
@@ -823,7 +824,7 @@ const NAMED: &[(&str, &str)] = &[
     ("smiley-sticker", icon!("smiley-sticker")),
     ("list", icon!("list")),
     ("google-logo", icon!("google-logo")),
-    ("chat-circle-dots", icon!("chat-circle-dots")),
+    ("claude-bot", CLAUDE_BOT),
     ("camera", icon!("camera")),
     ("tree-structure", icon!("tree-structure")),
     ("trash", icon!("trash")),
