@@ -470,6 +470,77 @@ pub fn hit(v: Vec2, open: bool, layer: bool, turn: f32) -> Option<Part> {
         })
 }
 
+// ----- The cube's grid: tool tiles round the cube ---
+
+/// Size of a tool tile, and the distance between tile centres.
+pub const GRID_TILE: f32 = 58.0;
+pub const GRID_STEP: f32 = 68.0;
+/// Where each tool sits, clockwise from the top left; the cube is in the
+/// middle.
+const GRID_SPOTS: [(f32, f32); 8] = [
+    (-1.0, -1.0),
+    (0.0, -1.0),
+    (1.0, -1.0),
+    (1.0, 0.0),
+    (1.0, 1.0),
+    (0.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, 0.0),
+];
+
+/// Centre of tool `i`'s tile, relative to the wheel's centre.
+pub fn grid_spot(i: usize) -> Vec2 {
+    let (x, y) = GRID_SPOTS[i % GRID_SPOTS.len()];
+    Vec2::new(x, y) * GRID_STEP
+}
+
+/// The zoom strip above the grid: zoom out, zoom level, zoom in.
+pub fn zoom_rect(i: usize) -> Rect {
+    let w = [30.0, 52.0, 30.0];
+    let gap = CHIP_GAP;
+    let total: f32 = w.iter().sum::<f32>() + gap * 2.0;
+    let x0 = -total / 2.0 + w[..i].iter().sum::<f32>() + gap * i as f32;
+    Rect::from_min_size(
+        Pos2::new(x0, -CHIP_Y - CHIP_H / 2.0),
+        Vec2::new(w[i], CHIP_H),
+    )
+}
+
+const ZOOM_PARTS: [Part; 3] = [Part::ZoomOut, Part::ZoomReset, Part::ZoomIn];
+
+/// Like [`hit`], with the grid of tiles in place of the round wheel when
+/// `grid` is on.
+pub fn hit_styled(v: Vec2, open: bool, layer: bool, turn: f32, grid: bool) -> Option<Part> {
+    if !grid || !open {
+        return hit(v, open, layer, turn);
+    }
+    let half = GRID_STEP + GRID_TILE / 2.0;
+    if v.x.abs() <= half && v.y.abs() <= half {
+        if v.x.abs() <= GRID_TILE / 2.0 && v.y.abs() <= GRID_TILE / 2.0 {
+            return Some(Part::Hub);
+        }
+        let p = Pos2::ZERO + v;
+        return Some(
+            (0..Tool::ALL.len())
+                .find(|i| {
+                    Rect::from_center_size(Pos2::ZERO + grid_spot(*i), Vec2::splat(GRID_TILE))
+                        .contains(p)
+                })
+                .map_or(Part::Body, |i| Part::Tool(Tool::ALL[i])),
+        );
+    }
+    if !layer {
+        let p = Pos2::ZERO + v;
+        if let Some(i) = (0..3).find(|i| zoom_rect(*i).expand(2.0).contains(p)) {
+            return Some(ZOOM_PARTS[i]);
+        }
+    }
+    if v.length() <= RING_R {
+        return if layer { Some(Part::Layer) } else { None };
+    }
+    hit(v, open, layer, turn)
+}
+
 /// Angle of slot `k` of `n` round a sticker ring, the first at the top.
 pub fn slot_angle(k: usize, n: usize) -> f32 {
     -PI / 2.0 + k as f32 * TAU / n.max(1) as f32
@@ -581,6 +652,12 @@ pub struct WheelView {
 }
 
 impl WheelView {
+    /// The cube opens into a grid of tool tiles (every theme but Ink and
+    /// paper, which keeps its round drop of dots).
+    pub fn grid(&self) -> bool {
+        self.style == crate::store::WheelStyle::Cube && !crate::glass::ink()
+    }
+
     fn part_enabled(&self, p: Part) -> bool {
         match p {
             Part::Button(Button::Undo) => self.can_undo,
@@ -680,7 +757,8 @@ pub fn show(
 
     let t = ctx.animate_bool_with_time(id.with("open"), state.open, OPEN_SECS);
     let ti = ctx.animate_bool_with_time(id.with("ink-open"), state.open, INK_OPEN_SECS);
-    let t = if crate::glass::ink() { ti } else { t };
+    let grid = view.grid();
+    let t = if crate::glass::ink() || grid { ti } else { t };
     let tp = ctx.animate_bool_with_time(
         id.with("palette"),
         state.open && state.palette_open,
@@ -725,7 +803,7 @@ pub fn show(
             )
         })
     } else {
-        pointer.and_then(|p| hit(p - center, t > 0.5, layer_live, state.turn))
+        pointer.and_then(|p| hit_styled(p - center, t > 0.5, layer_live, state.turn, grid))
     };
     // Likewise for the sticker rings.
     if state.stickers_open
@@ -1414,18 +1492,17 @@ fn paint(
     use crate::store::WheelStyle;
     // Ink and paper with the dot circle: the folded drop is the tool dots
     // themselves, which spiral out into the icons.
-    let ink_drop = inky && view.style == WheelStyle::DotCircle;
-    if t < 1.0 && !ink_drop {
+    let ink_drop = inky;
+    let grid = view.grid();
+    if t < 1.0 && !ink_drop && !grid {
         let mut p = painter.clone();
         p.set_opacity(1.0 - phase(t, 0.0, 0.5));
         let hover = hovered == Some(Part::Hub);
         match view.style {
             // A dotted cube in the last highlight colour that builds itself
             // layer by layer while it turns; opening, it grows and fades.
-            WheelStyle::Cube => {
-                let size = CLOSED_R * 2.2 * press_scale * (1.0 + 0.6 * phase(t, 0.0, 0.5));
-                paint_building_cube(&p, c, size, accent, hover);
-            }
+            // Drawn with its grid (paint_grid).
+            WheelStyle::Cube => {}
             // The reactor disc: it opens like an iris.
             WheelStyle::IronMan => {
                 paint_reactor(
@@ -1446,6 +1523,8 @@ fn paint(
     if t <= 0.0 {
         if ink_drop {
             paint_ink_dots(painter, c, t, press_scale, view, hovered, true);
+        } else if grid {
+            paint_grid(painter, c, 0.0, press_scale, view, hovered);
         }
         return;
     }
@@ -1461,7 +1540,7 @@ fn paint(
     if tp > 0.0 {
         paint_layer(&p, c, tp, turn, ink, hovered);
     }
-    if !inky {
+    if !inky && !grid {
         shadow(&p, c, r(RING_R));
     }
 
@@ -1593,6 +1672,11 @@ fn paint(
             };
             cp.rect_stroke(rect, corner, stroke, egui::StrokeKind::Outside);
         }
+    }
+
+    if grid {
+        paint_grid(painter, c, t, press_scale, view, hovered);
+        return;
     }
 
     // White ring of tools.
@@ -2032,7 +2116,8 @@ fn paint_ink_dots(
 //
 // Ported from Shubham's BuildingCube component: a lattice of dots on the
 // surface of a cube (5 per edge) drops into place layer by layer while the
-// cube turns, holds, fades and builds again.
+// cube turns. Once built it keeps turning (it builds again each time it
+// comes back into view).
 
 const CUBE_GRID: usize = 5;
 const CUBE_CYCLE: f32 = 3.6;
@@ -2088,20 +2173,11 @@ fn project3(q: [f32; 3], c: Pos2, s: f32) -> (Pos2, f32, f32) {
     (pos, f, ((q[2] + 1.0) / 2.0).clamp(0.0, 1.0))
 }
 
-/// The building cube, `s` points across, in `ink`.
-fn paint_building_cube(p: &Painter, c: Pos2, s: f32, ink: Color32, hover: bool) {
-    let ctx = p.ctx();
-    let time = ctx.input(|i| i.time) as f32;
-    ctx.request_repaint();
-    let ease = |t: f32| 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
-    let t = (time % CUBE_CYCLE) / CUBE_CYCLE;
-    let fade_out = if t > 0.9 { 1.0 - (t - 0.9) / 0.1 } else { 1.0 };
-    let yaw = time * 0.6 + PI / 4.0;
-    let r = (s / 30.0).max(1.0) * if hover { 1.2 } else { 1.0 };
-    // Light colours (yellow) are deepened a little so the dots read on a
-    // white page.
+/// Light colours (yellow) deepened a little so dots in them read on a white
+/// page.
+fn deepen(ink: Color32) -> Color32 {
     let lum = (0.3 * ink.r() as f32 + 0.59 * ink.g() as f32 + 0.11 * ink.b() as f32) / 255.0;
-    let ink = if lum > 0.6 {
+    if lum > 0.6 {
         let k = 0.6 / lum;
         Color32::from_rgb(
             (ink.r() as f32 * k) as u8,
@@ -2110,7 +2186,201 @@ fn paint_building_cube(p: &Painter, c: Pos2, s: f32, ink: Color32, hover: bool) 
         )
     } else {
         ink
+    }
+}
+
+/// The cube opened: it shrinks into the middle of a 3 by 3 grid and keeps
+/// turning, and the eight tool tiles stream out of its dots around it
+/// (their icons and dotted outlines are made of the same dots). `t` is how
+/// far open.
+fn paint_grid(p: &Painter, c: Pos2, t: f32, press: f32, view: &WheelView, hovered: Option<Part>) {
+    let ctx = p.ctx().clone();
+    let ease = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3);
+    let accent = rgb(view.ink.accent_rgb());
+    let deep = deepen(accent);
+    let hub_hover = hovered == Some(Part::Hub);
+    let folded = CLOSED_R * 2.2 * press;
+    let opened = 46.0 * if hub_hover { 1.08 } else { 1.0 };
+    let cube_s = folded + (opened - folded) * ease(t * 1.4);
+
+    if t > 0.0 {
+        // The zoom strip above the grid.
+        let mut zp = p.clone();
+        zp.multiply_opacity(phase(t, 0.5, 1.0));
+        let zoom_ink = if view.has_doc {
+            wc().ink
+        } else {
+            wc().disabled
+        };
+        for (i, part) in ZOOM_PARTS.into_iter().enumerate() {
+            let lift = 3.0 * pop(&zp, part, hovered);
+            let rect = zoom_rect(i).translate(c.to_vec2() - Vec2::new(0.0, lift));
+            let corner = CornerRadius::same(6);
+            shadow_rect(&zp, rect);
+            let on = hovered == Some(part) && view.has_doc;
+            zp.rect_filled(rect, corner, if on { wc().hover } else { wc().ring });
+            zp.rect_stroke(
+                rect,
+                corner,
+                Stroke::new((wc().outline * 0.6).max(1.0), wc().line),
+                egui::StrokeKind::Outside,
+            );
+            let (text, size) = match part {
+                Part::ZoomOut => ("−".to_string(), 16.0),
+                Part::ZoomIn => ("+".to_string(), 16.0),
+                _ => (format!("{:.0}%", view.zoom * 100.0), 11.0),
+            };
+            zp.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(size),
+                zoom_ink,
+            );
+        }
+    }
+
+    let tex = crate::inkhome::dot_texture(&ctx);
+    let mut dots = crate::inkhome::Dots::new(tex, 6000);
+    let line = wc().ink;
+    let now = ctx.input(|i| i.time) as f32;
+    // Points round a tile's rounded outline (a superellipse).
+    const RIM: usize = 40;
+    let rim = |k: usize| {
+        let a = k as f32 / RIM as f32 * TAU;
+        let f = |v: f32| v.signum() * v.abs().powf(2.0 / 7.0);
+        Vec2::new(f(a.cos()), f(a.sin())) * (GRID_TILE / 2.0 - 1.0)
     };
+    for (i, tool) in Tool::ALL.into_iter().enumerate() {
+        let tt = phase(t, 0.06 + i as f32 * 0.045, 0.62 + i as f32 * 0.045);
+        if tt <= 0.0 {
+            continue;
+        }
+        let part = Part::Tool(tool);
+        let pp = pop(p, part, hovered);
+        let picked = tool == view.tool;
+        let hover = hovered == Some(part);
+        let mid = c + grid_spot(i) * (0.35 + 0.65 * ease(tt));
+        let size = GRID_TILE * (1.0 + 0.06 * pp);
+        let rect = Rect::from_center_size(mid, Vec2::splat(size));
+        // The tile's card comes in as its dots land.
+        let mut cp = p.clone();
+        cp.multiply_opacity(phase(tt, 0.55, 1.0));
+        let corner = CornerRadius::same(14);
+        shadow_rect(&cp, rect);
+        cp.rect_filled(rect, corner, wc().ring);
+        if picked {
+            cp.rect_filled(rect, corner, accent.gamma_multiply(0.2));
+            cp.rect_stroke(
+                rect,
+                corner,
+                Stroke::new(1.8, deep),
+                egui::StrokeKind::Inside,
+            );
+        } else if hover {
+            cp.rect_filled(rect, corner, wc().hover);
+        }
+        cp.text(
+            mid + Vec2::new(0.0, size * 0.33),
+            Align2::CENTER_CENTER,
+            tool.label(),
+            FontId::proportional(9.5),
+            wc().muted,
+        );
+        // Where a dot comes from: somewhere in the cube.
+        let from = |ph: f32, rd: f32| c + Vec2::angled(ph) * rd * cube_s * 0.32;
+        // The dotted outline in the colour.
+        if !picked {
+            for k in 0..RIM {
+                let h = (k as f32 * 0.618).fract();
+                let e = ease(phase(tt, h * 0.3, h * 0.3 + 0.7));
+                let home = mid + rim(k) * (size / GRID_TILE);
+                let src = from(h * TAU * 3.0, h);
+                dots.add(
+                    src + (home - src) * e,
+                    2.2,
+                    deep.gamma_multiply(0.75 * e.max(0.3)),
+                );
+            }
+        }
+        // The icon, in dots, with its little move on hover.
+        let svg = crate::icons::tool_svg(tool);
+        let isz = 30.0 * (1.0 + 0.1 * pp);
+        let at = mid - Vec2::new(0.0, size * 0.09);
+        let pose = if t > 0.95 {
+            crate::icons::pose_for(&ctx, svg, at, isz)
+        } else {
+            crate::icons::Pose::REST
+        };
+        let origin = crate::icons::move_for(svg).origin;
+        let scatter = pose.t.map_or(0.0, |t| (PI * t).sin() * 0.06);
+        if hover {
+            ctx.request_repaint();
+        }
+        for d in icon_dots(svg) {
+            if d.u > pose.clip + 0.02 {
+                continue;
+            }
+            let mut l = pose.apply((d.u, d.v), origin);
+            l += Vec2::angled(d.ph) * scatter * (d.sc - 0.3);
+            if hover {
+                let dd = l.length();
+                let wv = (dd * 26.0 - now * 9.0).sin() * 0.012;
+                l += l / (dd + 0.01) * wv;
+            }
+            let home = at + l * isz;
+            let e = ease(phase(tt, d.wait * 0.3, d.wait * 0.3 + 0.7));
+            let src = from(d.ph, d.rd);
+            let col = match (d.faint, picked) {
+                (true, true) => deep.gamma_multiply(0.55),
+                (true, false) => line.gamma_multiply(0.35),
+                (false, true) => deep,
+                (false, false) => line,
+            };
+            // On the way out they are in the cube's colour.
+            let col = if e < 1.0 && !picked {
+                lerp_colour(deep, col, e)
+            } else {
+                col
+            };
+            let z = if d.faint { 1.3 } else { 1.7 } * d.size;
+            dots.add(src + (home - src) * e, z, col);
+        }
+    }
+    paint_building_cube(p, c, cube_s, accent, hub_hover);
+    dots.paint(p);
+}
+
+fn lerp_colour(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    Color32::from_rgba_premultiplied(
+        m(a.r(), b.r()),
+        m(a.g(), b.g()),
+        m(a.b(), b.b()),
+        m(a.a(), b.a()),
+    )
+}
+
+/// The building cube, `s` points across, in `ink`.
+fn paint_building_cube(p: &Painter, c: Pos2, s: f32, ink: Color32, hover: bool) {
+    let ctx = p.ctx();
+    let now = ctx.input(|i| i.time);
+    let time = now as f32;
+    ctx.request_repaint();
+    let ease = |t: f32| 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    // Builds when it first shows (or shows again after a while), then
+    // stays built and keeps turning.
+    let id = Id::unique("building-cube");
+    let (start, last) = ctx
+        .data(|d| d.get_temp::<(f64, f64)>(id))
+        .unwrap_or((now, now));
+    let start = if now - last > 0.3 { now } else { start };
+    ctx.data_mut(|d| d.insert_temp(id, (start, now)));
+    let t = ((now - start) as f32 / CUBE_CYCLE).min(1.0);
+    let yaw = time * 0.6 + PI / 4.0;
+    let r = (s / 30.0).max(1.0) * if hover { 1.2 } else { 1.0 };
+    let ink = deepen(ink);
     let mut drawn: Vec<(Pos2, f32, f32, f32)> = cube_cells()
         .iter()
         .map(|cell| {
@@ -2131,7 +2401,7 @@ fn paint_building_cube(p: &Painter, c: Pos2, s: f32, ink: Color32, hover: bool) 
     let tex = crate::inkhome::dot_texture(ctx);
     let mut dots = crate::inkhome::Dots::new(tex, drawn.len());
     for (pos, scale, depth, k) in drawn {
-        let alpha = (k * fade_out * (0.45 + depth * 0.55) * if hover { 1.2 } else { 1.0 }).min(1.0);
+        let alpha = (k * (0.45 + depth * 0.55) * if hover { 1.2 } else { 1.0 }).min(1.0);
         dots.add(pos, 2.0 * r * scale, ink.gamma_multiply(alpha));
     }
     dots.paint(p);
@@ -2616,6 +2886,25 @@ mod tests {
             Some(Part::FavSticker(0))
         );
         assert_eq!(hit_stickers(at(0.0, STICK_OUT + 20.0), 4, 5, 0.0), None);
+    }
+
+    #[test]
+    fn grid_has_the_cube_in_the_middle_and_tools_round_it() {
+        let h = |v: Vec2| hit_styled(v, true, false, 0.0, true);
+        assert_eq!(h(Vec2::ZERO), Some(Part::Hub));
+        for (i, tool) in Tool::ALL.into_iter().enumerate() {
+            assert_eq!(h(grid_spot(i)), Some(Part::Tool(tool)));
+        }
+        assert_eq!(h(Vec2::new(0.0, -CHIP_Y)), Some(Part::ZoomReset));
+        assert_eq!(
+            h(Vec2::new(0.0, CHIP_Y)),
+            Some(Part::Colour(Priority::ALL[2]))
+        );
+        // Folded, it is still just the cube.
+        assert_eq!(
+            hit_styled(Vec2::ZERO, false, false, 0.0, true),
+            Some(Part::Hub)
+        );
     }
 
     #[test]
