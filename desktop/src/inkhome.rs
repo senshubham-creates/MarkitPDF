@@ -226,19 +226,24 @@ pub fn paper_backdrop(p: &Painter, rect: Rect) {
     );
 }
 
+/// The round pen-dot texture.
+pub(crate) fn dot_texture(ctx: &egui::Context) -> &'static TextureHandle {
+    &textures(ctx).dot
+}
+
 /// Batches round dots into one mesh.
-struct Dots {
+pub(crate) struct Dots {
     mesh: Mesh,
 }
 
 impl Dots {
-    fn new(tex: &TextureHandle, n: usize) -> Dots {
+    pub(crate) fn new(tex: &TextureHandle, n: usize) -> Dots {
         let mut mesh = Mesh::with_texture(tex.id());
         mesh.reserve_vertices(n * 4);
         mesh.reserve_triangles(n * 2);
         Dots { mesh }
     }
-    fn add(&mut self, c: Pos2, d: f32, colour: Color32) {
+    pub(crate) fn add(&mut self, c: Pos2, d: f32, colour: Color32) {
         let r = d / 2.0;
         let m = &mut self.mesh;
         let i = m.vertices.len() as u32;
@@ -257,7 +262,7 @@ impl Dots {
         m.add_triangle(i, i + 1, i + 2);
         m.add_triangle(i, i + 2, i + 3);
     }
-    fn paint(self, p: &Painter) {
+    pub(crate) fn paint(self, p: &Painter) {
         if !self.mesh.is_empty() {
             p.add(Shape::mesh(self.mesh));
         }
@@ -1296,12 +1301,8 @@ fn swung(
 
 // ---------- Pieces shared by both looks ----------
 
-/// A card drawn like a pen sketch: cream sheet, ink outline, and a second
-/// outline peeking out below right.
+/// A card drawn like a pen sketch: cream sheet with one ink outline.
 fn sheet_card(p: &Painter, r: Rect, fill: Color32) {
-    let back = r.translate(vec2(6.0, 7.0));
-    p.rect_filled(back, 16.0, INK);
-    p.rect_filled(back.shrink(1.5), 14.5, PAPER);
     p.rect_filled(r, 16.0, fill);
     p.rect_stroke(r, 16.0, Stroke::new(1.5, INK), StrokeKind::Inside);
 }
@@ -1807,22 +1808,8 @@ impl Home {
             [pos2(at.x, at.y + h), pos2(at.x + width, at.y + h)],
             Stroke::new(1.0, rule()),
         );
-        // Right side: 2D, 3D, Replay intro.
+        // Right side: the 2D and 3D tabs.
         let mut x = at.x + width;
-        let small = p.layout_no_wrap("Replay intro".into(), sans(12.0), INK);
-        let rw = small.size().x + 28.0;
-        let rr = Rect::from_center_size(pos2(x - rw / 2.0, mid), vec2(rw, 32.0));
-        let resp = ui.interact(rr, Id::unique("ink-replay"), Sense::click());
-        hover_cursor(ui, &resp);
-        if resp.hovered() {
-            p.rect_filled(rr, 16.0, fade(INK, 0.06));
-        }
-        p.rect_stroke(rr, 16.0, Stroke::new(1.0, rule()), StrokeKind::Inside);
-        p.galley(rr.center() - small.size() / 2.0, small, INK);
-        if resp.clicked() {
-            self.ink.replay();
-        }
-        x -= rw + 20.0;
         for (label, which) in [("3D", StartScreen::Ink3D), ("2D", StartScreen::Ink2D)] {
             let g = p.layout_no_wrap(label.into(), sans_sb(13.0), INK);
             let w = g.size().x + 26.0;

@@ -1400,14 +1400,18 @@ fn paint(
         // It opens like an iris: the ring of segments turns and spreads out
         // as it fades, while the open wheel grows from the middle.
         p.set_opacity(1.0 - phase(t, 0.0, 0.5));
-        paint_reactor(
-            &p,
-            c,
-            soft_back_out(phase(t, 0.0, 0.5)),
-            press_scale,
-            ink,
-            hovered == Some(Part::Hub),
-        );
+        if crate::glass::ink() {
+            paint_ink_drop(&p, c, press_scale, ink, hovered == Some(Part::Hub));
+        } else {
+            paint_reactor(
+                &p,
+                c,
+                soft_back_out(phase(t, 0.0, 0.5)),
+                press_scale,
+                ink,
+                hovered == Some(Part::Hub),
+            );
+        }
     }
     if t <= 0.0 {
         return;
@@ -1556,10 +1560,18 @@ fn paint(
         }
     }
 
+    let inky = crate::glass::ink();
+    if inky {
+        // Paper under the blots, and a thin pen line round the middle.
+        p.circle_filled(c, r(RING_R + 2.0), wc().ring);
+        paint_ink_blots(&p, c, k, t, view, hovered);
+    }
     // White ring of tools.
-    p.circle_filled(c, r(RING_R), wc().ring);
-    p.circle_stroke(c, r(RING_R) - 1.0, Stroke::new(wc().outline, wc().rim));
-    p.circle_stroke(c, r(RING_R), Stroke::new(1.0, wc().line));
+    if !inky {
+        p.circle_filled(c, r(RING_R), wc().ring);
+        p.circle_stroke(c, r(RING_R) - 1.0, Stroke::new(wc().outline, wc().rim));
+        p.circle_stroke(c, r(RING_R), Stroke::new(1.0, wc().line));
+    }
     let n = Tool::ALL.len();
     let slice = TAU / n as f32;
     for (i, tool) in Tool::ALL.into_iter().enumerate() {
@@ -1569,7 +1581,9 @@ fn paint(
         let is_on = tool == view.tool;
         let is_hover = hovered == Some(Part::Tool(tool));
         let pp = pop(&p, Part::Tool(tool), hovered);
-        if is_on {
+        if inky {
+            // The blots show which is chosen and which is under the pointer.
+        } else if is_on {
             // Like the chosen brush in a drawing app: a dark slice that
             // pokes out of the ring.
             sector(
@@ -1603,12 +1617,18 @@ fn paint(
         // are kept as a fallback.
         let at = mid - Vec2::new(0.0, r(7.0));
         let (_, dark) = crate::glass::current();
-        let icon_col = crate::icons::tool_colour(tool, dark || is_on);
-        let icon_s = r(24.0) * (1.0 + 0.22 * pp);
+        let icon_col = if inky {
+            crate::glass::PAPER
+        } else {
+            crate::icons::tool_colour(tool, dark || is_on)
+        };
+        let icon_s = r(if inky { 27.0 } else { 24.0 }) * (1.0 + 0.22 * pp);
         if !crate::icons::paint(&p, crate::icons::tool_svg(tool), at, icon_s, icon_col) {
             tool_icon(&p, tool, at, r(24.0), ink_col, colour);
         }
-        let label_ink = if is_on {
+        let label_ink = if inky {
+            crate::glass::PAPER
+        } else if is_on {
             Color32::from_gray(0xdd)
         } else {
             wc().muted
@@ -1623,6 +1643,9 @@ fn paint(
     }
     // Thin dividers between tools.
     for i in 0..n {
+        if inky {
+            break;
+        }
         let a = tool_angle(i) + slice / 2.0;
         p.line_segment(
             [
@@ -1713,9 +1736,198 @@ fn paint(
             1.0
         };
     let settle = (1.0 - soft_back_out(phase(t, 0.0, 0.8))) * TAU / 3.0;
-    if !crate::icons::paint_turned(&p, crate::icons::REACTOR_CORE, c, hub_size, accent, -settle) {
+    if inky {
+        paint_ink_middle(&p, c, k, accent, hovered == Some(Part::Hub));
+    } else if !crate::icons::paint_turned(
+        &p,
+        crate::icons::REACTOR_CORE,
+        c,
+        hub_size,
+        accent,
+        -settle,
+    ) {
         p.circle(c, r(HUB_R), fill, Stroke::new(2.0, accent));
     }
+}
+
+// ----- Ink and paper: the wheel as blots of ink dots ---
+
+/// One dot of a blot: which blot (0-7 the tools, 8 the middle, 9 the
+/// folded wheel, 10 spatter), its distance from the centre (points, at full
+/// size), its angle (from the tool's own angle, for tools), size, shade
+/// (0 cobalt to 1 dark ink) and opacity.
+struct BlotDot {
+    blot: u8,
+    r: f32,
+    a: f32,
+    size: f32,
+    tone: f32,
+    alpha: f32,
+}
+
+fn blot_dots() -> &'static [BlotDot] {
+    static D: OnceLock<Vec<BlotDot>> = OnceLock::new();
+    D.get_or_init(|| {
+        let mut s: f64 = 5813.0;
+        let mut rnd = || {
+            s = (s * 16807.0) % 2147483647.0;
+            (s / 2147483647.0) as f32
+        };
+        let mut out = Vec::new();
+        let slice = TAU / Tool::ALL.len() as f32;
+        for seg in 0..Tool::ALL.len() as u8 {
+            let ph = seg as f32 * 1.7;
+            for _ in 0..3600 {
+                let r = INNER_R + 2.0 + rnd() * (RING_R - INNER_R - 1.0);
+                let a = (rnd() - 0.5) * slice;
+                // Ragged edges, like ink soaking into paper.
+                let r_in =
+                    INNER_R + 6.0 + 2.5 * (a * 23.0 + ph).sin() + 1.5 * (a * 57.0 + ph).sin();
+                let r_out =
+                    RING_R - 4.0 + 3.0 * (a * 19.0 + ph).sin() + 1.5 * (a * 61.0 - ph).sin();
+                let half = slice / 2.0 - 0.06 - 0.025 * (r * 0.21 + ph).sin();
+                if r < r_in || r > r_out || a.abs() > half {
+                    continue;
+                }
+                let near_edge = ((r - r_in).min(r_out - r) / 4.0).min((half - a.abs()) * r / 4.0);
+                if rnd() > 0.35 + 0.65 * near_edge.clamp(0.0, 1.0) {
+                    continue;
+                }
+                out.push(BlotDot {
+                    blot: seg,
+                    r,
+                    a,
+                    size: 1.4 + rnd() * 1.4,
+                    tone: rnd(),
+                    alpha: 0.7 + rnd() * 0.3,
+                });
+            }
+        }
+        // The middle, and the folded wheel: round blots.
+        for (blot, radius, n) in [(8u8, HUB_R + 3.0, 700), (9u8, CLOSED_R - 3.0, 1300)] {
+            for _ in 0..n {
+                let a = rnd() * TAU;
+                let r = rnd().sqrt() * radius;
+                let edge =
+                    radius * (0.9 + 0.06 * (a * 5.0 + blot as f32).sin() + 0.04 * (a * 13.0).sin());
+                if r > edge {
+                    continue;
+                }
+                out.push(BlotDot {
+                    blot,
+                    r,
+                    a,
+                    size: 1.6 + rnd() * 1.6,
+                    tone: rnd(),
+                    alpha: 0.6 + rnd() * 0.4,
+                });
+            }
+        }
+        // A little spatter round the ring.
+        for _ in 0..90 {
+            out.push(BlotDot {
+                blot: 10,
+                r: RING_R + 3.0 + rnd().powi(2) * 14.0,
+                a: rnd() * TAU,
+                size: 1.0 + rnd() * 1.8,
+                tone: rnd(),
+                alpha: 0.35 + rnd() * 0.4,
+            });
+        }
+        out
+    })
+}
+
+fn ink_mix(tone: f32, alpha: f32) -> Color32 {
+    let (a, b) = (crate::glass::PEN, crate::glass::PEN2);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * tone * 0.6) as u8;
+    Color32::from_rgba_unmultiplied(
+        m(a.r(), b.r()),
+        m(a.g(), b.g()),
+        m(a.b(), b.b()),
+        (alpha * 255.0) as u8,
+    )
+}
+
+fn colour_mix(c: Color32, tone: f32, alpha: f32) -> Color32 {
+    let k = 1.0 - 0.25 * tone;
+    Color32::from_rgba_unmultiplied(
+        (c.r() as f32 * k) as u8,
+        (c.g() as f32 * k) as u8,
+        (c.b() as f32 * k) as u8,
+        (alpha * 255.0) as u8,
+    )
+}
+
+/// The open wheel's blots: one per tool (the chosen one darker, the one
+/// under the pointer swelling), spatter, and the middle in the colour you
+/// last marked with.
+fn paint_ink_blots(p: &Painter, c: Pos2, k: f32, t: f32, view: &WheelView, hovered: Option<Part>) {
+    let tex = crate::inkhome::dot_texture(p.ctx());
+    let mut dots = crate::inkhome::Dots::new(tex, 26000);
+    let swell: Vec<f32> = Tool::ALL
+        .iter()
+        .map(|tool| pop(p, Part::Tool(*tool), hovered))
+        .collect();
+    for d in blot_dots() {
+        match d.blot {
+            0..=7 => {
+                let i = d.blot as usize;
+                let ti = phase(t, 0.2 + 0.05 * i as f32, 0.6 + 0.05 * i as f32);
+                if ti <= 0.0 {
+                    continue;
+                }
+                let on = Tool::ALL[i] == view.tool;
+                let grow = 1.0 + 0.14 * swell[i] + if on { 0.06 } else { 0.0 };
+                let r = INNER_R + (d.r - INNER_R) * grow;
+                let pos = c + Vec2::angled(tool_angle(i) + d.a) * r * k;
+                let col = if on {
+                    ink_mix(1.0, (d.alpha + 0.2).min(1.0) * ti)
+                } else {
+                    ink_mix(d.tone, d.alpha * ti)
+                };
+                dots.add(pos, d.size * k, col);
+            }
+            10 => {
+                let pos = c + Vec2::angled(d.a) * d.r * k;
+                dots.add(pos, d.size * k, ink_mix(d.tone, d.alpha * t));
+            }
+            _ => {}
+        }
+    }
+    dots.paint(p);
+}
+
+/// The middle blot, in the colour you last marked with.
+fn paint_ink_middle(p: &Painter, c: Pos2, k: f32, accent: Color32, hover: bool) {
+    let tex = crate::inkhome::dot_texture(p.ctx());
+    let mut dots = crate::inkhome::Dots::new(tex, 700);
+    let k2 = k * if hover { 1.08 } else { 1.0 };
+    for d in blot_dots().iter().filter(|d| d.blot == 8) {
+        let pos = c + Vec2::angled(d.a) * d.r * k2;
+        dots.add(pos, d.size * k, colour_mix(accent, d.tone, d.alpha));
+    }
+    dots.paint(p);
+}
+
+/// The folded wheel in Ink and paper: one round blot, cobalt round the
+/// edge and the colour you last marked with at its heart.
+fn paint_ink_drop(p: &Painter, c: Pos2, scale: f32, ink: Ink, hover: bool) {
+    let accent = rgb(ink.accent_rgb());
+    let k = scale * if hover { 1.06 } else { 1.0 };
+    let tex = crate::inkhome::dot_texture(p.ctx());
+    let mut dots = crate::inkhome::Dots::new(tex, 1400);
+    let core = CLOSED_R * 0.5;
+    for d in blot_dots().iter().filter(|d| d.blot == 9) {
+        let pos = c + Vec2::angled(d.a) * d.r * k;
+        let col = if d.r < core + 2.0 * (d.a * 7.0).sin() {
+            colour_mix(accent, d.tone, d.alpha)
+        } else {
+            ink_mix(d.tone, d.alpha)
+        };
+        dots.add(pos, d.size * k, col);
+    }
+    dots.paint(p);
 }
 
 /// The folded wheel: a reactor-style disc (an original drawing in the

@@ -1986,8 +1986,12 @@ impl eframe::App for MarkitApp {
             self.shot = Shot::Hide(snip);
         }
 
-        // On top of everything else, and movable.
-        self.tool_wheel(ui);
+        // On top of everything else, and movable; only once a PDF is open.
+        if self.doc.is_some() {
+            self.tool_wheel(ui);
+        } else {
+            self.menu_at = None;
+        }
         self.sticker_tray(ui.ctx());
 
         // Right-click (or a two-finger tap) anywhere brings the wheel to the
