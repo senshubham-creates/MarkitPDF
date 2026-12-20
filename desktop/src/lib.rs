@@ -13,4 +13,5 @@ pub mod rich;
 pub mod selection;
 pub mod stickers;
 pub mod store;
+pub mod web;
 pub mod wheel;

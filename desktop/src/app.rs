@@ -384,6 +384,10 @@ pub struct MarkitApp {
     diagram_next: Option<String>,
     /// The open diagram has changed (one undo step each time it opens).
     diagram_changed: bool,
+    /// Google, open in the search panel.
+    search: Option<crate::web::Search>,
+    /// Text to look up on Google on the next frame.
+    search_request: Option<String>,
 }
 
 /// The sticker tray: the whole sticker library, stamps and favourites.
@@ -680,6 +684,8 @@ impl MarkitApp {
             diagram: None,
             diagram_next: None,
             diagram_changed: false,
+            search: None,
+            search_request: None,
         }
     }
 
@@ -928,6 +934,107 @@ impl MarkitApp {
         } else if let Some(t) = &doc.last_text {
             ctx.copy_text(t.clone());
             self.status = Some(("Copied".into(), false));
+        }
+    }
+
+    /// The text selected on the page, or the last text marked.
+    fn selected_text(&mut self) -> String {
+        let Some(doc) = &mut self.doc else {
+            return String::new();
+        };
+        if let Some(sel) = doc.selection {
+            let (s, e) = sel.range();
+            selection::text_for_range(doc.pdf.chars(sel.page), s, e)
+        } else {
+            doc.last_text.clone().unwrap_or_default()
+        }
+    }
+
+    /// Searches Google in the search panel, opening it if need be.
+    fn open_search(&mut self, window: &eframe::EmbeddedViews, q: String) {
+        if let Some(search) = &mut self.search {
+            search.search(&q);
+            return;
+        }
+        let data_dir = self
+            .store
+            .as_ref()
+            .map(|s| s.webview_dir().join("search"))
+            .unwrap_or_else(|| std::env::temp_dir().join("markitpdf-search"));
+        match crate::web::Search::open(window, &data_dir, &q) {
+            Ok(s) => self.search = Some(s),
+            Err(e) => self.status = Some((format!("Google can't open here: {e:#}"), true)),
+        }
+    }
+
+    /// The search panel: Google in a web view, with a box to search again.
+    fn search_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let dark = ui.visuals().dark_mode;
+        let inset = glass::INSET;
+        let mut close = false;
+        let full = ui.max_rect().width();
+        egui::Panel::right("search")
+            .resizable(true)
+            .default_size((full * 0.32).max(380.0))
+            .min_size(320.0)
+            .frame(glass::panel_frame(
+                dark,
+                Margin {
+                    left: 0,
+                    right: inset,
+                    top: inset,
+                    bottom: inset,
+                },
+                Margin::symmetric(8, 6),
+            ))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(glass::title("Google", 15.0));
+                    if ui.button("←").on_hover_text("Back").clicked() {
+                        search.back();
+                    }
+                    let mut q = search.query.clone();
+                    let width = (ui.available_width() - 150.0).max(80.0);
+                    let r = ui.add(
+                        TextEdit::singleline(&mut q)
+                            .desired_width(width)
+                            .hint_text("Search Google"),
+                    );
+                    if r.changed() {
+                        search.query = q.clone();
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        search.search(&q);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("✕").on_hover_text("Close the search").clicked() {
+                            close = true;
+                        }
+                        if ui
+                            .button("Browser")
+                            .on_hover_text("Open this page in your browser")
+                            .clicked()
+                        {
+                            let _ = crate::web::open_in_browser(&search.url());
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let rect = ui.available_rect_before_wrap();
+                egui::EmbeddedView::new(crate::web::view_id())
+                    .above()
+                    .show_in(ui, rect);
+                ui.allocate_rect(rect, Sense::hover());
+            });
+        if cfg!(target_os = "linux") {
+            search.pump();
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+        if close && let Some(s) = self.search.take() {
+            s.close();
         }
     }
 
@@ -1551,6 +1658,21 @@ impl MarkitApp {
                 Button::Redo => self.redo(),
                 Button::Copy => self.copy(ui.ctx()),
                 Button::Paste => self.paste_from_clipboard(),
+                Button::Google => {
+                    self.search_request = Some(crate::web::query(&self.selected_text()));
+                }
+                Button::Claude => {
+                    let q = crate::web::query(&self.selected_text());
+                    self.status = Some(
+                        match crate::web::open_in_browser(&crate::web::claude_url(&q)) {
+                            Ok(()) if q.is_empty() => {
+                                ("Opened Claude in your browser".into(), false)
+                            }
+                            Ok(()) => ("Asking Claude in your browser".into(), false),
+                            Err(e) => (format!("Couldn't open Claude: {e:#}"), true),
+                        },
+                    );
+                }
                 Button::Screenshot => self.start_screenshot(),
                 Button::Merge => {
                     self.settings.merge = !self.settings.merge;
@@ -1863,6 +1985,9 @@ impl eframe::App for MarkitApp {
         if let Some(next) = self.diagram_tick(&ctx) {
             self.open_diagram(&ctx, frame.embedded_views(), next);
         }
+        if let Some(q) = self.search_request.take() {
+            self.open_search(frame.embedded_views(), q);
+        }
         self.handle_input(&ctx);
 
         let title = match &self.doc {
@@ -1956,6 +2081,11 @@ impl eframe::App for MarkitApp {
         }
 
         self.diagram_panel(ui);
+        if self.doc.is_some() {
+            self.search_panel(ui);
+        } else if let Some(s) = self.search.take() {
+            s.close();
+        }
 
         // On a Mac the window's title bar is see-through (the traffic
         // lights sit over the backdrop), so pages start below it.
@@ -2081,6 +2211,15 @@ impl eframe::App for MarkitApp {
                 .find(|v| v.id == diagram::view_id())
                 .map(|v| v.visible);
             ed.place(view, ctx.pixels_per_point());
+        }
+        if let Some(search) = &mut self.search {
+            let view = output
+                .platform_output
+                .embedded_views
+                .iter()
+                .find(|v| v.id == crate::web::view_id())
+                .map(|v| v.visible);
+            search.place(view, ctx.pixels_per_point());
         }
     }
 }

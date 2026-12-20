@@ -35,7 +35,7 @@ pub const INNER_R: f32 = 66.0;
 /// The white ring of tools.
 pub const RING_R: f32 = 114.0;
 /// The small buttons sit on this circle.
-pub const BUTTON_ORBIT: f32 = 177.0;
+pub const BUTTON_ORBIT: f32 = 186.0;
 pub const BUTTON_R: f32 = 16.0;
 /// Radius of the closed wheel (a dot).
 pub const CLOSED_R: f32 = 34.0;
@@ -68,6 +68,8 @@ const GREYS: usize = 24;
 const EDGE: f32 = 6.0;
 /// How long the wheel takes to open or close.
 const OPEN_SECS: f32 = 0.34;
+/// Ink and paper: the dots take longer to spiral out of the drop.
+const INK_OPEN_SECS: f32 = 0.95;
 /// How long the colour layer takes to open or close.
 const LAYER_SECS: f32 = 0.6;
 const STICKER_SECS: f32 = 0.45;
@@ -164,6 +166,10 @@ pub enum Button {
     Redo,
     Copy,
     Paste,
+    /// Look up the selected text on Google, in a panel beside the notes.
+    Google,
+    /// Ask Claude about the selected text (opens in the browser).
+    Claude,
     Screenshot,
     /// Merge highlights on or off.
     Merge,
@@ -175,11 +181,13 @@ pub enum Button {
 }
 
 impl Button {
-    pub const ALL: [Button; 9] = [
+    pub const ALL: [Button; 11] = [
         Button::Undo,
         Button::Redo,
         Button::Copy,
         Button::Paste,
+        Button::Google,
+        Button::Claude,
         Button::Screenshot,
         Button::Merge,
         Button::Export,
@@ -256,7 +264,7 @@ pub fn tool_angle(i: usize) -> f32 {
 /// Centre of a small button, relative to the wheel's centre. They sit in an
 /// arc on the left of the wheel.
 pub fn button_offset(i: usize) -> Vec2 {
-    let step = 13.0_f32.to_radians();
+    let step = 11.0_f32.to_radians();
     let a = PI + (i as f32 - (Button::ALL.len() as f32 - 1.0) / 2.0) * step;
     Vec2::angled(a) * BUTTON_ORBIT
 }
@@ -579,7 +587,13 @@ impl WheelView {
             Part::Button(Button::Undo) => self.can_undo,
             Part::Button(Button::Redo) => self.can_redo,
             Part::Button(Button::Copy) => self.can_copy,
-            Part::Button(Button::Paste | Button::Screenshot | Button::Export) => self.has_doc,
+            Part::Button(
+                Button::Paste
+                | Button::Screenshot
+                | Button::Export
+                | Button::Google
+                | Button::Claude,
+            ) => self.has_doc,
             Part::ZoomIn | Part::ZoomOut | Part::ZoomReset => self.has_doc,
             _ => true,
         }
@@ -613,6 +627,8 @@ impl WheelView {
                 Button::Redo => "Redo (Ctrl/Cmd Shift Z)",
                 Button::Copy => "Copy the selected text (Ctrl/Cmd C)",
                 Button::Paste => "Paste copied text as a text box",
+                Button::Google => "Search Google for the selected text (opens beside your notes)",
+                Button::Claude => "Ask Claude about the selected text (opens in your browser)",
                 Button::Screenshot => "Screenshot: drag a box over the page",
                 Button::Merge if self.merge => {
                     "Merge highlights is ON: new marks join the selected note"
@@ -669,6 +685,8 @@ pub fn show(
     let id = Id::unique("tool-wheel");
 
     let t = ctx.animate_bool_with_time(id.with("open"), state.open, OPEN_SECS);
+    let ti = ctx.animate_bool_with_time(id.with("ink-open"), state.open, INK_OPEN_SECS);
+    let t = if crate::glass::ink() { ti } else { t };
     let tp = ctx.animate_bool_with_time(
         id.with("palette"),
         state.open && state.palette_open,
@@ -1378,6 +1396,21 @@ fn button_icon(p: &Painter, b: Button, c: Pos2, s: f32, ink: Color32) {
                 );
             }
         }
+        Button::Google => {
+            p.text(
+                c,
+                Align2::CENTER_CENTER,
+                "G",
+                FontId::proportional(s * 0.55),
+                ink,
+            );
+        }
+        Button::Claude => {
+            p.circle_stroke(c, s * 0.28, stroke);
+            for k in -1..=1 {
+                p.circle_filled(c + Vec2::new(k as f32 * s * 0.11, 0.0), w * 0.8, ink);
+            }
+        }
     }
 }
 /// `t` is how far the wheel is open, `tp` how far the colour layer is,
@@ -1393,27 +1426,33 @@ fn paint(
     let ink = view.ink;
     let fill = rgb(ink.fill_rgb());
     let accent = rgb(ink.accent_rgb());
+    let inky = crate::glass::ink();
+    if inky && t > 0.0 {
+        let mut pp = painter.clone();
+        pp.multiply_opacity(phase(t, 0.0, 0.5));
+        let k = CLOSED_R / RING_R + (1.0 - CLOSED_R / RING_R) * soft_back_out(phase(t, 0.0, 0.8));
+        paint_ink_paper(&pp, c, (RING_R + 4.0) * k);
+    }
 
-    if t < 1.0 {
+    if t < 1.0 && !inky {
         // Closed: a small glowing reactor with the colour at its core.
         let mut p = painter.clone();
         // It opens like an iris: the ring of segments turns and spreads out
         // as it fades, while the open wheel grows from the middle.
         p.set_opacity(1.0 - phase(t, 0.0, 0.5));
-        if crate::glass::ink() {
-            paint_ink_drop(&p, c, press_scale, ink, hovered == Some(Part::Hub));
-        } else {
-            paint_reactor(
-                &p,
-                c,
-                soft_back_out(phase(t, 0.0, 0.5)),
-                press_scale,
-                ink,
-                hovered == Some(Part::Hub),
-            );
-        }
+        paint_reactor(
+            &p,
+            c,
+            soft_back_out(phase(t, 0.0, 0.5)),
+            press_scale,
+            ink,
+            hovered == Some(Part::Hub),
+        );
     }
     if t <= 0.0 {
+        if inky {
+            paint_ink_dots(painter, c, t, press_scale, view, hovered);
+        }
         return;
     }
 
@@ -1428,7 +1467,9 @@ fn paint(
     if tp > 0.0 {
         paint_layer(&p, c, tp, turn, ink, hovered);
     }
-    shadow(&p, c, r(RING_R));
+    if !inky {
+        shadow(&p, c, r(RING_R));
+    }
 
     // The small buttons beside the wheel and the colour strip under it
     // (both hidden while the colour layer is open).
@@ -1560,12 +1601,6 @@ fn paint(
         }
     }
 
-    let inky = crate::glass::ink();
-    if inky {
-        // Paper under the blots, and a thin pen line round the middle.
-        p.circle_filled(c, r(RING_R + 2.0), wc().ring);
-        paint_ink_blots(&p, c, k, t, view, hovered);
-    }
     // White ring of tools.
     if !inky {
         p.circle_filled(c, r(RING_R), wc().ring);
@@ -1575,6 +1610,10 @@ fn paint(
     let n = Tool::ALL.len();
     let slice = TAU / n as f32;
     for (i, tool) in Tool::ALL.into_iter().enumerate() {
+        if inky {
+            // Drawn in dots below.
+            break;
+        }
         let a = tool_angle(i);
         let mut p = p.clone();
         p.multiply_opacity(phase(t, 0.25 + 0.05 * i as f32, 0.6 + 0.05 * i as f32));
@@ -1657,12 +1696,25 @@ fn paint(
     }
 
     // Grey inner disc: zoom out, zoom level, zoom in, colour name.
-    p.circle(
-        c,
-        r(INNER_R),
-        wc().inner,
-        Stroke::new(1.5, accent.gamma_multiply(0.7)),
-    );
+    if inky {
+        // A dotted pen circle round the zoom controls.
+        let n = 64;
+        for j in 0..n {
+            let a = j as f32 / n as f32 * TAU;
+            p.circle_filled(
+                c + Vec2::angled(a) * r(INNER_R),
+                1.0,
+                crate::glass::PEN.gamma_multiply(0.4),
+            );
+        }
+    } else {
+        p.circle(
+            c,
+            r(INNER_R),
+            wc().inner,
+            Stroke::new(1.5, accent.gamma_multiply(0.7)),
+        );
+    }
     let zoom_ink = if view.has_doc {
         wc().ink
     } else {
@@ -1719,6 +1771,9 @@ fn paint(
     );
     // Short dividers between the four quarters, like the reference wheel.
     for q in 0..4 {
+        if inky {
+            break;
+        }
         let a = PI / 4.0 + q as f32 * PI / 2.0;
         p.line_segment(
             [at(a, HUB_R + 10.0), at(a, INNER_R - 8.0)],
@@ -1737,7 +1792,7 @@ fn paint(
         };
     let settle = (1.0 - soft_back_out(phase(t, 0.0, 0.8))) * TAU / 3.0;
     if inky {
-        paint_ink_middle(&p, c, k, accent, hovered == Some(Part::Hub));
+        paint_ink_dots(painter, c, t, press_scale, view, hovered);
     } else if !crate::icons::paint_turned(
         &p,
         crate::icons::REACTOR_CORE,
@@ -1750,182 +1805,220 @@ fn paint(
     }
 }
 
-// ----- Ink and paper: the wheel as blots of ink dots ---
+// ----- Ink and paper: tool icons drawn in ink dots ---
+//
+// No ring: the tool icons themselves are made of cobalt dots on a soft
+// patch of paper. Folded, all the dots sit in one round drop with the
+// colour you last marked with at its heart; opening, they spiral out of it
+// clockwise, tool by tool, and settle into the icons.
 
-/// One dot of a blot: which blot (0-7 the tools, 8 the middle, 9 the
-/// folded wheel, 10 spatter), its distance from the centre (points, at full
-/// size), its angle (from the tool's own angle, for tools), size, shade
-/// (0 cobalt to 1 dark ink) and opacity.
-struct BlotDot {
-    blot: u8,
-    r: f32,
-    a: f32,
+/// One dot of an icon: where in the icon's box (0–1), whether it is in the
+/// icon's faint second tone, and a few fixed random numbers for its motion.
+struct IconDot {
+    u: f32,
+    v: f32,
+    faint: bool,
     size: f32,
-    tone: f32,
-    alpha: f32,
+    /// Direction it scatters in.
+    ph: f32,
+    /// How far it scatters.
+    sc: f32,
+    /// Where in the drop it sits when folded (0–1 of the drop's radius).
+    rd: f32,
+    /// Extra turn on the way out.
+    swirl: f32,
+    /// Extra wait before it leaves the drop (0–1).
+    wait: f32,
 }
 
-fn blot_dots() -> &'static [BlotDot] {
-    static D: OnceLock<Vec<BlotDot>> = OnceLock::new();
-    D.get_or_init(|| {
-        let mut s: f64 = 5813.0;
-        let mut rnd = || {
-            s = (s * 16807.0) % 2147483647.0;
-            (s / 2147483647.0) as f32
-        };
+/// The dots of an icon, sampled once from its picture.
+fn icon_dots(svg: &'static str) -> &'static [IconDot] {
+    static C: OnceLock<std::sync::Mutex<std::collections::HashMap<usize, &'static [IconDot]>>> =
+        OnceLock::new();
+    let mut map = C
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(svg.as_ptr() as usize).or_insert_with(|| {
+        let n = 96;
         let mut out = Vec::new();
-        let slice = TAU / Tool::ALL.len() as f32;
-        for seg in 0..Tool::ALL.len() as u8 {
-            let ph = seg as f32 * 1.7;
-            for _ in 0..3600 {
-                let r = INNER_R + 2.0 + rnd() * (RING_R - INNER_R - 1.0);
-                let a = (rnd() - 0.5) * slice;
-                // Ragged edges, like ink soaking into paper.
-                let r_in =
-                    INNER_R + 6.0 + 2.5 * (a * 23.0 + ph).sin() + 1.5 * (a * 57.0 + ph).sin();
-                let r_out =
-                    RING_R - 4.0 + 3.0 * (a * 19.0 + ph).sin() + 1.5 * (a * 61.0 - ph).sin();
-                let half = slice / 2.0 - 0.06 - 0.025 * (r * 0.21 + ph).sin();
-                if r < r_in || r > r_out || a.abs() > half {
-                    continue;
+        let mut seed = 4219u32 ^ (svg.len() as u32).wrapping_mul(2654435761);
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        if let Some(img) = crate::icons::rasterize(svg, Color32::WHITE, n as u32) {
+            let alpha = |x: usize, y: usize| img.pixels()[y * n + x].a();
+            for faint in [false, true] {
+                let step = if faint { 1.0 / 22.0 } else { 1.0 / 42.0 };
+                let mut y = step / 2.0;
+                while y < 1.0 {
+                    let mut x = step / 2.0;
+                    while x < 1.0 {
+                        let jx = x + (rnd() - 0.5) * step * 0.8;
+                        let jy = y + (rnd() - 0.5) * step * 0.8;
+                        let px = ((jx * n as f32) as usize).min(n - 1);
+                        let py = ((jy * n as f32) as usize).min(n - 1);
+                        let a = alpha(px, py);
+                        // The line is solid; the second tone is faint.
+                        let hit = if faint {
+                            (25..150).contains(&a)
+                        } else {
+                            a >= 150
+                        };
+                        if hit {
+                            out.push(IconDot {
+                                u: jx,
+                                v: jy,
+                                faint,
+                                size: if faint {
+                                    0.7 + rnd() * 0.4
+                                } else {
+                                    0.85 + rnd() * 0.45
+                                },
+                                ph: rnd() * TAU,
+                                sc: rnd(),
+                                rd: rnd().sqrt(),
+                                swirl: rnd(),
+                                wait: rnd(),
+                            });
+                        }
+                        x += step;
+                    }
+                    y += step;
                 }
-                let near_edge = ((r - r_in).min(r_out - r) / 4.0).min((half - a.abs()) * r / 4.0);
-                if rnd() > 0.35 + 0.65 * near_edge.clamp(0.0, 1.0) {
-                    continue;
-                }
-                out.push(BlotDot {
-                    blot: seg,
-                    r,
-                    a,
-                    size: 1.4 + rnd() * 1.4,
-                    tone: rnd(),
-                    alpha: 0.7 + rnd() * 0.3,
-                });
             }
         }
-        // The middle, and the folded wheel: round blots.
-        for (blot, radius, n) in [(8u8, HUB_R + 3.0, 700), (9u8, CLOSED_R - 3.0, 1300)] {
-            for _ in 0..n {
-                let a = rnd() * TAU;
-                let r = rnd().sqrt() * radius;
-                let edge =
-                    radius * (0.9 + 0.06 * (a * 5.0 + blot as f32).sin() + 0.04 * (a * 13.0).sin());
-                if r > edge {
-                    continue;
-                }
-                out.push(BlotDot {
-                    blot,
-                    r,
-                    a,
-                    size: 1.6 + rnd() * 1.6,
-                    tone: rnd(),
-                    alpha: 0.6 + rnd() * 0.4,
-                });
-            }
-        }
-        // A little spatter round the ring.
-        for _ in 0..90 {
-            out.push(BlotDot {
-                blot: 10,
-                r: RING_R + 3.0 + rnd().powi(2) * 14.0,
-                a: rnd() * TAU,
-                size: 1.0 + rnd() * 1.8,
-                tone: rnd(),
-                alpha: 0.35 + rnd() * 0.4,
-            });
-        }
-        out
+        Box::leak(out.into_boxed_slice())
     })
 }
 
-fn ink_mix(tone: f32, alpha: f32) -> Color32 {
-    let (a, b) = (crate::glass::PEN, crate::glass::PEN2);
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * tone * 0.6) as u8;
-    Color32::from_rgba_unmultiplied(
-        m(a.r(), b.r()),
-        m(a.g(), b.g()),
-        m(a.b(), b.b()),
-        (alpha * 255.0) as u8,
-    )
-}
+/// How big a dot icon is on the open wheel, in points.
+const DOT_ICON: f32 = 34.0;
 
-fn colour_mix(c: Color32, tone: f32, alpha: f32) -> Color32 {
-    let k = 1.0 - 0.25 * tone;
-    Color32::from_rgba_unmultiplied(
-        (c.r() as f32 * k) as u8,
-        (c.g() as f32 * k) as u8,
-        (c.b() as f32 * k) as u8,
-        (alpha * 255.0) as u8,
-    )
-}
-
-/// The open wheel's blots: one per tool (the chosen one darker, the one
-/// under the pointer swelling), spatter, and the middle in the colour you
-/// last marked with.
-fn paint_ink_blots(p: &Painter, c: Pos2, k: f32, t: f32, view: &WheelView, hovered: Option<Part>) {
-    let tex = crate::inkhome::dot_texture(p.ctx());
-    let mut dots = crate::inkhome::Dots::new(tex, 26000);
-    let swell: Vec<f32> = Tool::ALL
-        .iter()
-        .map(|tool| pop(p, Part::Tool(*tool), hovered))
-        .collect();
-    for d in blot_dots() {
-        match d.blot {
-            0..=7 => {
-                let i = d.blot as usize;
-                let ti = phase(t, 0.2 + 0.05 * i as f32, 0.6 + 0.05 * i as f32);
-                if ti <= 0.0 {
-                    continue;
-                }
-                let on = Tool::ALL[i] == view.tool;
-                let grow = 1.0 + 0.14 * swell[i] + if on { 0.06 } else { 0.0 };
-                let r = INNER_R + (d.r - INNER_R) * grow;
-                let pos = c + Vec2::angled(tool_angle(i) + d.a) * r * k;
-                let col = if on {
-                    ink_mix(1.0, (d.alpha + 0.2).min(1.0) * ti)
-                } else {
-                    ink_mix(d.tone, d.alpha * ti)
-                };
-                dots.add(pos, d.size * k, col);
+/// A soft patch of paper under the open wheel, so the dot icons read over
+/// any page, fading out at its edge (no ring).
+fn paint_ink_paper(p: &Painter, c: Pos2, r: f32) {
+    let n = 72;
+    let mut mesh = egui::Mesh::default();
+    let solid = Color32::from_rgba_unmultiplied(0xfd, 0xf8, 0xec, 236);
+    mesh.colored_vertex(c, solid);
+    for (k, (rr, col)) in [(r, solid), (r + 34.0, Color32::TRANSPARENT)]
+        .into_iter()
+        .enumerate()
+    {
+        for i in 0..n {
+            let a = i as f32 / n as f32 * TAU;
+            mesh.colored_vertex(c + Vec2::angled(a) * rr, col);
+        }
+        let ring = 1 + k as u32 * n as u32;
+        for i in 0..n as u32 {
+            let j = (i + 1) % n as u32;
+            if k == 0 {
+                mesh.add_triangle(0, ring + i, ring + j);
+            } else {
+                let inner = 1;
+                mesh.add_triangle(inner + i, ring + i, ring + j);
+                mesh.add_triangle(inner + i, ring + j, inner + j);
             }
-            10 => {
-                let pos = c + Vec2::angled(d.a) * d.r * k;
-                dots.add(pos, d.size * k, ink_mix(d.tone, d.alpha * t));
-            }
-            _ => {}
         }
     }
-    dots.paint(p);
+    p.add(Shape::mesh(mesh));
 }
 
-/// The middle blot, in the colour you last marked with.
-fn paint_ink_middle(p: &Painter, c: Pos2, k: f32, accent: Color32, hover: bool) {
-    let tex = crate::inkhome::dot_texture(p.ctx());
-    let mut dots = crate::inkhome::Dots::new(tex, 700);
-    let k2 = k * if hover { 1.08 } else { 1.0 };
-    for d in blot_dots().iter().filter(|d| d.blot == 8) {
-        let pos = c + Vec2::angled(d.a) * d.r * k2;
-        dots.add(pos, d.size * k, colour_mix(accent, d.tone, d.alpha));
-    }
-    dots.paint(p);
-}
-
-/// The folded wheel in Ink and paper: one round blot, cobalt round the
-/// edge and the colour you last marked with at its heart.
-fn paint_ink_drop(p: &Painter, c: Pos2, scale: f32, ink: Ink, hover: bool) {
-    let accent = rgb(ink.accent_rgb());
-    let k = scale * if hover { 1.06 } else { 1.0 };
-    let tex = crate::inkhome::dot_texture(p.ctx());
-    let mut dots = crate::inkhome::Dots::new(tex, 1400);
-    let core = CLOSED_R * 0.5;
-    for d in blot_dots().iter().filter(|d| d.blot == 9) {
-        let pos = c + Vec2::angled(d.a) * d.r * k;
-        let col = if d.r < core + 2.0 * (d.a * 7.0).sin() {
-            colour_mix(accent, d.tone, d.alpha)
+/// The tool icons in dots and the coloured middle. `ti` is how far open
+/// (0 folded into the drop, 1 open), `press` the folded drop's press scale.
+fn paint_ink_dots(
+    p: &Painter,
+    c: Pos2,
+    ti: f32,
+    press: f32,
+    view: &WheelView,
+    hovered: Option<Part>,
+) {
+    let ctx = p.ctx().clone();
+    let tex = crate::inkhome::dot_texture(&ctx);
+    let mut dots = crate::inkhome::Dots::new(tex, 6000);
+    let accent = rgb(view.ink.accent_rgb());
+    let now = ctx.input(|i| i.time) as f32;
+    let drop_hover = if hovered == Some(Part::Hub) {
+        1.06
+    } else {
+        1.0
+    };
+    let drop_r = CLOSED_R * 0.9 * press * drop_hover;
+    let mid_r = (INNER_R + RING_R) / 2.0;
+    for (i, tool) in Tool::ALL.into_iter().enumerate() {
+        let svg = crate::icons::tool_svg(tool);
+        let a = tool_angle(i);
+        let pp = pop(p, Part::Tool(tool), hovered);
+        let size = DOT_ICON * (1.0 + 0.1 * pp);
+        let mid = c + Vec2::angled(a) * (mid_r + 3.0 * pp);
+        let picked = tool == view.tool;
+        let hover = hovered == Some(Part::Tool(tool));
+        // The icon's move (it starts when the pointer reaches it).
+        let pose = if ti > 0.95 {
+            crate::icons::pose_for(&ctx, svg, mid, size)
         } else {
-            ink_mix(d.tone, d.alpha)
+            crate::icons::Pose::REST
         };
-        dots.add(pos, d.size * k, col);
+        let origin = crate::icons::move_for(svg).origin;
+        let scatter = pose.t.map_or(0.0, |t| (PI * t).sin() * 0.06);
+        if hover {
+            ctx.request_repaint();
+        }
+        for d in icon_dots(svg) {
+            if d.u > pose.clip + 0.02 {
+                continue;
+            }
+            let mut l = pose.apply((d.u, d.v), origin);
+            l += Vec2::angled(d.ph) * scatter * (d.sc - 0.3);
+            if hover {
+                let dd = l.length();
+                let wv = (dd * 26.0 - now * 9.0).sin() * 0.012;
+                l += l / (dd + 0.01) * wv;
+            }
+            let home = mid + l * size - c;
+            let (rh, ah) = (home.length(), home.y.atan2(home.x));
+            // Out of the drop, spiralling clockwise into place.
+            let wait = i as f32 * 0.04 + d.wait * 0.12;
+            let e = soft_back_out(phase(ti, wait, wait + 0.5));
+            let ad = ah - (0.7 + d.swirl);
+            let rd = d.rd * drop_r;
+            let r = rd + (rh - rd) * e;
+            let ang = ad + (0.7 + d.swirl) * e.min(1.0);
+            let pos = c + Vec2::angled(ang) * r;
+            let col = match (d.faint, picked) {
+                (true, true) => accent.gamma_multiply(0.85),
+                (true, false) => crate::glass::PEN.gamma_multiply(0.42),
+                (false, true) => crate::glass::PEN2,
+                (false, false) => crate::glass::PEN,
+            };
+            let z = if d.faint { 1.5 } else { 2.0 }
+                * d.size
+                * if picked && !d.faint { 1.15 } else { 1.0 };
+            dots.add(pos, z * (0.8 + 0.2 * e.clamp(0.0, 1.0)), col);
+        }
+    }
+    // The middle: a round cluster in the colour you last marked with.
+    let core = CLOSED_R * 0.45 * press * drop_hover;
+    let rc = core
+        + (HUB_R
+            * if hovered == Some(Part::Hub) {
+                1.08
+            } else {
+                1.0
+            }
+            - core)
+            * ti;
+    let mut seed = 77u32;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32
+    };
+    for _ in 0..420 {
+        let (a, r, z) = (rnd() * TAU, rnd().sqrt(), 1.8 + rnd() * 0.9);
+        dots.add(c + Vec2::angled(a) * r * rc, z, accent);
     }
     dots.paint(p);
 }
