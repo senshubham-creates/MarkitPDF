@@ -1675,6 +1675,20 @@ impl MarkitApp {
                         }
                     });
                     ui.horizontal(|ui| {
+                        ui.label("Start screen");
+                        for l in store::StartScreen::ALL {
+                            if ui
+                                .selectable_value(&mut self.settings.start_screen, l, l.label())
+                                .changed()
+                            {
+                                if let Some(h) = &mut self.home {
+                                    h.ink = Default::default();
+                                }
+                                settings_changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
                         ui.label("Background");
                         if ui
                             .button("Picture…")
@@ -1800,8 +1814,17 @@ impl MarkitApp {
                 &self.recent,
             ));
         }
-        let action = self.home.as_ref().and_then(|h| h.show(ui));
+        let look = self.settings.start_screen;
+        let action = match (&mut self.home, look) {
+            (Some(h), store::StartScreen::Glass) => h.show(ui),
+            (Some(h), _) => h.show_ink(ui, look),
+            (None, _) => None,
+        };
         match action {
+            Some(crate::home::HomeAction::Look(l)) => {
+                self.settings.start_screen = l;
+                self.save_settings();
+            }
             Some(crate::home::HomeAction::Open(path, page)) => {
                 self.pending_page = page;
                 self.pending_open = Some(path);
@@ -1854,23 +1877,31 @@ impl eframe::App for MarkitApp {
         // Everything floats on a soft wash of colour, as panes of glass.
         let dark = ctx.global_style().visuals.dark_mode;
         glass::set_current(self.settings.theme, dark);
-        if !self.paint_background(ui) {
+        // The ink start screen is always cream paper, whatever the theme.
+        let ink_home = self.doc.is_none()
+            && self.fatal.is_none()
+            && self.settings.start_screen != store::StartScreen::Glass;
+        if ink_home {
+            crate::inkhome::paper_backdrop(ui.painter(), ui.max_rect());
+        } else if !self.paint_background(ui) {
             glass::backdrop(ui.painter(), ui.max_rect(), dark);
         }
         let inset = glass::INSET;
-        egui::Panel::bottom("footer")
-            .exact_size(32.0 + inset as f32)
-            .frame(glass::panel_frame(
-                dark,
-                Margin {
-                    left: inset,
-                    right: inset,
-                    top: 0,
-                    bottom: inset,
-                },
-                Margin::symmetric(14, 0),
-            ))
-            .show(ui, |ui| self.footer(ui));
+        if !ink_home || self.status.is_some() {
+            egui::Panel::bottom("footer")
+                .exact_size(32.0 + inset as f32)
+                .frame(glass::panel_frame(
+                    dark,
+                    Margin {
+                        left: inset,
+                        right: inset,
+                        top: 0,
+                        bottom: inset,
+                    },
+                    Margin::symmetric(14, 0),
+                ))
+                .show(ui, |ui| self.footer(ui));
+        }
 
         let mut notes_request = None;
         let mut notes_rect = None;

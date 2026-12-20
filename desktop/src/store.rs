@@ -61,6 +61,30 @@ pub struct Settings {
     pub fav_stamps: Vec<String>,
     /// Stamps with your own words.
     pub custom_stamps: Vec<String>,
+    /// The start screen's look.
+    pub start_screen: StartScreen,
+}
+
+/// How the start screen looks: ink and paper in 3D (dots that gather into
+/// a book) or 2D (a page drawn in ink), or the theme's own glass panes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartScreen {
+    #[default]
+    Ink3D,
+    Ink2D,
+    Glass,
+}
+
+impl StartScreen {
+    pub const ALL: [StartScreen; 3] = [StartScreen::Ink3D, StartScreen::Ink2D, StartScreen::Glass];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StartScreen::Ink3D => "Ink 3D",
+            StartScreen::Ink2D => "Ink 2D",
+            StartScreen::Glass => "Theme's own",
+        }
+    }
 }
 
 /// Light or dark look.
@@ -109,6 +133,7 @@ impl Default for Settings {
             fav_stickers: crate::stickers::default_favourite_stickers(),
             fav_stamps: crate::stickers::default_favourite_stamps(),
             custom_stamps: Vec::new(),
+            start_screen: StartScreen::default(),
         }
     }
 }

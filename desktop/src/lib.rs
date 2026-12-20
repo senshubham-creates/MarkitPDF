@@ -6,6 +6,7 @@ pub mod glass;
 pub mod haptics;
 pub mod home;
 pub mod icons;
+pub mod inkhome;
 pub mod model;
 pub mod pdf;
 pub mod rich;

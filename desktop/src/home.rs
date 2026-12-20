@@ -21,6 +21,8 @@ pub enum HomeAction {
     Open(PathBuf, Option<usize>),
     /// Show the file chooser.
     Pick,
+    /// Switch the start screen's look.
+    Look(crate::store::StartScreen),
 }
 
 /// A recent PDF with what you've marked in it.
@@ -52,7 +54,9 @@ pub struct Home {
     /// The hero PDF's page, drawn small; `None` if it can't be read.
     page: Option<TextureHandle>,
     /// The hero PDF's file is not where it was.
-    missing: bool,
+    pub(crate) missing: bool,
+    /// The ink start screen's motion.
+    pub(crate) ink: crate::inkhome::Motion,
 }
 
 const MAX_NOTES: usize = 4;
@@ -176,6 +180,7 @@ impl Home {
             notes,
             page,
             missing,
+            ink: Default::default(),
         }
     }
 
