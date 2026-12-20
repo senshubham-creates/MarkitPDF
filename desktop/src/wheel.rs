@@ -1409,25 +1409,17 @@ fn paint(
         paint_ink_paper(&pp, c, (RING_R + 4.0) * k);
     }
 
-    if t < 1.0 && !inky {
-        // Closed: a small glowing reactor with the colour at its core.
+    if t < 1.0 {
+        // Closed: a dotted cube that builds itself layer by layer while it
+        // turns, then rebuilds. Opening, it grows and fades as the wheel
+        // comes out of it.
         let mut p = painter.clone();
-        // It opens like an iris: the ring of segments turns and spreads out
-        // as it fades, while the open wheel grows from the middle.
         p.set_opacity(1.0 - phase(t, 0.0, 0.5));
-        paint_reactor(
-            &p,
-            c,
-            soft_back_out(phase(t, 0.0, 0.5)),
-            press_scale,
-            ink,
-            hovered == Some(Part::Hub),
-        );
+        let ink_col = if inky { crate::glass::PEN } else { wc().ink };
+        let size = CLOSED_R * 2.2 * press_scale * (1.0 + 0.6 * phase(t, 0.0, 0.5));
+        paint_building_cube(&p, c, size, ink_col, hovered == Some(Part::Hub));
     }
     if t <= 0.0 {
-        if inky {
-            paint_ink_dots(painter, c, t, press_scale, view, hovered);
-        }
         return;
     }
 
@@ -1972,11 +1964,12 @@ fn paint_ink_dots(
             let z = if d.faint { 1.5 } else { 2.0 }
                 * d.size
                 * if picked && !d.faint { 1.15 } else { 1.0 };
+            let col = col.gamma_multiply(phase(ti, 0.0, 0.12));
             dots.add(pos, z * (0.8 + 0.2 * e.clamp(0.0, 1.0)), col);
         }
     }
     // The middle: a round cluster in the colour you last marked with.
-    let core = CLOSED_R * 0.45 * press * drop_hover;
+    let core = 0.0 * press * drop_hover;
     let rc = core
         + (HUB_R
             * if hovered == Some(Part::Hub) {
@@ -1998,43 +1991,100 @@ fn paint_ink_dots(
     dots.paint(p);
 }
 
-/// The folded wheel: a reactor-style disc (an original drawing in the
-/// style of a 3D-printed reactor): a thick dark ring, light panels split by
-/// dark struts, a large inverted triangle with a small one inside it, and
-/// that inner triangle glowing in the colour last marked with.
-///
-/// `open` (0 folded, 1 open) turns the whole frame a third of a turn and
-/// spreads it out for the opening animation; `scale` makes it give under a
-/// press and lift while dragged.
-fn paint_reactor(p: &Painter, c: Pos2, open: f32, scale: f32, ink: Ink, hover: bool) {
-    let accent = rgb(ink.accent_rgb());
-    let r = CLOSED_R * scale * (1.0 + open * 0.55);
-    // Glow round the disc, in the colour.
-    for k in 0..9 {
-        let f = 1.0 - k as f32 / 9.0;
-        p.circle_stroke(
-            c,
-            r + 1.0 + k as f32 * 1.4,
-            Stroke::new(1.6, accent.gamma_multiply(0.2 * f * f)),
-        );
+// ----- The folded wheel: a building cube of dots ---
+//
+// Ported from Shubham's BuildingCube component: a lattice of dots on the
+// surface of a cube (5 per edge) drops into place layer by layer while the
+// cube turns, holds, fades and builds again.
+
+const CUBE_GRID: usize = 5;
+const CUBE_CYCLE: f32 = 3.6;
+const CUBE_SCALE: f32 = 0.62;
+const CUBE_PITCH: f32 = -0.55;
+
+struct CubeCell {
+    p: [f32; 3],
+    layer: usize,
+    order: f32,
+}
+
+fn cube_cells() -> &'static [CubeCell] {
+    static C: OnceLock<Vec<CubeCell>> = OnceLock::new();
+    C.get_or_init(|| {
+        let g = CUBE_GRID;
+        let c = |v: usize| v as f32 / (g - 1) as f32 * 2.0 - 1.0;
+        let mut list = Vec::new();
+        for y in 0..g {
+            for z in 0..g {
+                for x in 0..g {
+                    let surface =
+                        x == 0 || y == 0 || z == 0 || x == g - 1 || y == g - 1 || z == g - 1;
+                    if surface {
+                        list.push(CubeCell {
+                            p: [c(x), c(y), c(z)],
+                            layer: y,
+                            order: (x + z) as f32 / (2 * (g - 1)) as f32,
+                        });
+                    }
+                }
+            }
+        }
+        list
+    })
+}
+
+/// Turns `v` by pitch (about x), yaw (about y) and roll (about z).
+fn rotate3(v: [f32; 3], pitch: f32, yaw: f32, roll: f32) -> [f32; 3] {
+    let (sy, cy) = yaw.sin_cos();
+    let (x, z) = (v[0] * cy + v[2] * sy, -v[0] * sy + v[2] * cy);
+    let (sp, cp) = pitch.sin_cos();
+    let (y, z) = (v[1] * cp - z * sp, v[1] * sp + z * cp);
+    let (sr, cr) = roll.sin_cos();
+    [x * cr - y * sr, x * sr + y * cr, z]
+}
+
+/// Perspective onto a square `s` points across centred on `c`: the point,
+/// its scale and its depth (0 far, 1 near).
+fn project3(q: [f32; 3], c: Pos2, s: f32) -> (Pos2, f32, f32) {
+    let f = 3.0 / (3.0 - q[2]);
+    let pos = c + Vec2::new(q[0], q[1]) * f * s * 0.42;
+    (pos, f, ((q[2] + 1.0) / 2.0).clamp(0.0, 1.0))
+}
+
+/// The building cube, `s` points across, in `ink`.
+fn paint_building_cube(p: &Painter, c: Pos2, s: f32, ink: Color32, hover: bool) {
+    let ctx = p.ctx();
+    let time = ctx.input(|i| i.time) as f32;
+    ctx.request_repaint();
+    let ease = |t: f32| 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    let t = (time % CUBE_CYCLE) / CUBE_CYCLE;
+    let fade_out = if t > 0.9 { 1.0 - (t - 0.9) / 0.1 } else { 1.0 };
+    let yaw = time * 0.6 + PI / 4.0;
+    let r = (s / 30.0).max(1.0) * if hover { 1.2 } else { 1.0 };
+    let mut drawn: Vec<(Pos2, f32, f32, f32)> = cube_cells()
+        .iter()
+        .map(|cell| {
+            let start = cell.layer as f32 / CUBE_GRID as f32 * 0.62 + cell.order * 0.1;
+            let k = ease((t - start) / 0.14);
+            // Each dot drops into place from above its slot.
+            let placed = [
+                cell.p[0] * CUBE_SCALE,
+                cell.p[1] * CUBE_SCALE + (1.0 - k) * 0.7,
+                cell.p[2] * CUBE_SCALE,
+            ];
+            let (pos, scale, depth) = project3(rotate3(placed, CUBE_PITCH, yaw, 0.0), c, s);
+            (pos, scale, depth, k)
+        })
+        .collect();
+    // Back to front, so nearer dots draw over farther ones.
+    drawn.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let tex = crate::inkhome::dot_texture(ctx);
+    let mut dots = crate::inkhome::Dots::new(tex, drawn.len());
+    for (pos, scale, depth, k) in drawn {
+        let alpha = (k * fade_out * (0.22 + depth * 0.7) * if hover { 1.25 } else { 1.0 }).min(1.0);
+        dots.add(pos, 2.0 * r * scale, ink.gamma_multiply(alpha));
     }
-    shadow(p, c + Vec2::new(0.0, (scale - 1.0).max(0.0) * 40.0), r);
-    // The disc itself is a vector icon (assets/icons/reactor.svg), drawn
-    // sharp at its exact size; it turns a third of a turn as it opens.
-    if !crate::icons::paint_turned(
-        p,
-        crate::icons::REACTOR,
-        c,
-        r * 2.0,
-        accent,
-        open * TAU / 3.0,
-    ) {
-        p.circle_filled(c, r, Color32::from_rgb(0x22, 0x24, 0x2a));
-        p.circle_filled(c, r * 0.45, accent);
-    }
-    if hover {
-        p.circle_stroke(c, r + 2.0, Stroke::new(2.0, accent));
-    }
+    dots.paint(p);
 }
 
 /// A value that follows `target` like a spring (a little overshoot), kept
