@@ -8,6 +8,13 @@ on:
   pull_request:
     paths: ["desktop/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
+  # Publishing a GitHub Release builds the app and attaches ready-to-download
+  # zips for Windows and macOS to it, so anyone can install it from one link.
+  release:
+    types: [published]
+
+permissions:
+  contents: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -125,6 +132,22 @@ jobs:
           cp README.md "dist/${{ matrix.artifact }}/README.md"
           # Ad-hoc signature so Apple silicon Macs will run it (not notarised yet).
           codesign --force --deep --sign - "$app"
+
+      - name: Attach zip to the release
+        if: github.event_name == 'release' && matrix.artifact != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cd dist
+          zip="${{ matrix.artifact }}.zip"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # ditto keeps the app bundle's permissions and signature intact.
+            ditto -c -k --keepParent "${{ matrix.artifact }}" "$zip"
+          else
+            7z a -tzip "$zip" "${{ matrix.artifact }}" > /dev/null
+          fi
+          gh release upload "$TAG" "$zip" --clobber --repo "$GITHUB_REPOSITORY"
 
       - uses: actions/upload-artifact@v4
         if: matrix.artifact != ''
