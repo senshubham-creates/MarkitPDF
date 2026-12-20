@@ -61,8 +61,25 @@ impl Config {
             .unwrap_or_default()
     }
 
+    /// Saves the settings. The file holds the Notion secret, so only you
+    /// can read it (0600 on Mac and Linux; on Windows the app's data folder
+    /// is already private to your account).
     pub fn save(&self, root: &Path) -> Result<()> {
-        std::fs::write(Self::path(root), serde_json::to_vec_pretty(self)?)?;
+        use std::io::Write as _;
+        let path = Self::path(root);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+            options.mode(0o600);
+            // A file made before (with wider permissions) is narrowed too.
+            if path.exists() {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
+        let mut file = options.open(&path)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
 
@@ -776,6 +793,24 @@ mod tests {
         let long = "a".repeat(4500);
         let b = note_blocks(&long);
         assert_eq!(b[0]["paragraph"]["rich_text"].as_array().unwrap().len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notion.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let c = Config {
+            token: "ntn_secret".into(),
+            ..Default::default()
+        };
+        c.save(dir.path()).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(Config::load(dir.path()).token, "ntn_secret");
     }
 
     #[test]
