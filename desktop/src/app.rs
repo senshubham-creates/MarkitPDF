@@ -1615,6 +1615,7 @@ impl MarkitApp {
             merge: self.settings.merge,
             fav_stamps: self.settings.fav_stamps.clone(),
             fav_stickers: self.settings.fav_stickers.clone(),
+            style: self.settings.wheel_style,
         };
         let hidden = !matches!(self.shot, Shot::Idle);
         let out = wheel::show(ui, &mut self.wheel, &view, hidden);
@@ -1791,6 +1792,17 @@ impl MarkitApp {
                                 .changed()
                             {
                                 glass::install(ui.ctx(), t);
+                                settings_changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Wheel style");
+                        for l in store::WheelStyle::ALL {
+                            if ui
+                                .selectable_value(&mut self.settings.wheel_style, l, l.label())
+                                .changed()
+                            {
                                 settings_changed = true;
                             }
                         }

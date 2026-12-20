@@ -63,6 +63,30 @@ pub struct Settings {
     pub custom_stamps: Vec<String>,
     /// The start screen's look.
     pub start_screen: StartScreen,
+    /// How the folded tool wheel looks.
+    pub wheel_style: WheelStyle,
+}
+
+/// The folded tool wheel: a dotted cube that builds itself, the Iron Man
+/// style reactor disc, or a round drop of ink dots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WheelStyle {
+    #[default]
+    Cube,
+    IronMan,
+    DotCircle,
+}
+
+impl WheelStyle {
+    pub const ALL: [WheelStyle; 3] = [WheelStyle::Cube, WheelStyle::IronMan, WheelStyle::DotCircle];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WheelStyle::Cube => "Cube",
+            WheelStyle::IronMan => "Iron Man",
+            WheelStyle::DotCircle => "Dot circle",
+        }
+    }
 }
 
 /// How the start screen looks: ink and paper in 3D (dots that gather into
@@ -134,6 +158,7 @@ impl Default for Settings {
             fav_stamps: crate::stickers::default_favourite_stamps(),
             custom_stamps: Vec::new(),
             start_screen: StartScreen::default(),
+            wheel_style: WheelStyle::default(),
         }
     }
 }

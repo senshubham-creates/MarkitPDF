@@ -576,6 +576,8 @@ pub struct WheelView {
     /// Favourite stamps and stickers (art ids), as shown on the rings.
     pub fav_stamps: Vec<String>,
     pub fav_stickers: Vec<String>,
+    /// How the folded wheel looks.
+    pub style: crate::store::WheelStyle,
 }
 
 impl WheelView {
@@ -1409,17 +1411,42 @@ fn paint(
         paint_ink_paper(&pp, c, (RING_R + 4.0) * k);
     }
 
-    if t < 1.0 {
-        // Closed: a dotted cube that builds itself layer by layer while it
-        // turns, then rebuilds. Opening, it grows and fades as the wheel
-        // comes out of it.
+    use crate::store::WheelStyle;
+    // Ink and paper with the dot circle: the folded drop is the tool dots
+    // themselves, which spiral out into the icons.
+    let ink_drop = inky && view.style == WheelStyle::DotCircle;
+    if t < 1.0 && !ink_drop {
         let mut p = painter.clone();
         p.set_opacity(1.0 - phase(t, 0.0, 0.5));
-        let ink_col = if inky { crate::glass::PEN } else { wc().ink };
-        let size = CLOSED_R * 2.2 * press_scale * (1.0 + 0.6 * phase(t, 0.0, 0.5));
-        paint_building_cube(&p, c, size, ink_col, hovered == Some(Part::Hub));
+        let hover = hovered == Some(Part::Hub);
+        match view.style {
+            // A dotted cube in the last highlight colour that builds itself
+            // layer by layer while it turns; opening, it grows and fades.
+            WheelStyle::Cube => {
+                let size = CLOSED_R * 2.2 * press_scale * (1.0 + 0.6 * phase(t, 0.0, 0.5));
+                paint_building_cube(&p, c, size, accent, hover);
+            }
+            // The reactor disc: it opens like an iris.
+            WheelStyle::IronMan => {
+                paint_reactor(
+                    &p,
+                    c,
+                    soft_back_out(phase(t, 0.0, 0.5)),
+                    press_scale,
+                    ink,
+                    hover,
+                );
+            }
+            // A round drop of cobalt dots with the colour at its heart.
+            WheelStyle::DotCircle => {
+                paint_ink_dots(&p, c, 0.0, press_scale, view, hovered, true);
+            }
+        }
     }
     if t <= 0.0 {
+        if ink_drop {
+            paint_ink_dots(painter, c, t, press_scale, view, hovered, true);
+        }
         return;
     }
 
@@ -1759,7 +1786,7 @@ fn paint(
         };
     let settle = (1.0 - soft_back_out(phase(t, 0.0, 0.8))) * TAU / 3.0;
     if inky {
-        paint_ink_dots(painter, c, t, press_scale, view, hovered);
+        paint_ink_dots(painter, c, t, press_scale, view, hovered, ink_drop);
     } else if !crate::icons::paint_turned(
         &p,
         crate::icons::REACTOR_CORE,
@@ -1902,6 +1929,8 @@ fn paint_ink_dots(
     press: f32,
     view: &WheelView,
     hovered: Option<Part>,
+    // The dots make the folded drop (rather than coming out of the cube).
+    drop: bool,
 ) {
     let ctx = p.ctx().clone();
     let tex = crate::inkhome::dot_texture(&ctx);
@@ -1964,12 +1993,20 @@ fn paint_ink_dots(
             let z = if d.faint { 1.5 } else { 2.0 }
                 * d.size
                 * if picked && !d.faint { 1.15 } else { 1.0 };
-            let col = col.gamma_multiply(phase(ti, 0.0, 0.12));
+            let col = if drop {
+                col
+            } else {
+                col.gamma_multiply(phase(ti, 0.0, 0.12))
+            };
             dots.add(pos, z * (0.8 + 0.2 * e.clamp(0.0, 1.0)), col);
         }
     }
     // The middle: a round cluster in the colour you last marked with.
-    let core = 0.0 * press * drop_hover;
+    let core = if drop {
+        CLOSED_R * 0.45 * press * drop_hover
+    } else {
+        0.0
+    };
     let rc = core
         + (HUB_R
             * if hovered == Some(Part::Hub) {
@@ -2061,6 +2098,19 @@ fn paint_building_cube(p: &Painter, c: Pos2, s: f32, ink: Color32, hover: bool) 
     let fade_out = if t > 0.9 { 1.0 - (t - 0.9) / 0.1 } else { 1.0 };
     let yaw = time * 0.6 + PI / 4.0;
     let r = (s / 30.0).max(1.0) * if hover { 1.2 } else { 1.0 };
+    // Light colours (yellow) are deepened a little so the dots read on a
+    // white page.
+    let lum = (0.3 * ink.r() as f32 + 0.59 * ink.g() as f32 + 0.11 * ink.b() as f32) / 255.0;
+    let ink = if lum > 0.6 {
+        let k = 0.6 / lum;
+        Color32::from_rgb(
+            (ink.r() as f32 * k) as u8,
+            (ink.g() as f32 * k) as u8,
+            (ink.b() as f32 * k) as u8,
+        )
+    } else {
+        ink
+    };
     let mut drawn: Vec<(Pos2, f32, f32, f32)> = cube_cells()
         .iter()
         .map(|cell| {
@@ -2081,10 +2131,49 @@ fn paint_building_cube(p: &Painter, c: Pos2, s: f32, ink: Color32, hover: bool) 
     let tex = crate::inkhome::dot_texture(ctx);
     let mut dots = crate::inkhome::Dots::new(tex, drawn.len());
     for (pos, scale, depth, k) in drawn {
-        let alpha = (k * fade_out * (0.22 + depth * 0.7) * if hover { 1.25 } else { 1.0 }).min(1.0);
+        let alpha = (k * fade_out * (0.45 + depth * 0.55) * if hover { 1.2 } else { 1.0 }).min(1.0);
         dots.add(pos, 2.0 * r * scale, ink.gamma_multiply(alpha));
     }
     dots.paint(p);
+}
+
+/// The folded wheel: a reactor-style disc (an original drawing in the
+/// style of a 3D-printed reactor): a thick dark ring, light panels split by
+/// dark struts, a large inverted triangle with a small one inside it, and
+/// that inner triangle glowing in the colour last marked with.
+///
+/// `open` (0 folded, 1 open) turns the whole frame a third of a turn and
+/// spreads it out for the opening animation; `scale` makes it give under a
+/// press and lift while dragged.
+fn paint_reactor(p: &Painter, c: Pos2, open: f32, scale: f32, ink: Ink, hover: bool) {
+    let accent = rgb(ink.accent_rgb());
+    let r = CLOSED_R * scale * (1.0 + open * 0.55);
+    // Glow round the disc, in the colour.
+    for k in 0..9 {
+        let f = 1.0 - k as f32 / 9.0;
+        p.circle_stroke(
+            c,
+            r + 1.0 + k as f32 * 1.4,
+            Stroke::new(1.6, accent.gamma_multiply(0.2 * f * f)),
+        );
+    }
+    shadow(p, c + Vec2::new(0.0, (scale - 1.0).max(0.0) * 40.0), r);
+    // The disc itself is a vector icon (assets/icons/reactor.svg), drawn
+    // sharp at its exact size; it turns a third of a turn as it opens.
+    if !crate::icons::paint_turned(
+        p,
+        crate::icons::REACTOR,
+        c,
+        r * 2.0,
+        accent,
+        open * TAU / 3.0,
+    ) {
+        p.circle_filled(c, r, Color32::from_rgb(0x22, 0x24, 0x2a));
+        p.circle_filled(c, r * 0.45, accent);
+    }
+    if hover {
+        p.circle_stroke(c, r + 2.0, Stroke::new(2.0, accent));
+    }
 }
 
 /// A value that follows `target` like a spring (a little overshoot), kept
@@ -2488,6 +2577,7 @@ mod tests {
             merge: false,
             fav_stamps: Vec::new(),
             fav_stickers: Vec::new(),
+            style: Default::default(),
         };
         assert!(matches!(
             hover_pick(Part::Tool(Tool::Pen), &view),
