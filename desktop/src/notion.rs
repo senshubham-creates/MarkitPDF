@@ -801,11 +801,11 @@ mod tests {
         assert_eq!(colour_name([60, 180, 80]), "green");
     }
 
+    /// Requests seen by the stand-in: "METHOD /path" and the body.
+    type Log = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
     /// A tiny stand-in for Notion's API: records each request, answers OK.
-    fn stand_in() -> (
-        String,
-        std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>,
-    ) {
+    fn stand_in() -> (String, Log) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
