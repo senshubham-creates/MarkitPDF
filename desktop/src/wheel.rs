@@ -2323,7 +2323,11 @@ fn paint_dot_buttons(
                 c + Vec2::angled(d.ph) * d.rd * drop_r
             };
             let e = ease(phase(bt, d.wait * 0.3, d.wait * 0.3 + 0.7));
-            let base = if d.faint { col.gamma_multiply(0.4) } else { col };
+            let base = if d.faint {
+                col.gamma_multiply(0.4)
+            } else {
+                col
+            };
             let shown = lerp_colour(accent, base, e).gamma_multiply(hide);
             let z = if d.faint { 1.1 } else { 1.45 } * d.size;
             dots.add(src + (home - src) * e, z, shown);
