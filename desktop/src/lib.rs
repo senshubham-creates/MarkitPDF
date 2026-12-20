@@ -8,6 +8,7 @@ pub mod home;
 pub mod icons;
 pub mod inkhome;
 pub mod model;
+pub mod notion;
 pub mod pdf;
 pub mod rich;
 pub mod selection;

@@ -121,6 +121,10 @@ enum NotesRequest {
     RemoveDiagram(String),
     ExportMarkdown,
     SavePdf,
+    /// Send all notes to Notion.
+    SendToNotion,
+    /// Open this PDF's page in Notion.
+    OpenInNotion,
 }
 
 /// A finished screenshot box.
@@ -388,6 +392,30 @@ pub struct MarkitApp {
     search: Option<crate::web::Search>,
     /// Text to look up on Google on the next frame.
     search_request: Option<String>,
+    notion: NotionState,
+}
+
+/// Sending notes to Notion: the saved connection, the setup window and a
+/// send under way.
+#[derive(Default)]
+struct NotionState {
+    config: crate::notion::Config,
+    /// The "Connect Notion" window is open.
+    setup: Option<NotionSetup>,
+    /// A send under way: its news, and the PDF it is for.
+    sending: Option<(std::sync::mpsc::Receiver<crate::notion::Progress>, String)>,
+}
+
+#[derive(Default)]
+struct NotionSetup {
+    token: String,
+    link: String,
+    pages: Vec<crate::notion::Target>,
+    chosen: Option<crate::notion::Target>,
+    looking: Option<std::sync::mpsc::Receiver<anyhow::Result<Vec<crate::notion::Target>>>>,
+    error: Option<String>,
+    /// Send as soon as it is set up.
+    then_send: bool,
 }
 
 /// The sticker tray: the whole sticker library, stamps and favourites.
@@ -649,6 +677,10 @@ impl MarkitApp {
             Err(e) => (None, Some((format!("Notes can't be saved: {e:#}"), true))),
         };
         let recent = store.as_ref().map(|s| s.recent()).unwrap_or_default();
+        let notion_config = store
+            .as_ref()
+            .map(|s| crate::notion::Config::load(s.root()))
+            .unwrap_or_default();
         let settings = store.as_ref().map(|s| s.settings()).unwrap_or_default();
         cc.egui_ctx.set_theme(settings.appearance.theme());
         glass::install(&cc.egui_ctx, settings.theme);
@@ -686,6 +718,10 @@ impl MarkitApp {
             diagram_changed: false,
             search: None,
             search_request: None,
+            notion: NotionState {
+                config: notion_config,
+                ..Default::default()
+            },
         }
     }
 
@@ -873,6 +909,263 @@ impl MarkitApp {
             Ok(()) => (format!("Saved PDF to {}", path.display()), false),
             Err(e) => (format!("Saving the PDF failed: {e:#}"), true),
         });
+    }
+
+    // ----- Notion -------------------------------------------------------------
+
+    /// Link to this PDF's page in Notion, if it has one.
+    fn notion_url(&self) -> Option<String> {
+        let doc = self.doc.as_ref()?;
+        let id = self.notion.config.pages.get(&doc.doc_id)?;
+        Some(format!("https://www.notion.so/{}", id.replace('-', "")))
+    }
+
+    fn save_notion_config(&mut self) {
+        if let Some(store) = &self.store
+            && let Err(e) = self.notion.config.save(store.root())
+        {
+            self.status = Some((format!("Couldn't save Notion settings: {e}"), true));
+        }
+    }
+
+    fn open_notion_setup(&mut self, then_send: bool) {
+        let c = &self.notion.config;
+        self.notion.setup = Some(NotionSetup {
+            token: c.token.clone(),
+            chosen: c.parent.clone(),
+            pages: c.parent.clone().into_iter().collect(),
+            then_send,
+            ..Default::default()
+        });
+    }
+
+    /// Sends this PDF's notes to Notion (first asking how, if not set up).
+    fn send_to_notion(&mut self, ctx: &egui::Context) {
+        if self.notion.sending.is_some() {
+            return;
+        }
+        let Some(doc) = &mut self.doc else {
+            self.status = Some(("Open a PDF first".into(), true));
+            return;
+        };
+        if !self.notion.config.ready() {
+            self.open_notion_setup(true);
+            return;
+        }
+        doc.finish_editing();
+        let c = &self.notion.config;
+        let Some(parent) = c.parent.clone() else {
+            return;
+        };
+        let job = crate::notion::Job {
+            token: c.token.clone(),
+            parent: parent.id,
+            old_page: c.pages.get(&doc.doc_id).cloned(),
+            title: doc.title.clone(),
+            state: doc.state.clone(),
+            image_dir: doc.image_dir.clone().unwrap_or_default(),
+            pdf: doc.bytes.clone(),
+            sent_on: time::OffsetDateTime::now_utc()
+                .format(time::macros::format_description!(
+                    "[day] [month repr:short] [year]"
+                ))
+                .unwrap_or_default(),
+        };
+        let rx = crate::notion::start(job, ctx.clone());
+        self.notion.sending = Some((rx, doc.doc_id.clone()));
+        self.status = Some(("Sending to Notion…".into(), false));
+    }
+
+    /// Picks up news from a send under way.
+    fn notion_progress(&mut self, ctx: &egui::Context) {
+        use crate::notion::Progress;
+        let Some((rx, doc_id)) = &self.notion.sending else {
+            return;
+        };
+        let doc_id = doc_id.clone();
+        let mut finished = None;
+        while let Ok(p) = rx.try_recv() {
+            match p {
+                Progress::Step(s) => self.status = Some((s, false)),
+                Progress::Done(r) => finished = Some(r),
+            }
+        }
+        let Some(result) = finished else { return };
+        self.notion.sending = None;
+        match result {
+            Ok((page, url)) => {
+                self.notion.config.pages.insert(doc_id, page);
+                self.save_notion_config();
+                self.status = Some(("Sent to Notion".into(), false));
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
+            Err(e) => self.status = Some((format!("{e:#}"), true)),
+        }
+    }
+
+    /// The "Connect Notion" window: paste the secret once, pick a page.
+    fn notion_window(&mut self, ctx: &egui::Context) {
+        let Some(setup) = &mut self.notion.setup else {
+            return;
+        };
+        if let Some(rx) = &setup.looking
+            && let Ok(r) = rx.try_recv()
+        {
+            setup.looking = None;
+            match r {
+                Ok(pages) if pages.is_empty() => {
+                    setup.error = Some(
+                        "No pages yet: share a page with the connection (step 3), then look again"
+                            .into(),
+                    )
+                }
+                Ok(pages) => {
+                    if setup.chosen.is_none() || pages.len() == 1 {
+                        setup.chosen = pages.first().cloned();
+                    }
+                    setup.pages = pages;
+                    setup.error = None;
+                }
+                Err(e) => setup.error = Some(format!("{e:#}")),
+            }
+        }
+        let mut open = true;
+        let mut save = false;
+        egui::Window::new("Connect Notion")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Notes go into a Notion page of yours, with their formatting, \
+                     pictures and marked pages. Set this up once.",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.strong("1.");
+                    ui.label("In Notion, make a connection called MarkitPDF:");
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    if ui.button("Open Notion connections ↗").clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(crate::notion::CONNECTIONS_URL));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.weak("New connection → Internal → Save → copy the secret.");
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.strong("2.");
+                    ui.label("Paste the secret here:");
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut setup.token)
+                            .password(true)
+                            .hint_text("ntn_…")
+                            .desired_width(330.0),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.strong("3.");
+                    ui.label(
+                        "Open the Notion page for your notes → ••• → Connections → MarkitPDF.",
+                    );
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.strong("4.");
+                    ui.label("Pick that page:");
+                    let can = !setup.token.trim().is_empty() && setup.looking.is_none();
+                    let label = if setup.looking.is_some() {
+                        "Looking…"
+                    } else {
+                        "Find my pages"
+                    };
+                    if ui.add_enabled(can, egui::Button::new(label)).clicked() {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let token = setup.token.clone();
+                        let link = setup.link.trim().to_string();
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let api = crate::notion::Api::new(&token);
+                            let r = match crate::notion::page_id_from(&link) {
+                                Some(id) if !link.is_empty() => api.page(&id).map(|p| vec![p]),
+                                _ => api.pages(),
+                            };
+                            let _ = tx.send(r);
+                            ctx.request_repaint();
+                        });
+                        setup.looking = Some(rx);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    let shown = setup
+                        .chosen
+                        .as_ref()
+                        .map_or("Find your pages first".to_string(), |t| {
+                            truncate(&t.title, 40)
+                        });
+                    egui::ComboBox::from_id_salt("notion-page")
+                        .width(330.0)
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for t in &setup.pages {
+                                let on = setup.chosen.as_ref().is_some_and(|c| c.id == t.id);
+                                if ui.selectable_label(on, truncate(&t.title, 50)).clicked() {
+                                    setup.chosen = Some(t.clone());
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut setup.link)
+                            .hint_text("…or paste the page's link, then Find")
+                            .desired_width(330.0),
+                    );
+                });
+                if let Some(e) = &setup.error {
+                    ui.add_space(4.0);
+                    ui.colored_label(Color32::from_rgb(220, 70, 60), e);
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let ok = !setup.token.trim().is_empty() && setup.chosen.is_some();
+                    let label = if setup.then_send {
+                        "Save and send"
+                    } else {
+                        "Save"
+                    };
+                    if ui
+                        .add_enabled(ok, egui::Button::new(egui::RichText::new(label).strong()))
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+        if save {
+            let setup = self.notion.setup.take().unwrap_or_default();
+            self.notion.config.token = setup.token.trim().to_string();
+            self.notion.config.parent = setup.chosen;
+            self.save_notion_config();
+            if setup.then_send {
+                self.send_to_notion(ctx);
+            } else {
+                self.status = Some(("Notion is set up".into(), false));
+            }
+        } else if !open {
+            self.notion.setup = None;
+        }
     }
 
     fn set_zoom(&mut self, z: f32) {
@@ -1729,6 +2022,7 @@ impl MarkitApp {
         let has_doc = self.doc.is_some();
         let mut close = false;
         let (mut do_open, mut do_save, mut do_export) = (false, false, false);
+        let (mut do_notion, mut do_notion_setup) = (false, false);
         let mut settings_changed = false;
         let area = egui::Area::new(Id::unique("wheel-menu"))
             .order(egui::Order::Foreground)
@@ -1755,7 +2049,20 @@ impl MarkitApp {
                         if ui.button("Export notes as Markdown…").clicked() {
                             do_export = true;
                         }
+                        if ui
+                            .button("Send notes to Notion")
+                            .on_hover_text(
+                                "Make a Notion page with every highlight, note, picture \
+                                 and marked page, formatted",
+                            )
+                            .clicked()
+                        {
+                            do_notion = true;
+                        }
                     });
+                    if ui.button("Notion settings…").clicked() {
+                        do_notion_setup = true;
+                    }
                     ui.separator();
                     ui.weak("Recent PDFs");
                     if self.recent.is_empty() {
@@ -1879,6 +2186,12 @@ impl MarkitApp {
         }
         if do_export {
             self.export_markdown();
+        }
+        if do_notion {
+            self.send_to_notion(ctx);
+        }
+        if do_notion_setup {
+            self.open_notion_setup(false);
         }
     }
 
@@ -2067,7 +2380,12 @@ impl eframe::App for MarkitApp {
                     );
                     if let Some(doc) = &mut self.doc {
                         let mut fmt = (self.settings.note_font.clone(), self.settings.note_size);
-                        notes_request = notes_panel(ui, doc, &mut fmt, diagram_note.as_deref());
+                        let notion = NotionButtons {
+                            sending: self.notion.sending.is_some(),
+                            has_page: self.notion.config.pages.contains_key(&doc.doc_id),
+                        };
+                        notes_request =
+                            notes_panel(ui, doc, &mut fmt, diagram_note.as_deref(), notion);
                         if fmt != (self.settings.note_font.clone(), self.settings.note_size) {
                             (self.settings.note_font, self.settings.note_size) = fmt;
                             settings_dirty = true;
@@ -2088,10 +2406,18 @@ impl eframe::App for MarkitApp {
             Some(NotesRequest::RemoveDiagram(id)) => self.remove_diagram(&id),
             Some(NotesRequest::ExportMarkdown) => self.export_markdown(),
             Some(NotesRequest::SavePdf) => self.save_pdf_with_marks(),
+            Some(NotesRequest::SendToNotion) => self.send_to_notion(&ctx),
+            Some(NotesRequest::OpenInNotion) => {
+                if let Some(url) = self.notion_url() {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
             None => {}
         }
 
         self.diagram_panel(ui);
+        self.notion_window(&ctx);
+        self.notion_progress(&ctx);
         if self.doc.is_some() {
             self.search_panel(ui);
         } else if let Some(s) = self.search.take() {
@@ -3733,11 +4059,20 @@ fn format_bar(
 
 // ----- notes panel ---------------------------------------------------------
 
+/// What the notes panel shows about Notion.
+#[derive(Clone, Copy, Default)]
+struct NotionButtons {
+    sending: bool,
+    /// This PDF has a page in Notion already.
+    has_page: bool,
+}
+
 fn notes_panel(
     ui: &mut egui::Ui,
     doc: &mut OpenDoc,
     fmt: &mut (rich::NoteFont, f32),
     diagram_open: Option<&str>,
+    notion: NotionButtons,
 ) -> Option<NotesRequest> {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -3774,6 +4109,29 @@ fn notes_panel(
                     .clicked()
                 {
                     request = Some(NotesRequest::SavePdf);
+                }
+            });
+            ui.horizontal(|ui| {
+                let label = if notion.sending {
+                    "Sending to Notion…"
+                } else {
+                    "Send to Notion"
+                };
+                let send = ui.add_enabled(
+                    !notion.sending,
+                    egui::Button::new(egui::RichText::new(format!("N  {label}")).strong()),
+                );
+                if send
+                    .on_hover_text(
+                        "Make a Notion page with every highlight, note, picture and \
+                         marked page, formatted. Sending again replaces it.",
+                    )
+                    .clicked()
+                {
+                    request = Some(NotesRequest::SendToNotion);
+                }
+                if notion.has_page && ui.button("Open in Notion ↗").clicked() {
+                    request = Some(NotesRequest::OpenInNotion);
                 }
             });
         });

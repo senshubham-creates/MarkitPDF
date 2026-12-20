@@ -177,6 +177,20 @@ a PDF keeps its notes:
 - Windows: `%APPDATA%\MarkitPDF\MarkitPDF\data\docs\`
 - macOS: `~/Library/Application Support/com.MarkitPDF.MarkitPDF/docs/`
 
+### Send notes to Notion
+
+**Send to Notion** under the notes (or on the wheel's menu) makes one Notion
+page for the PDF: highlights as coloured quotes grouped by P1 to P4, notes with
+their formatting (headings, bold, italic, underline, highlight, lists),
+screenshots and diagrams as pictures, text boxes and sticky notes, and a
+picture of every marked page. Sending again moves the old page to Notion's
+trash and makes a fresh one.
+
+The first time, a window walks you through it: make an internal connection at
+notion.so/profile/integrations, paste its secret, add the connection to the
+Notion page your notes should go in (••• → Connections), and pick that page.
+The secret is kept in `notion.json` in the app's data folder.
+
 ## Build from source
 
 1. Install Rust from <https://rustup.rs> (1.92 or newer). On Windows also
@@ -232,10 +246,9 @@ first version. They are planned in phases:
    per-document saving, recent documents switcher, Markdown export, Windows
    and macOS builds.
 2. **Next:** search in the PDF, a sidebar with page thumbnails and an
-   outline, area (box) highlights, tags on notes, Notion export (Markdown,
-   CSV and JSON like the web app), and remembering the zoom level. (Text
-   boxes, underline, pen, sticky notes, undo and saving a marked PDF copy are
-   now done.)
+   outline, area (box) highlights, tags on notes, and remembering the zoom
+   level. (Text boxes, underline, pen, sticky notes, undo, saving a marked
+   PDF copy and Send to Notion are now done.)
 3. **Later:** themes (light, dark, sepia, high contrast), sync between
    computers (the web app used Firebase sign-in and Postgres; a desktop app
    can sync through a small service or a shared folder), and opening PDFs

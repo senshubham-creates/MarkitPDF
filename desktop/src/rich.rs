@@ -5,8 +5,9 @@
 //! - `• ` or `- ` starts a bullet, `1. ` a numbered item (Enter continues the list).
 //! - `**bold**`, `*italic*`, `++underline++`, `==highlight==`.
 //!
-//! The note box draws the text styled (the marks themselves are shown small
-//! and faint), and the toolbar above it adds or removes the marks.
+//! The note box draws the text styled. The marks themselves stay in the text
+//! (so notes are still Markdown) but are drawn invisible and almost no width,
+//! so you only see the formatting; the toolbar above adds or removes them.
 
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke,
@@ -459,6 +460,9 @@ impl Block {
 /// Inline marks, in the order they are looked for.
 const MARKS: [&str; 4] = ["**", "++", "==", "*"];
 
+/// Text size of the invisible marks while editing.
+const HIDDEN_SIZE: f32 = 1.0;
+
 /// The colours a note is drawn with.
 pub struct Look {
     pub font: NoteFont,
@@ -490,9 +494,11 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
         } else {
             look.text
         };
-        let faint = |sz: f32| TextFormat {
-            font_id: FontId::new(sz, look.font.family(false)),
-            color: look.faint,
+        // Marks being edited: kept in the text (the cursor steps over
+        // them) but invisible and next to no width.
+        let hidden = TextFormat {
+            font_id: FontId::new(HIDDEN_SIZE, look.font.family(false)),
+            color: Color32::TRANSPARENT,
             line_height: Some(lh),
             ..Default::default()
         };
@@ -500,7 +506,7 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
         // Heading marks.
         if plen > 0 && !look.hide_marks {
             let s: String = chars[..plen].iter().collect();
-            job.append(&s, 0.0, faint(size * 0.7));
+            job.append(&s, 0.0, hidden.clone());
         }
         let mut i = plen;
         // List marks.
@@ -574,7 +580,7 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
             if let Some(m) = mark {
                 flush(&mut run, &mut job, bold, italic, under, hl);
                 if !look.hide_marks {
-                    job.append(m, 0.0, faint(size * 0.75));
+                    job.append(m, 0.0, hidden.clone());
                 }
                 match m {
                     "**" => bold = !bold,
@@ -603,6 +609,88 @@ pub fn layout(text: &str, look: &Look) -> LayoutJob {
         }
     }
     job
+}
+
+/// A run of text with one formatting, for exporting a line elsewhere.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Span {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub highlight: bool,
+}
+
+/// One line of a note, taken apart: its paragraph style, its list kind
+/// (with the number of a numbered item) and its formatted runs, without marks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub block: Block,
+    pub list: Option<(List, u32)>,
+    pub spans: Vec<Span>,
+}
+
+/// Splits a note into lines with their formatting (the same reading of the
+/// marks as the note box uses).
+pub fn parse(text: &str) -> Vec<Line> {
+    text.split('\n')
+        .map(|line| {
+            let (block, plen) = Block::of_line(line);
+            let chars: Vec<char> = line.chars().collect();
+            let mut i = plen;
+            let rest: String = chars[i..].iter().collect();
+            let mut list = None;
+            if rest.starts_with("• ") {
+                list = Some((List::Dot, 0));
+                i += 2;
+            } else if rest.starts_with("- ") {
+                list = Some((List::Dash, 0));
+                i += 2;
+            } else if let Some(k) = numbered(&rest) {
+                let n = rest[..rest.find('.').unwrap_or(0)].parse().unwrap_or(1);
+                list = Some((List::Number, n));
+                i += k;
+            }
+            let mut spans: Vec<Span> = Vec::new();
+            let mut cur = Span::default();
+            while i < chars.len() {
+                let here: String = chars[i..].iter().take(2).collect();
+                let mark = MARKS
+                    .iter()
+                    .find(|m| here.starts_with(**m))
+                    .copied()
+                    .filter(|m| {
+                        *m != "*"
+                            || chars.get(i + 1).is_some_and(|c| !c.is_whitespace())
+                            || cur.italic
+                    });
+                if let Some(m) = mark {
+                    let mut next = Span {
+                        text: String::new(),
+                        ..cur.clone()
+                    };
+                    match m {
+                        "**" => next.bold = !next.bold,
+                        "++" => next.underline = !next.underline,
+                        "==" => next.highlight = !next.highlight,
+                        _ => next.italic = !next.italic,
+                    }
+                    if !cur.text.is_empty() {
+                        spans.push(cur);
+                    }
+                    cur = next;
+                    i += m.chars().count();
+                } else {
+                    cur.text.push(chars[i]);
+                    i += 1;
+                }
+            }
+            if !cur.text.is_empty() {
+                spans.push(cur);
+            }
+            Line { block, list, spans }
+        })
+        .collect()
 }
 
 /// Length in chars of a "12. " mark at the start, if there is one.
