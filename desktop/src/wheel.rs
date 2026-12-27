@@ -788,7 +788,17 @@ pub fn show(
     let start = state
         .center
         .unwrap_or(bounds.min + Vec2::splat(reach(true, false) + 24.0));
-    let mut center = clamp_center(start, wheel_r, bounds);
+    // On a phone the open wheel is wider than the screen. Its buttons are all
+    // on the left, so it is the right side that may stick out.
+    let keep_in = |at: Pos2| {
+        let mut c = clamp_center(at, wheel_r, bounds);
+        if crate::phone::is_phone() {
+            let left = bounds.min.x + wheel_r;
+            c.x = c.x.max(left.min(bounds.max.x - RING_R));
+        }
+        c
+    };
+    let mut center = keep_in(start);
     let mut changed = state.center != Some(center) && state.center.is_some();
 
     // Only claim the pointer while it is over the wheel, so the square
@@ -856,7 +866,7 @@ pub fn show(
                 }
                 ctx.set_cursor_icon(CursorIcon::Grabbing);
             } else {
-                center = clamp_center(center + resp.drag_delta(), wheel_r, bounds);
+                center = keep_in(center + resp.drag_delta());
                 changed = true;
                 ctx.set_cursor_icon(CursorIcon::Grabbing);
             }

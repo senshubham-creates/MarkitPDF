@@ -211,10 +211,11 @@ impl Home {
                                     .corner_radius(CornerRadius::same(10))
                                     .inner_margin(Margin::symmetric(12, 5))
                                     .show(ui, |ui| {
-                                        ui.weak(
+                                        ui.weak(crate::phone::say(
                                             "Drop a PDF anywhere on this window  ·  ⌘/Ctrl O open  \
                                      ·  Right-click a page for the tool wheel",
-                                        );
+                                            "Hold a finger on a page for the tool wheel",
+                                        ));
                                     });
                             });
                             ui.add_space(14.0);
@@ -229,7 +230,7 @@ impl Home {
         pane(dark, 28).show(ui, |ui| {
             ui.set_width(ui.available_width());
             glass::sheen(ui.painter(), ui.max_rect().expand(28.0), glass::radius() as f32, dark);
-            ui.horizontal_top(|ui| {
+            beside_or_below(ui, |ui| {
                 // The page you were on, a little tilted, like the app icon.
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(230.0, 300.0), Sense::hover());
                 self.paint_page(ui, rect, dark);
@@ -379,9 +380,14 @@ impl Home {
     fn lists(&self, ui: &mut egui::Ui, dark: bool, action: &mut Option<HomeAction>) {
         let others = &self.docs[1..];
         let gap = 18.0;
-        let col = (ui.available_width() - gap) / 2.0;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
+        let narrow = crate::phone::narrow(ui.available_width());
+        let col = if narrow {
+            ui.available_width()
+        } else {
+            (ui.available_width() - gap) / 2.0
+        };
+        beside_or_below(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(gap);
             ui.allocate_ui_with_layout(
                 Vec2::new(col, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -645,11 +651,26 @@ fn doc_row(ui: &mut egui::Ui, d: &DocSummary, dark: bool) -> egui::Response {
     resp.on_hover_text(d.recent.path.display().to_string())
 }
 
+/// Side by side, or one under the other on an upright phone.
+fn beside_or_below(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    if crate::phone::narrow(ui.available_width()) {
+        ui.vertical(add);
+    } else {
+        ui.horizontal_top(add);
+    }
+}
+
 fn drop_row(ui: &mut egui::Ui, dark: bool) -> egui::Response {
     let resp = row(ui, dark, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
-            ui.label(RichText::new("        Drop a PDF here, or click to choose one").size(13.0));
+            ui.label(
+                RichText::new(crate::phone::say(
+                    "        Drop a PDF here, or click to choose one",
+                    "        Tap to choose a PDF",
+                ))
+                .size(13.0),
+            );
             ui.add_space(4.0);
         });
     });

@@ -1,7 +1,10 @@
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod app;
 pub mod composite;
 pub mod diagram;
 pub mod export_pdf;
+pub mod files;
 pub mod glass;
 pub mod haptics;
 pub mod home;
@@ -10,9 +13,11 @@ pub mod inkhome;
 pub mod model;
 pub mod notion;
 pub mod pdf;
+pub mod phone;
 pub mod rich;
 pub mod selection;
 pub mod stickers;
 pub mod store;
 pub mod web;
+pub mod webpanel;
 pub mod wheel;

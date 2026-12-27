@@ -1,9 +1,9 @@
-# MarkitPDF for Windows and macOS (Rust)
+# MarkitPDF for Windows, macOS and Android (Rust)
 
 MarkitPDF is a desktop app for reading PDFs, highlighting what matters by
 priority (P1 to P4), and keeping a note with each highlight. This folder is a
-native rewrite of the web app in Rust. It runs on Windows and macOS with no
-browser, server or account.
+native rewrite of the web app in Rust. It runs on Windows, macOS and Android
+with no browser, server or account.
 
 ## Download and run
 
@@ -15,6 +15,7 @@ run on the repository's Actions tab and download the file for your computer:
 | Windows 10/11 | `MarkitPDF-windows-x64` | Unzip, then double-click `MarkitPDF.exe`. Keep `pdfium.dll` and the `drawio` folder next to it. |
 | Mac with Apple silicon (M1 and later) | `MarkitPDF-macos-apple-silicon` | Unzip, then drag `MarkitPDF.app` to Applications. |
 | Mac with Intel | `MarkitPDF-macos-intel` | Same as above. |
+| Android 9 or later | `MarkitPDF-android` | Unzip, open `MarkitPDF-android.apk` on the phone and allow your browser or file app to install unknown apps. |
 
 The builds are not signed yet. Windows SmartScreen may say "Windows protected
 your PC": click **More info**, then **Run anyway**. On a Mac, the first time,
@@ -191,6 +192,27 @@ notion.so/profile/integrations, paste its secret, add the connection to the
 Notion page your notes should go in (••• → Connections), and pick that page.
 The secret is kept in `notion.json` in the app's data folder.
 
+## On an Android phone
+
+It is the same app, built from the same code, with the same tools, themes and
+start screens. What differs is how fingers use it:
+
+- Drag along the lines to mark text, drag up or down to scroll, and pinch to
+  zoom. Dragging over text marks whole words.
+- Hold a finger still to open the wheel there. It folds away again once you
+  pick a tool or a colour, so that it doesn't cover the page.
+- On a narrow screen the notes sit under the page, and draw.io and Google take
+  the whole screen. The Back button closes what is open.
+- Open a PDF from the app, or from another app with **Open with** or
+  **Share**. MarkitPDF keeps its own copy of the PDFs in Recent, because phones
+  take back access to the original.
+- Notes stay on the phone. Android's own backup includes them, but not the
+  Notion secret.
+
+To keep the download small, draw.io isn't packed in: the first diagram needs the
+internet, and its files then stay on the phone. It also needs an up-to-date
+Android System WebView, which Play Store updates.
+
 ## Build from source
 
 1. Install Rust from <https://rustup.rs> (1.92 or newer). On Windows also
@@ -208,6 +230,24 @@ The secret is kept in `notion.json` in the app's data folder.
 
 On Linux, also install `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` and
 `libxkbcommon-dev` first. Diagrams need X11 there (not Wayland).
+
+### Android
+
+With the Android SDK (`ANDROID_HOME`), its NDK 28.2.13676358, JDK 17 or newer
+and Gradle 8.13 or newer:
+
+```sh
+scripts/build-android.sh          # dist/MarkitPDF-android.apk, for phones
+scripts/build-android.sh x86_64   # the same, for the emulator
+```
+
+A phone only updates an app signed with the same key, so builds to hand out
+need `MARKITPDF_KEYSTORE`, `MARKITPDF_KEYSTORE_PASSWORD` and a rising
+`MARKITPDF_BUILD` number; others are signed with this computer's debug key.
+The key is not in the repository.
+
+To see the phone layout on a computer, run
+`MARKITPDF_PHONE=412x915 cargo run`; the mouse then works like one finger.
 
 ## How it's built
 

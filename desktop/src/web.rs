@@ -8,13 +8,18 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+#[cfg(not(target_os = "android"))]
+use anyhow::Context as _;
+use anyhow::Result;
+
+use crate::webpanel::WebPanel;
 
 /// The id of the search panel's embedded view in egui.
 pub fn view_id() -> eframe::egui::Id {
     eframe::egui::Id::unique("markitpdf-search-view")
 }
 
+#[cfg(not(target_os = "android"))]
 const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) \
 AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
 
@@ -68,7 +73,23 @@ pub fn claude_app_url(q: &str) -> String {
     }
 }
 
+/// Asks Claude about `q`. Android opens the Claude app when it is there
+/// (it takes claude.ai links) and the browser otherwise.
+#[cfg(target_os = "android")]
+pub fn ask_claude(q: &str) -> Result<&'static str> {
+    crate::android::open_url(&claude_url(q));
+    Ok("the Claude app or your browser")
+}
+
+/// Opens `url` in the default browser (or the app that owns it).
+#[cfg(target_os = "android")]
+pub fn open_in_browser(url: &str) -> Result<()> {
+    crate::android::open_url(url);
+    Ok(())
+}
+
 /// Whether something (the Claude desktop app) opens `claude://` links.
+#[cfg(not(target_os = "android"))]
 fn claude_app_installed() -> bool {
     use std::process::{Command, Stdio};
     let quiet = |mut c: Command| {
@@ -104,6 +125,7 @@ fn claude_app_installed() -> bool {
 
 /// Asks Claude about `q`: in the Claude desktop app when it is installed,
 /// otherwise in the browser. Returns where it went.
+#[cfg(not(target_os = "android"))]
 pub fn ask_claude(q: &str) -> Result<&'static str> {
     if claude_app_installed() && open_in_browser(&claude_app_url(q)).is_ok() {
         return Ok("the Claude app");
@@ -113,6 +135,7 @@ pub fn ask_claude(q: &str) -> Result<&'static str> {
 }
 
 /// Opens `url` in the default browser (or the app that owns its scheme).
+#[cfg(not(target_os = "android"))]
 pub fn open_in_browser(url: &str) -> Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
@@ -133,22 +156,30 @@ pub fn open_in_browser(url: &str) -> Result<()> {
 
 /// Google in a web view, for the search panel.
 pub struct Search {
-    webview: wry::WebView,
-    _context: wry::WebContext,
+    panel: WebPanel,
     /// What the box at the top of the panel says.
     pub query: String,
-    placed: Option<wry::Rect>,
-    settle: u32,
 }
 
 impl Search {
+    /// Android: one of the system's web views, laid over the app.
+    #[cfg(target_os = "android")]
+    pub fn open<W>(_window: &W, _data_dir: &Path, q: &str) -> Result<Self> {
+        Ok(Search {
+            // Its own browser name already is a phone's.
+            panel: WebPanel::open("search", &google_url(q), "", "", false),
+            query: q.to_string(),
+        })
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub fn open(
         window: &impl wry::raw_window_handle::HasWindowHandle,
         data_dir: &Path,
         q: &str,
     ) -> Result<Self> {
-        crate::diagram::check_window(window)?;
-        crate::diagram::platform_init()?;
+        crate::webpanel::check_window(window)?;
+        crate::webpanel::platform_init()?;
         let mut context = wry::WebContext::new(Some(data_dir.to_path_buf()));
         let webview = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_url(google_url(q))
@@ -166,80 +197,37 @@ impl Search {
             .build_as_child(window)
             .context("could not start the search panel")?;
         Ok(Search {
-            webview,
-            _context: context,
+            panel: WebPanel::new(webview, context),
             query: q.to_string(),
-            placed: None,
-            settle: 0,
         })
     }
 
     /// Searches for `q`.
     pub fn search(&mut self, q: &str) {
         self.query = q.to_string();
-        let _ = self.webview.load_url(&google_url(q));
+        self.panel.load_url(&google_url(q));
     }
 
     /// The page shown now (to open it in the browser).
     pub fn url(&self) -> String {
-        self.webview
-            .url()
-            .unwrap_or_else(|_| google_url(&self.query))
+        self.panel.url().unwrap_or_else(|| google_url(&self.query))
     }
 
     pub fn back(&self) {
-        let _ = self.webview.evaluate_script("history.back()");
+        self.panel.run_script("history.back()");
     }
 
     pub fn pump(&self) {
-        crate::diagram::platform_pump();
+        crate::webpanel::platform_pump();
     }
 
     /// Puts the view at `rect` (in egui points), or hides it.
     pub fn place(&mut self, rect: Option<eframe::egui::Rect>, pixels_per_point: f32) {
-        match rect {
-            Some(r) if r.width() >= 1.0 && r.height() >= 1.0 => {
-                let ppp = pixels_per_point as f64;
-                let bounds = wry::Rect {
-                    position: wry::dpi::PhysicalPosition::new(
-                        (r.min.x as f64 * ppp).round() as i32,
-                        (r.min.y as f64 * ppp).round() as i32,
-                    )
-                    .into(),
-                    size: wry::dpi::PhysicalSize::new(
-                        (r.width() as f64 * ppp).round() as u32,
-                        (r.height() as f64 * ppp).round() as u32,
-                    )
-                    .into(),
-                };
-                let same = self.placed.is_some_and(|p| {
-                    p.position.to_physical::<i32>(1.0) == bounds.position.to_physical::<i32>(1.0)
-                        && p.size.to_physical::<u32>(1.0) == bounds.size.to_physical::<u32>(1.0)
-                });
-                if !same && cfg!(target_os = "linux") {
-                    self.settle = 30;
-                }
-                let again = self.settle > 0;
-                self.settle = self.settle.saturating_sub(1);
-                if !same || again {
-                    let _ = self.webview.set_bounds(bounds);
-                    if self.placed.is_none() {
-                        let _ = self.webview.set_visible(true);
-                    }
-                    self.placed = Some(bounds);
-                }
-            }
-            _ => {
-                if self.placed.take().is_some() {
-                    let _ = self.webview.set_visible(false);
-                }
-            }
-        }
+        self.panel.place(rect, pixels_per_point, false);
     }
 
     pub fn close(self) {
-        let _ = self.webview.set_visible(false);
-        let _ = self.webview.focus_parent();
+        self.panel.close();
     }
 }
 

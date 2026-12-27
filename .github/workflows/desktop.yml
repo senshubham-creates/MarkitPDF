@@ -1,5 +1,5 @@
 # Builds and tests the Rust desktop app (desktop/) on Windows, macOS and Linux,
-# and uploads ready-to-run downloads for Windows and macOS.
+# and uploads ready-to-run downloads for Windows, macOS and Android.
 name: Desktop app
 
 on:
@@ -131,4 +131,56 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: desktop/dist/${{ matrix.artifact }}
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    env:
+      NDK: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+          key: aarch64-linux-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Android NDK
+        run: |
+          # Not "yes |": yes fails once nobody reads it, and so would the step.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-35" < <(yes 2>/dev/null) > /dev/null
+
+      # Signed with our key when the repository has it as secrets; otherwise
+      # with a throwaway one, which phones won't take as an update.
+      - name: Build the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export MARKITPDF_BUILD=$((1000 + GITHUB_RUN_NUMBER))
+          if [[ -n "$KEYSTORE_BASE64" ]]; then
+            base64 -d <<<"$KEYSTORE_BASE64" > "$RUNNER_TEMP/markitpdf.keystore"
+            export MARKITPDF_KEYSTORE="$RUNNER_TEMP/markitpdf.keystore"
+            export MARKITPDF_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          fi
+          scripts/build-android.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarkitPDF-android
+          path: desktop/dist/MarkitPDF-android.apk
           if-no-files-found: error
