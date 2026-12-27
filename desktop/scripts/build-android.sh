@@ -17,6 +17,9 @@ TAG="${PDFIUM_TAG:-chromium/8206}"
 MIN_SDK=28
 NDK="$ANDROID_HOME/ndk/28.2.13676358"
 BIN=$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)
+# Slower to build, but smaller to download.
+export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
 [[ $# -gt 0 ]] || set -- arm64-v8a
 
 LIBS=android/app/src/main/jniLibs
@@ -51,6 +54,10 @@ done
 mkdir -p android/app/build/drawio-assets
 rm -rf android/app/build/drawio-assets/drawio
 cp -R drawio android/app/build/drawio-assets/drawio
+# Smaller to download: without the viewer for web pages and the languages the
+# app never asks for (it opens draw.io with lang=en).
+rm -f android/app/build/drawio-assets/drawio/js/viewer*.min.js
+find android/app/build/drawio-assets/drawio/resources -name 'dia_*.txt' ! -name 'dia_en.txt' -delete
 
 gradle --console=plain -p android :app:assembleRelease
 mkdir -p dist
