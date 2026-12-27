@@ -14,8 +14,14 @@ import android.widget.FrameLayout;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
@@ -23,11 +29,21 @@ import java.util.Map;
 
 /**
  * The web views over the app: draw.io ("drawio") and Google ("search").
- * draw.io runs offline from files inside the APK, and nothing else loads in
+ * draw.io would be most of the APK, so its files are downloaded as it first
+ * asks for them and kept, after which it runs offline. Nothing else loads in
  * its view.
  */
 final class WebPanels {
     private static final String DRAWIO_HOST = "drawio.localhost";
+    /** draw.io v33.0.3, by commit: these files can never change. */
+    private static final String DRAWIO_COMMIT = "a8eacfb7a481caaafceef5ab7dd7453d12bb1c50";
+    private static final String DRAWIO_FILES =
+            "https://raw.githubusercontent.com/jgraph/drawio/" + DRAWIO_COMMIT
+                    + "/src/main/webapp/";
+    private static final String DRAWIO_OFFLINE =
+            "<p style=\"font:18px sans-serif;text-align:center;margin:40% 10%\">"
+                    + "Diagrams need the internet the first time.<br><br>"
+                    + "Connect, press Done and open the diagram again.</p>";
 
     private final MainActivity activity;
     private final FrameLayout overlay;
@@ -173,16 +189,60 @@ final class WebPanels {
             if (DRAWIO_HOST.equals(url.getHost()) && path != null && !path.contains("..")) {
                 String file = path.equals("/") ? "index.html" : path.substring(1);
                 try {
-                    InputStream in = activity.getAssets().open("drawio/" + file);
+                    InputStream in = new FileInputStream(drawioFile(file));
                     if (file.equals("index.html")) {
                         in = withScript(in);
                     }
                     return answer(200, "OK", mime(file), in);
                 } catch (IOException e) {
-                    // Not one of draw.io's files.
+                    // Offline, or not one of draw.io's files.
+                    if (file.equals("index.html")) {
+                        return answer(200, "OK", "text/html", new ByteArrayInputStream(
+                                DRAWIO_OFFLINE.getBytes(StandardCharsets.UTF_8)));
+                    }
                 }
             }
             return answer(404, "Not Found", "text/plain", new ByteArrayInputStream(new byte[0]));
+        }
+
+        /** One of draw.io's files, downloaded unless it already was. */
+        private File drawioFile(String file) throws IOException {
+            File root = new File(activity.getNoBackupFilesDir(), "drawio-" + DRAWIO_COMMIT);
+            File kept = new File(root, file);
+            if (kept.isFile()) {
+                return kept;
+            }
+            HttpURLConnection from = (HttpURLConnection)
+                    new URL(DRAWIO_FILES + Uri.encode(file, "/")).openConnection();
+            from.setConnectTimeout(15000);
+            from.setReadTimeout(30000);
+            File part = null;
+            try {
+                if (from.getResponseCode() != 200) {
+                    throw new IOException("HTTP " + from.getResponseCode() + " for " + file);
+                }
+                File folder = kept.getParentFile();
+                folder.mkdirs();
+                part = File.createTempFile("part", null, folder);
+                try (InputStream in = from.getInputStream();
+                        OutputStream out = new FileOutputStream(part)) {
+                    byte[] buffer = new byte[65536];
+                    int n;
+                    while ((n = in.read(buffer)) > 0) {
+                        out.write(buffer, 0, n);
+                    }
+                }
+                // Only whole files get their name.
+                if (!part.renameTo(kept)) {
+                    throw new IOException("can't keep " + file);
+                }
+                return kept;
+            } finally {
+                from.disconnect();
+                if (part != null) {
+                    part.delete();
+                }
+            }
         }
 
         /** The page with the bridge to the app before its own scripts. */
@@ -197,7 +257,12 @@ final class WebPanels {
             }
             String html = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
             int head = html.toLowerCase(Locale.ROOT).indexOf("<head>") + "<head>".length();
-            html = html.substring(0, head) + "<script>" + script + "</script>"
+            // The editor itself didn't arrive: say why instead of staying blank.
+            String check = "addEventListener('error',function(e){var s=e.target&&e.target.src;"
+                    + "if(s&&/app\\.min\\.js/.test(s))document.body.innerHTML='"
+                    + DRAWIO_OFFLINE + "'},true);";
+            html = html.substring(0, head) + "<script>" + check + "</script><script>"
+                    + script + "</script>"
                     + html.substring(head);
             return new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8));
         }

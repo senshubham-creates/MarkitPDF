@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Google search, Send to Notion. -->
+    <!-- Google search, Send to Notion, getting draw.io the first time. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

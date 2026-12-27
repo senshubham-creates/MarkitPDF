@@ -50,15 +50,6 @@ for abi in "$@"; do
   cp "$got/lib/libpdfium.so" "$LIBS/$abi/"
 done
 
-[[ -f drawio/index.html ]] || scripts/fetch-drawio.sh
-mkdir -p android/app/build/drawio-assets
-rm -rf android/app/build/drawio-assets/drawio
-cp -R drawio android/app/build/drawio-assets/drawio
-# Smaller to download: without the viewer for web pages and the languages the
-# app never asks for (it opens draw.io with lang=en).
-rm -f android/app/build/drawio-assets/drawio/js/viewer*.min.js
-find android/app/build/drawio-assets/drawio/resources -name 'dia_*.txt' ! -name 'dia_en.txt' -delete
-
 gradle --console=plain -p android :app:assembleRelease
 mkdir -p dist
 cp android/app/build/outputs/apk/release/app-release.apk dist/MarkitPDF-android.apk

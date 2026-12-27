@@ -209,7 +209,9 @@ start screens. What differs is how fingers use it:
 - Notes stay on the phone. Android's own backup includes them, but not the
   Notion secret.
 
-draw.io needs an up-to-date Android System WebView, which Play Store updates.
+To keep the download small, draw.io isn't packed in: the first diagram needs the
+internet, and its files then stay on the phone. It also needs an up-to-date
+Android System WebView, which Play Store updates.
 
 ## Build from source
 

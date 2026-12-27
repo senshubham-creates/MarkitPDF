@@ -50,9 +50,6 @@ android {
         dex.useLegacyPackaging = true
     }
 
-    // draw.io, as scripts/fetch-drawio.sh downloads it.
-    sourceSets["main"].assets.srcDir("build/drawio-assets")
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
