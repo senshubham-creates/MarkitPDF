@@ -16,13 +16,16 @@
 //! The protocol parts are plain functions, tested below. [`Editor`] owns the
 //! web view.
 
-use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::Result;
+#[cfg(not(target_os = "android"))]
+use anyhow::{Context as _, anyhow};
 use base64::Engine as _;
 use serde_json::{Value, json};
+
+use crate::webpanel::WebPanel;
 
 /// The id of the panel's embedded view in egui.
 pub fn view_id() -> eframe::egui::Id {
@@ -63,7 +66,10 @@ fn candidate_dirs() -> Vec<PathBuf> {
 /// The address of the editor page. `dark` follows the app's look.
 pub fn editor_url(dark: bool) -> String {
     // Windows' WebView2 serves custom schemes as http://<scheme>.localhost.
-    let base = if cfg!(windows) {
+    // Android's WebView only treats real https addresses as a full web page.
+    let base = if cfg!(target_os = "android") {
+        format!("https://{SCHEME}.localhost")
+    } else if cfg!(windows) {
         format!("http://{SCHEME}.localhost")
     } else {
         format!("{SCHEME}://localhost")
@@ -219,7 +225,9 @@ pub fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-fn respond(root: &Path, path: &str) -> wry::http::Response<Cow<'static, [u8]>> {
+#[cfg(not(target_os = "android"))]
+fn respond(root: &Path, path: &str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    use std::borrow::Cow;
     let found = resolve(root, path).and_then(|f| std::fs::read(&f).ok().map(|b| (f, b)));
     let builder = wry::http::Response::builder().header("Access-Control-Allow-Origin", "*");
     let res = match found {
@@ -245,25 +253,20 @@ pub enum Stage {
 
 /// draw.io in a web view, for one note.
 pub struct Editor {
-    webview: wry::WebView,
-    // Kept alive as long as the web view (its data folder).
-    _context: wry::WebContext,
+    panel: WebPanel,
     rx: mpsc::Receiver<String>,
     pub doc_id: String,
     pub note_id: String,
     /// The diagram to open when draw.io is ready.
     xml: String,
     pub stage: Stage,
-    /// Where the view was last put, in physical pixels.
-    placed: Option<wry::Rect>,
-    /// Frames left to set the same bounds again (Linux, see `place`).
-    settle: u32,
 }
 
 impl Editor {
     /// Opens draw.io in `window` for the note `note_id`, with its diagram
     /// `xml` (empty for a new one). The view starts hidden until the panel
     /// places it.
+    #[cfg(not(target_os = "android"))]
     pub fn open(
         window: &impl wry::raw_window_handle::HasWindowHandle,
         data_dir: &Path,
@@ -276,8 +279,8 @@ impl Editor {
         let root = drawio_dir().ok_or_else(|| {
             anyhow!("the draw.io files are missing (run scripts/fetch-drawio.sh)")
         })?;
-        check_window(window)?;
-        platform_init()?;
+        crate::webpanel::check_window(window)?;
+        crate::webpanel::platform_init()?;
         let (tx, rx) = mpsc::channel::<String>();
         let mut context = wry::WebContext::new(Some(data_dir.to_path_buf()));
         let bg = if dark {
@@ -317,22 +320,45 @@ impl Editor {
             .build_as_child(window)
             .context("could not start the diagram editor")?;
         Ok(Editor {
-            webview,
-            _context: context,
+            panel: WebPanel::new(webview, context),
             rx,
             doc_id: doc_id.to_string(),
             note_id: note_id.to_string(),
             xml: xml.to_string(),
             stage: Stage::Loading,
-            placed: None,
-            settle: 0,
+        })
+    }
+
+    /// Opens draw.io for the note `note_id` in one of Android's own web
+    /// views, laid over the app. The Java side serves the draw.io files from
+    /// inside the APK and adds `diagram_bridge.js` to the page.
+    #[cfg(target_os = "android")]
+    pub fn open<W>(
+        _window: &W,
+        _data_dir: &Path,
+        doc_id: &str,
+        note_id: &str,
+        xml: &str,
+        dark: bool,
+        _repaint: eframe::egui::Context,
+    ) -> Result<Self> {
+        let (tx, rx) = mpsc::channel::<String>();
+        crate::android::on_page_message(tx);
+        let url = editor_url(dark);
+        Ok(Editor {
+            panel: WebPanel::open("drawio", &url, "", include_str!("diagram_bridge.js"), dark),
+            rx,
+            doc_id: doc_id.to_string(),
+            note_id: note_id.to_string(),
+            xml: xml.to_string(),
+            stage: Stage::Loading,
         })
     }
 
     /// The messages that came in since the last call. Answers `init` with
     /// the diagram by itself.
     pub fn poll(&mut self) -> Vec<FromDrawio> {
-        platform_pump();
+        crate::webpanel::platform_pump();
         let mut out = Vec::new();
         while let Ok(msg) = self.rx.try_recv() {
             let Some(ev) = parse_event(&msg) else {
@@ -351,7 +377,7 @@ impl Editor {
     }
 
     fn send(&self, msg: &str) {
-        let _ = self.webview.evaluate_script(&deliver_script(msg));
+        self.panel.run_script(&deliver_script(msg));
     }
 
     /// Asks for the picture and closes when it arrives.
@@ -377,94 +403,14 @@ impl Editor {
 
     /// Puts the view at `rect` (in egui points), or hides it.
     pub fn place(&mut self, rect: Option<eframe::egui::Rect>, pixels_per_point: f32) {
-        match rect {
-            Some(r) if r.width() >= 1.0 && r.height() >= 1.0 => {
-                let ppp = pixels_per_point as f64;
-                let bounds = wry::Rect {
-                    position: wry::dpi::PhysicalPosition::new(
-                        (r.min.x as f64 * ppp).round() as i32,
-                        (r.min.y as f64 * ppp).round() as i32,
-                    )
-                    .into(),
-                    size: wry::dpi::PhysicalSize::new(
-                        (r.width() as f64 * ppp).round() as u32,
-                        (r.height() as f64 * ppp).round() as u32,
-                    )
-                    .into(),
-                };
-                let same = self.placed.is_some_and(|p| {
-                    p.position.to_physical::<i32>(1.0) == bounds.position.to_physical::<i32>(1.0)
-                        && p.size.to_physical::<u32>(1.0) == bounds.size.to_physical::<u32>(1.0)
-                });
-                // WebKitGTK only takes a new size once GTK has run, so on
-                // Linux the bounds are set again for a few frames.
-                if !same && cfg!(target_os = "linux") {
-                    self.settle = 30;
-                }
-                let again = self.settle > 0;
-                self.settle = self.settle.saturating_sub(1);
-                if !same || again {
-                    let _ = self.webview.set_bounds(bounds);
-                    if self.placed.is_none() {
-                        let _ = self.webview.set_visible(true);
-                        let _ = self.webview.focus();
-                    }
-                    self.placed = Some(bounds);
-                }
-            }
-            _ => {
-                if self.placed.take().is_some() {
-                    let _ = self.webview.set_visible(false);
-                }
-            }
-        }
+        self.panel.place(rect, pixels_per_point, true);
     }
 
     /// Gives the keyboard back to the app's window.
     pub fn release_focus(&self) {
-        let _ = self.webview.set_visible(false);
-        let _ = self.webview.focus_parent();
+        self.panel.close();
     }
 }
-
-/// Child web views need a real window: on Linux only X11 (not Wayland).
-pub(crate) fn check_window(window: &impl wry::raw_window_handle::HasWindowHandle) -> Result<()> {
-    use wry::raw_window_handle::RawWindowHandle;
-    let handle = window
-        .window_handle()
-        .map_err(|e| anyhow!("no window for the diagram editor ({e})"))?;
-    match handle.as_raw() {
-        RawWindowHandle::Wayland(_) => Err(anyhow!(
-            "diagrams need X11 on Linux (start with WAYLAND_DISPLAY unset)"
-        )),
-        _ => Ok(()),
-    }
-}
-
-/// WebKitGTK needs GTK started on this thread (Linux only).
-#[cfg(target_os = "linux")]
-pub(crate) fn platform_init() -> Result<()> {
-    if !gtk::is_initialized_main_thread() {
-        gtk::init().map_err(|e| anyhow!("could not start GTK for the diagram editor ({e})"))?;
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn platform_init() -> Result<()> {
-    Ok(())
-}
-
-/// Lets WebKitGTK run its events (Linux only; elsewhere the system does it).
-#[cfg(target_os = "linux")]
-pub(crate) fn platform_pump() {
-    while gtk::events_pending() {
-        gtk::main_iteration_do(false);
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn platform_pump() {}
 
 #[cfg(test)]
 mod tests {

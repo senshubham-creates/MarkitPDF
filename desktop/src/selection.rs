@@ -53,6 +53,23 @@ pub fn range(a: usize, b: usize) -> (usize, usize) {
     (a.min(b), a.max(b) + 1)
 }
 
+/// `start..end` widened so that no word is cut at either end.
+pub fn whole_words(chars: &[CharBox], start: usize, end: usize) -> (usize, usize) {
+    let in_word = |i: usize| {
+        chars
+            .get(i)
+            .is_some_and(|c| c.ch.is_alphanumeric() || matches!(c.ch, '\'' | '’' | '-' | '_'))
+    };
+    let (mut s, mut e) = (start, end.min(chars.len()));
+    while s > 0 && in_word(s) && in_word(s - 1) {
+        s -= 1;
+    }
+    while e > 0 && in_word(e - 1) && in_word(e) {
+        e += 1;
+    }
+    (s, e)
+}
+
 /// Text of the characters in `start..end`.
 pub fn text_for_range(chars: &[CharBox], start: usize, end: usize) -> String {
     let end = end.min(chars.len());
@@ -125,6 +142,20 @@ mod tests {
             mk('c', 0.0, 30.0),
             mk('d', 10.0, 30.0),
         ]
+    }
+
+    #[test]
+    fn widens_to_whole_words() {
+        let c: Vec<CharBox> = "The cell's cycle, twice"
+            .chars()
+            .map(|ch| CharBox { ch, rect: None })
+            .collect();
+        // From inside "cell's" to inside "cycle".
+        assert_eq!(whole_words(&c, 6, 13), (4, 16));
+        // Ending on the comma or starting at a space adds nothing.
+        assert_eq!(whole_words(&c, 4, 17), (4, 17));
+        assert_eq!(whole_words(&c, 3, 10), (3, 10));
+        assert_eq!(whole_words(&c, 19, 99), (18, 23));
     }
 
     #[test]

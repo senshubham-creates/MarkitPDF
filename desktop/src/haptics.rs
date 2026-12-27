@@ -1,11 +1,13 @@
 //! A light tap from the trackpad (on Macs with a Force Touch trackpad),
-//! felt when the pointer moves onto another part of the wheel. Elsewhere,
+//! or the phone, felt when the pointer moves onto another part of the wheel. Elsewhere,
 //! and on mice, it does nothing; the wheel's own pop shows the same moment.
 
 /// One soft tap.
 pub fn tick() {
     #[cfg(target_os = "macos")]
     mac::tick();
+    #[cfg(target_os = "android")]
+    crate::android::tick();
 }
 
 #[cfg(target_os = "macos")]

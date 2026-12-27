@@ -5,6 +5,7 @@
 //! Files live in the platform's app-data folder:
 //! - Windows: `%APPDATA%\MarkitPDF\MarkitPDF\data`
 //! - macOS:   `~/Library/Application Support/com.MarkitPDF.MarkitPDF`
+//! - Android: the app's private folder
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -172,6 +173,10 @@ const MAX_RECENT: usize = 12;
 impl Store {
     /// Store in the platform's app-data folder.
     pub fn open_default() -> Result<Self> {
+        #[cfg(target_os = "android")]
+        if let Some(dir) = crate::android::data_dir() {
+            return Self::at(dir);
+        }
         let dirs = directories::ProjectDirs::from("com", "MarkitPDF", "MarkitPDF")
             .context("could not find an app-data folder for this user")?;
         Self::at(dirs.data_dir())

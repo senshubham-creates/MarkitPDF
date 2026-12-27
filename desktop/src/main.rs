@@ -1,12 +1,15 @@
 // Release builds on Windows open no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(not(target_os = "android"))]
 use eframe::egui;
+#[cfg(not(target_os = "android"))]
 use markitpdf::app::MarkitApp;
 
 /// The app's own icon for the window, taskbar and (on a Mac, when run
 /// outside the .app bundle) the Dock. Bundled builds also carry it as
 /// `assets/icon/markitpdf.icns` (Mac) and `markitpdf.ico` (Windows .exe).
+#[cfg(not(target_os = "android"))]
 fn app_icon() -> egui::IconData {
     // Mac icons leave a margin round the tile, as the system's own do.
     #[cfg(target_os = "macos")]
@@ -16,15 +19,21 @@ fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 
+/// The Android app starts in `markitpdf::android` instead.
+#[cfg(target_os = "android")]
+fn main() {}
+
+#[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result {
     // `markitpdf path/to/file.pdf` opens that file (also used by "Open with" on Windows).
     let open_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
 
+    let size = markitpdf::phone::preview().unwrap_or(egui::Vec2::new(1280.0, 860.0));
     let viewport = egui::ViewportBuilder::default()
         .with_title("MarkitPDF")
         .with_app_id("com.markitpdf.MarkitPDF")
-        .with_inner_size([1280.0, 860.0])
-        .with_min_inner_size([720.0, 480.0])
+        .with_inner_size(size)
+        .with_min_inner_size(size.min(egui::Vec2::new(720.0, 480.0)))
         .with_drag_and_drop(true)
         .with_icon(app_icon());
     // On a Mac the backdrop runs up under a see-through title bar, as in
