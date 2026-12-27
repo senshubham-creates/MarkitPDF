@@ -160,7 +160,9 @@ jobs:
           gradle-version: "8.14.3"
 
       - name: Android NDK
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-35" > /dev/null
+        run: |
+          # Not "yes |": yes fails once nobody reads it, and so would the step.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-35" < <(yes 2>/dev/null) > /dev/null
 
       # Signed with our key when the repository has it as secrets; otherwise
       # with a throwaway one, which phones won't take as an update.
