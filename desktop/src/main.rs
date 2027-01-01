@@ -63,11 +63,27 @@ fn main() -> eframe::Result {
     // macOS). If that can't start, e.g. in a virtual machine without GPU
     // drivers, fall back to OpenGL.
     let run = |renderer: eframe::Renderer, open_path: Option<std::path::PathBuf>| {
-        let options = eframe::NativeOptions {
+        #[cfg_attr(not(target_os = "ios"), expect(unused_mut))]
+        let mut options = eframe::NativeOptions {
             viewport: viewport.clone(),
             renderer,
             ..Default::default()
         };
+        // Ask an iPad for no more than it has: the window library asks for
+        // the usual limits, and quits where one is lower (older iPads, and
+        // the simulator).
+        #[cfg(target_os = "ios")]
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+        {
+            let usual = setup.device_descriptor.clone();
+            setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+                let mut device = usual(adapter);
+                device.required_limits = device
+                    .required_limits
+                    .or_worse_values_from(&adapter.limits());
+                device
+            });
+        }
         eframe::run_native(
             "MarkitPDF",
             options,
