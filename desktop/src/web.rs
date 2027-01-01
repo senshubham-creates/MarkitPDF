@@ -82,6 +82,13 @@ pub fn claude_app_url(q: &str) -> String {
 }
 
 /// Whether something (the Claude desktop app) opens `claude://` links.
+#[cfg(target_os = "ios")]
+fn claude_app_installed() -> bool {
+    false
+}
+
+/// Whether something (the Claude desktop app) opens `claude://` links.
+#[cfg(not(target_os = "ios"))]
 fn claude_app_installed() -> bool {
     use std::process::{Command, Stdio};
     let quiet = |mut c: Command| {
@@ -118,6 +125,7 @@ fn claude_app_installed() -> bool {
 /// Asks Claude about `q`: in the Claude desktop app when it is installed,
 /// otherwise in the browser. Returns where it went.
 pub fn ask_claude(q: &str) -> Result<&'static str> {
+    // (An iPad opens its Claude app by the web address, if it has the app.)
     if claude_app_installed() && open_with_system(&claude_app_url(q)).is_ok() {
         return Ok("the Claude app");
     }
@@ -134,6 +142,14 @@ pub fn open_in_browser(url: &str) -> Result<()> {
 }
 
 /// Hands `url` to whatever opens it. Only for addresses made by the app.
+#[cfg(target_os = "ios")]
+fn open_with_system(url: &str) -> Result<()> {
+    anyhow::ensure!(crate::ios::open_url(url), "could not open the browser");
+    Ok(())
+}
+
+/// Hands `url` to whatever opens it. Only for addresses made by the app.
+#[cfg(not(target_os = "ios"))]
 fn open_with_system(url: &str) -> Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");

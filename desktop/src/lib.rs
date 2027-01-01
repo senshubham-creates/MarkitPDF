@@ -15,6 +15,8 @@ pub mod headings;
 pub mod home;
 pub mod icons;
 pub mod inkhome;
+#[cfg(target_os = "ios")]
+pub mod ios;
 pub mod lockdown;
 pub mod model;
 pub mod natural;

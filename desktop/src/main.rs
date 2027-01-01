@@ -31,7 +31,10 @@ fn main() -> eframe::Result {
     {
         markitpdf::apart::tries::serve();
     }
-    if let Ok(app) = std::env::current_exe() {
+    // (An iPad lets no app start a program, and keeps each app to itself.)
+    if cfg!(not(target_os = "ios"))
+        && let Ok(app) = std::env::current_exe()
+    {
         markitpdf::apart::read_with(app);
     }
 
@@ -69,6 +72,9 @@ fn main() -> eframe::Result {
             Box::new(move |cc| Ok(Box::new(MarkitApp::new(cc, open_path)))),
         )
     };
+    #[cfg(target_os = "ios")]
+    return run(eframe::Renderer::Wgpu, open_path);
+    #[cfg(not(target_os = "ios"))]
     match run(eframe::Renderer::Wgpu, open_path.clone()) {
         Err(e) => {
             eprintln!("GPU renderer failed ({e}); trying OpenGL");

@@ -168,7 +168,7 @@ impl MarkitApp {
         self.study.is_some() || self.arrange.is_some()
     }
 
-    fn add_pages_from(&mut self, path: &Path) {
+    pub(super) fn add_pages_from(&mut self, path: &Path) {
         let read = || -> anyhow::Result<Added> {
             let bytes = std::fs::read(path)?;
             let doc_id = store::doc_id_for(&bytes);
@@ -360,7 +360,7 @@ impl MarkitApp {
         if save {
             self.save_arranged();
         }
-        if add && let Some(path) = files::pick_pdf() {
+        if add && let Some(path) = files::pick_pdf(files::PdfFor::Pages) {
             self.add_pages_from(&path);
         }
         if close {

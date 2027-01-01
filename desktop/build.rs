@@ -2,6 +2,10 @@
 // shortcuts show it. Other platforms take the icon from elsewhere (the
 // .app bundle on a Mac, the window icon set in main.rs).
 fn main() {
+    // An iPad app carries its libraries in this folder.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path/Frameworks");
+    }
     println!("cargo:rerun-if-changed=assets/icon/markitpdf.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();

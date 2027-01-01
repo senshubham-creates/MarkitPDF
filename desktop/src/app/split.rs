@@ -123,7 +123,7 @@ impl MarkitApp {
     }
 
     /// Opens a PDF in the empty pane.
-    fn open_beside(&mut self, path: &Path) {
+    pub(super) fn open_beside(&mut self, path: &Path) {
         // (Only the PDF in hand takes a place to start at.)
         self.pending_page = None;
         self.pending_note = None;
@@ -223,7 +223,7 @@ impl MarkitApp {
                 self.close_pane();
             }
             Some(PaneAction::Pick) => {
-                if let Some(path) = files::pick_pdf() {
+                if let Some(path) = files::pick_pdf(files::PdfFor::Beside) {
                     self.open_beside(&path);
                 }
             }

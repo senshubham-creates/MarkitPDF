@@ -466,6 +466,8 @@ pub struct MarkitApp {
     /// Text to look up on Google on the next frame.
     search_request: Option<String>,
     notion: NotionState,
+    #[cfg(target_os = "ios")]
+    fingers: touch::Fingers,
     sync: syncing::SyncState,
     update: updating::UpdateState,
     /// On an iPad, the zoom that made the page fill the width, and that
@@ -711,7 +713,7 @@ impl MarkitApp {
             .and_then(|e| e.to_str())
             .unwrap_or("png")
             .to_ascii_lowercase();
-        let dest = store.root().join(format!("background.{ext}"));
+        let dest = store.root().join(format!("{}.{ext}", store::BACKGROUND));
         match std::fs::copy(path, &dest) {
             Ok(_) => {
                 self.settings.background = Some(dest);
@@ -771,6 +773,15 @@ impl MarkitApp {
             .map(|s| crate::notion::Config::load(s.root()))
             .unwrap_or_default();
         let settings = store.as_ref().map(|s| s.settings()).unwrap_or_default();
+        #[cfg(target_os = "ios")]
+        let settings = {
+            crate::ios::start(&cc.egui_ctx);
+            let mut s = settings;
+            if s.sync_folder.is_some() {
+                s.sync_folder = crate::ios::sync_folder();
+            }
+            s
+        };
         cc.egui_ctx.set_theme(settings.appearance.theme());
         glass::install(&cc.egui_ctx, settings.theme);
         let wheel = WheelState {
@@ -822,6 +833,8 @@ impl MarkitApp {
             search: None,
             clips: Default::default(),
             search_request: None,
+            #[cfg(target_os = "ios")]
+            fingers: Default::default(),
             sync: Default::default(),
             update: Default::default(),
             notion: NotionState {
@@ -964,7 +977,7 @@ impl MarkitApp {
     }
 
     fn pick_and_open(&mut self) {
-        if let Some(path) = files::pick_pdf() {
+        if let Some(path) = files::pick_pdf(files::PdfFor::Reading) {
             self.open_path(&path);
         }
     }
@@ -1950,6 +1963,34 @@ impl MarkitApp {
 
     // ----- iPad --------------------------------------------------------------
 
+    /// Something the iPad answered or told the app.
+    #[cfg(target_os = "ios")]
+    fn ipad_event(&mut self, ctx: &egui::Context, event: crate::ios::Event) {
+        use crate::ios::Event;
+        use files::PdfFor;
+        match event {
+            Event::Pdf(what, path) => {
+                let Some(store) = &self.store else { return };
+                match store.keep_pdf(&path, &self.recent) {
+                    Ok(path) => match what {
+                        PdfFor::Reading => self.pending_open = Some(path),
+                        PdfFor::Beside => self.open_beside(&path),
+                        PdfFor::Pages => self.add_pages_from(&path),
+                    },
+                    Err(e) => self.status = Some((format!("Could not open that PDF: {e:#}"), true)),
+                }
+            }
+            Event::Background(path) => {
+                self.use_background(&path);
+                self.save_settings();
+            }
+            Event::NotePictures(id, paths) => self.add_picture_files(ctx, &id, paths),
+            Event::SyncFolder(path) => self.sync_through(path),
+            Event::Saved(name) => self.status = Some((format!("Saved {name}"), false)),
+            Event::Pause => self.save_now(),
+        }
+    }
+
     /// Where a finger has just been held still for a moment, on an iPad.
     fn long_press(&mut self, ctx: &egui::Context) -> Option<Pos2> {
         if !touch::is_touch() || !matches!(self.doc.as_ref()?.touch, Touch::Idle | Touch::Scroll) {
@@ -2613,6 +2654,10 @@ impl MarkitApp {
     /// Everything in the window, each frame.
     fn window(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "ios")]
+        for event in crate::ios::take_events() {
+            self.ipad_event(&ctx, event);
+        }
         if let Some(p) = self.pending_open.take() {
             self.open_path(&p);
         }
@@ -2933,6 +2978,18 @@ impl MarkitApp {
     }
 }
 
+impl MarkitApp {
+    /// Saves everything before the app closes.
+    fn leave(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            doc.finish_editing();
+        }
+        self.close_diagram_now();
+        self.save_now();
+        self.sync_last(&egui::Context::default());
+    }
+}
+
 impl eframe::App for MarkitApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Keep clear of an iPad's status bar and keyboard. On a
@@ -2942,17 +2999,28 @@ impl eframe::App for MarkitApp {
         self.window(&mut inner, frame);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Some(doc) = &mut self.doc {
-            doc.finish_editing();
+    #[cfg(target_os = "ios")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::ios::add_input(raw_input);
+        if self.fingers.step(&mut raw_input.events) {
+            ctx.request_repaint();
         }
-        self.close_diagram_now();
-        self.save_now();
-        self.sync_last(&egui::Context::default());
+    }
+
+    #[cfg(target_os = "ios")]
+    fn on_exit(&mut self) {
+        self.leave();
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.leave();
     }
 
     /// Moves the diagram editor's web view to where the panel put it.
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        #[cfg(target_os = "ios")]
+        crate::ios::handle_output(ctx, &mut output.platform_output);
         if let Some(ed) = &mut self.diagram {
             let view = output
                 .platform_output

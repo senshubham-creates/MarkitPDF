@@ -1,0 +1,104 @@
+# Builds the iPad app and tries it on a simulated iPad. What goes on a real
+# iPad is signed on a Mac (scripts/install-ipad.sh).
+name: iPad app
+
+on:
+  push:
+    paths: ["desktop/**", ".github/workflows/ipad.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipad-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: desktop
+    shell: bash
+
+jobs:
+  build:
+    name: iPad ${{ matrix.for }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - for: simulator
+            target: aarch64-apple-ios-sim
+            sdk: iphonesimulator
+          - for: device
+            target: aarch64-apple-ios
+            sdk: iphoneos
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: desktop
+          key: ${{ matrix.target }}
+
+      - name: Use the newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          newest=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$newest"
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Download PDFium, the voice and draw.io
+        run: scripts/fetch-ipad.sh ${{ matrix.for }}
+
+      # (As in desktop.yml: the cache keeps the folder but not the files.)
+      - name: Unpack the voice engine afresh
+        run: |
+          rm -rf target/sherpa-onnx-prebuilt
+          cargo clean -p sherpa-onnx-sys --target ${{ matrix.target }} --release
+
+      - name: Build
+        run: |
+          xcodebuild -project packaging/ipad/MarkitPDF.xcodeproj -scheme MarkitPDF -configuration Release \
+            -sdk ${{ matrix.sdk }} -derivedDataPath target/xcode \
+            ${{ matrix.for == 'device' && 'CODE_SIGNING_ALLOWED=NO build' || 'build-for-testing -destination "generic/platform=iOS Simulator"' }}
+
+      - name: Lints
+        if: matrix.for == 'simulator'
+        run: IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo clippy --release --target ${{ matrix.target }} -- -D warnings
+
+      - name: Use it on a simulated iPad
+        if: matrix.for == 'simulator'
+        run: |
+          mkdir -p shots
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          runtime=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS[^ ]*' | tail -1)
+          ipad=$(xcrun simctl create Tour com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB "$runtime")
+          TEST_RUNNER_PDF="$PWD/tests/fixtures/sample.pdf" TEST_RUNNER_SHOTS="$PWD/shots" \
+            xcodebuild test-without-building -project packaging/ipad/MarkitPDF.xcodeproj -scheme MarkitPDF \
+            -derivedDataPath target/xcode -destination "id=$ipad" | tail -60
+
+      - name: Pictures
+        if: always() && matrix.for == 'simulator'
+        run: |
+          for f in shots/*.png; do
+            sips -s format jpeg -s formatOptions 60 -Z 1210 "$f" --out "${f%.png}.jpg" > /dev/null
+            echo "==== $(basename "${f%.png}")"; base64 -i "${f%.png}.jpg" | fold -w 4000
+          done
+          echo "===="
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && matrix.for == 'simulator'
+        with:
+          name: iPad pictures
+          path: desktop/shots/*.png

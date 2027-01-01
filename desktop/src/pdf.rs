@@ -32,6 +32,8 @@ pub(crate) fn candidate_dirs() -> Vec<PathBuf> {
         // Inside a macOS .app bundle: Contents/MacOS/<exe> -> Contents/Frameworks.
         dirs.push(dir.join("../Frameworks"));
         dirs.push(dir.join("../Resources"));
+        // On an iPad: MarkitPDF.app/Frameworks/pdfium.framework.
+        dirs.push(dir.join("Frameworks/pdfium.framework"));
     }
     // Where scripts/fetch-pdfium puts it during development. (Never the folder
     // the app is started in: a library lying there could be anyone's.)
@@ -47,7 +49,11 @@ pub fn pdfium() -> Result<&'static Pdfium> {
         .get_or_init(|| {
             let mut tried = Vec::new();
             for dir in candidate_dirs() {
-                let path = Pdfium::pdfium_platform_library_name_at_path(&dir);
+                let path = if cfg!(target_os = "ios") {
+                    dir.join("pdfium")
+                } else {
+                    Pdfium::pdfium_platform_library_name_at_path(&dir)
+                };
                 if path.exists() {
                     match Pdfium::bind_to_library(&path) {
                         Ok(b) => return Ok(Pdfium::new(b)),

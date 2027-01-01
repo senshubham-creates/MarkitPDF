@@ -194,6 +194,17 @@ impl MarkitApp {
         }
     }
 
+    /// Starts syncing through the folder that was picked.
+    #[cfg(target_os = "ios")]
+    pub(super) fn sync_through(&mut self, folder: PathBuf) {
+        self.settings.sync_folder = Some(folder);
+        self.save_settings();
+        self.sync.devices.clear();
+        self.sync.error = None;
+        self.save_now();
+        self.sync.due = None;
+    }
+
     pub(super) fn sync_window(&mut self, ctx: &egui::Context) {
         if !self.sync.open {
             self.sync.clouds = None;
@@ -236,13 +247,13 @@ impl MarkitApp {
                         }
                         pick = ui.selectable_label(false, "Choose a folder…").clicked();
                     });
-                if pick && let Some(p) = files::pick_folder("Folder to keep your notes in") {
+                if pick && let Some(p) = files::pick_sync_folder() {
                     folder = Some(p);
                 }
                 if let Some(p) = &folder {
                     ui.weak(truncate(&p.display().to_string(), 60));
                 } else {
-                    ui.weak("Pick the same folder on each computer. Its own app does the copying.");
+                    ui.weak("Pick the same folder on each device. Its own app does the copying.");
                 }
                 ui.add_space(6.0);
                 if folder.is_some() {

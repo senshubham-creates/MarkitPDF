@@ -1,0 +1,225 @@
+// !$*UTF8*$!
+// Written by hand: the app itself is built by ../build.sh.
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+		A10000000000000000000001 /* Icon76@2x~ipad.png in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* Icon76@2x~ipad.png */; };
+		A10000000000000000000002 /* Icon76~ipad.png in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* Icon76~ipad.png */; };
+		A10000000000000000000003 /* Icon83.5@2x~ipad.png in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* Icon83.5@2x~ipad.png */; };
+		A10000000000000000000004 /* Tour.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* Tour.swift */; };
+
+		A20000000000000000000001 /* Icon76@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "Icon76@2x~ipad.png"; path = "icons/Icon76@2x~ipad.png"; sourceTree = "<group>"; };
+		A20000000000000000000002 /* Icon76~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "Icon76~ipad.png"; path = "icons/Icon76~ipad.png"; sourceTree = "<group>"; };
+		A20000000000000000000003 /* Icon83.5@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "Icon83.5@2x~ipad.png"; path = "icons/Icon83.5@2x~ipad.png"; sourceTree = "<group>"; };
+		A20000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000005 /* build.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = build.sh; sourceTree = "<group>"; };
+		A20000000000000000000006 /* Tour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tour.swift; sourceTree = "<group>"; };
+		A20000000000000000000007 /* MarkitPDF.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MarkitPDF.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000008 /* Tour.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Tour.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+
+		A30000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* Icon76@2x~ipad.png */,
+				A20000000000000000000002 /* Icon76~ipad.png */,
+				A20000000000000000000003 /* Icon83.5@2x~ipad.png */,
+				A20000000000000000000004 /* Info.plist */,
+				A20000000000000000000005 /* build.sh */,
+				A20000000000000000000006 /* Tour.swift */,
+				A30000000000000000000002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A30000000000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000007 /* MarkitPDF.app */,
+				A20000000000000000000008 /* Tour.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+
+		A40000000000000000000001 /* MarkitPDF */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70000000000000000000002 /* Build configuration list for PBXNativeTarget "MarkitPDF" */;
+			buildPhases = (
+				A50000000000000000000001 /* Resources */,
+				A50000000000000000000002 /* Build the app */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MarkitPDF;
+			productName = MarkitPDF;
+			productReference = A20000000000000000000007 /* MarkitPDF.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A40000000000000000000002 /* Tour */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70000000000000000000003 /* Build configuration list for PBXNativeTarget "Tour" */;
+			buildPhases = (
+				A50000000000000000000003 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A80000000000000000000001 /* PBXTargetDependency */,
+			);
+			name = Tour;
+			productName = Tour;
+			productReference = A20000000000000000000008 /* Tour.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+
+		A50000000000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000001 /* Icon76@2x~ipad.png in Resources */,
+				A10000000000000000000002 /* Icon76~ipad.png in Resources */,
+				A10000000000000000000003 /* Icon83.5@2x~ipad.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A50000000000000000000002 /* Build the app */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build the app";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec \"$SRCROOT/build.sh\"\n";
+		};
+		A50000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000004 /* Tour.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		A60000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				TargetAttributes = {
+					A40000000000000000000001 = {
+						ProvisioningStyle = Automatic;
+					};
+					A40000000000000000000002 = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = A40000000000000000000001;
+					};
+				};
+			};
+			buildConfigurationList = A70000000000000000000001 /* Build configuration list for PBXProject "MarkitPDF" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A30000000000000000000001;
+			productRefGroup = A30000000000000000000002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A40000000000000000000001 /* MarkitPDF */,
+				A40000000000000000000002 /* Tour */,
+			);
+		};
+
+		A70000000000000000000001 /* Build configuration list for PBXProject "MarkitPDF" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A90000000000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70000000000000000000002 /* Build configuration list for PBXNativeTarget "MarkitPDF" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A90000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70000000000000000000003 /* Build configuration list for PBXNativeTarget "Tour" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A90000000000000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		A80000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A40000000000000000000001 /* MarkitPDF */;
+			targetProxy = A80000000000000000000002 /* PBXContainerItemProxy */;
+		};
+		A80000000000000000000002 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A60000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A40000000000000000000001;
+			remoteInfo = MarkitPDF;
+		};
+
+		A90000000000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_STYLE = Automatic;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 2;
+			};
+			name = Release;
+		};
+		A90000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 1;
+				EXECUTABLE_NAME = markitpdf;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.markitpdf.ipad;
+				PRODUCT_NAME = MarkitPDF;
+			};
+			name = Release;
+		};
+		A90000000000000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.markitpdf.ipad.tour;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MarkitPDF;
+			};
+			name = Release;
+		};
+	};
+	rootObject = A60000000000000000000001 /* Project object */;
+}

@@ -195,7 +195,57 @@ impl Voice {
     }
 }
 
-#[cfg(not(windows))]
+/// The iPad's own voice.
+#[cfg(target_os = "ios")]
+mod voice {
+    use anyhow::Result;
+    use objc2::rc::Retained;
+    use objc2_avf_audio::{AVSpeechBoundary, AVSpeechSynthesizer, AVSpeechUtterance};
+    use objc2_foundation::NSString;
+
+    #[derive(Default)]
+    pub struct Voice {
+        speaker: Option<Retained<AVSpeechSynthesizer>>,
+    }
+
+    impl Voice {
+        pub fn say(&mut self, text: &str, speed: f32) -> Result<()> {
+            self.stop();
+            // SAFETY: plain calls; the rate is kept between its two ends.
+            unsafe {
+                let words = AVSpeechUtterance::speechUtteranceWithString(&NSString::from_str(text));
+                // 0.5 is the usual speed, and 1 the fastest.
+                words.setRate((0.5 + (speed - 1.0) * 0.12).clamp(0.3, 0.7));
+                self.speaker
+                    .get_or_insert_with(|| AVSpeechSynthesizer::new())
+                    .speakUtterance(&words);
+            }
+            Ok(())
+        }
+
+        pub fn finished(&mut self) -> bool {
+            // SAFETY: a plain question.
+            self.speaker
+                .as_ref()
+                .is_none_or(|s| unsafe { !s.isSpeaking() })
+        }
+
+        pub fn stop(&mut self) {
+            if let Some(s) = &self.speaker {
+                // SAFETY: a plain call.
+                unsafe { s.stopSpeakingAtBoundary(AVSpeechBoundary::Immediate) };
+            }
+        }
+    }
+
+    impl Drop for Voice {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "ios")))]
 mod voice {
     use anyhow::{Context, Result};
     use std::io::Write;

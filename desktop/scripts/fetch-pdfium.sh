@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Downloads the PDFium library for this computer into desktop/pdfium/.
 # MarkitPDF finds it there when you run `cargo run` from the desktop folder.
-# Usage: scripts/fetch-pdfium.sh [platform]   (platform: mac-arm64, mac-x64, linux-x64, linux-arm64, win-x64)
+# Usage: scripts/fetch-pdfium.sh [platform]   (platform: mac-arm64, mac-x64, linux-x64, linux-arm64, win-x64;
+#   for an iPad ios-device-arm64, ios-simulator-arm64, in folders of their own)
 set -euo pipefail
 
 TAG="${PDFIUM_TAG:-chromium/8218}"
@@ -24,6 +25,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 3 -o "$tmp/pdfium.tgz" "$url"
 scripts/verify.sh "$tmp/pdfium.tgz" "${TAG//\//-}/pdfium-$platform.tgz"
-rm -rf pdfium && mkdir -p pdfium
-tar xzf - -C pdfium < "$tmp/pdfium.tgz"
-echo "PDFium $(grep -E '^BUILD=' pdfium/VERSION | cut -d= -f2) is in $(pwd)/pdfium"
+into=pdfium
+[[ "$platform" == ios-* ]] && into="pdfium-$platform"
+rm -rf "$into" && mkdir -p "$into"
+tar xzf - -C "$into" < "$tmp/pdfium.tgz"
+echo "PDFium $(grep -E '^BUILD=' "$into/VERSION" | cut -d= -f2) is in $(pwd)/$into"
