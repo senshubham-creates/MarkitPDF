@@ -238,7 +238,12 @@ public class MainActivity extends GameActivity {
         });
     }
 
+    /** Opens a web page. Nothing else: addresses come from PDFs and notes. */
     void openUrl(String url) {
+        String scheme = Uri.parse(url).getScheme();
+        if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
+            return;
+        }
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
                     .addCategory(Intent.CATEGORY_BROWSABLE));

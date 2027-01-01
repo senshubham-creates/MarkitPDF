@@ -1604,7 +1604,7 @@ pub(super) fn links_box(
                             if l.label() != l.host() {
                                 ui.weak(RichText::new(l.host()).size(12.0));
                             }
-                            if resp.clicked() {
+                            if resp.clicked() && crate::web::is_web(&l.url) {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(&l.url));
                             }
                         },
