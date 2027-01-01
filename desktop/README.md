@@ -225,8 +225,9 @@ private page called "MarkitPDF notes", which the app makes, or into a page you
 link to. On a team workspace, its owner may have to allow tokens. An internal
 connection's token also works, with a page shared with that connection.
 
-Everyone who uses the app connects their own Notion. The token is kept only in
-`notion.json` in the app's data folder on that device, never in this repository
+Everyone who uses the app connects their own Notion. The token is kept in
+the computer's own password store (Keychain on a Mac, Credential Manager on
+Windows) or, on Android, in the app's private folder. It is never in this repository
 or in the downloads; CI fails if one is committed. **Disconnect** in the same
 window forgets it. Tokens run out after a year at most, and the app then asks
 for a new one.
@@ -267,7 +268,11 @@ Android System WebView, which Play Store updates.
 4. Get the reading voice (about 130 MB):
    - Windows (PowerShell): `.\scripts\fetch-voice.ps1`
    - macOS: `scripts/fetch-voice.sh`
-   Without it, the computer's own voice reads aloud.
+   This also gets sherpa-onnx, which the build needs. Without the voice files,
+   the computer's own voice reads aloud.
+
+   The scripts check each download against `scripts/checksums.txt` (draw.io
+   against a fixed commit) and delete a file that doesn't match.
 5. Run it: `cargo run --release`
 6. Run the tests: `cargo test`
 
@@ -314,6 +319,23 @@ Source layout:
 - `src/wheel.rs`: the round, movable tool wheel (drawing, animation and hit testing).
 - `src/export_pdf.rs`: saving a copy of the PDF with marks as annotations.
 - `src/diagram.rs` and `src/diagram_bridge.js`: the draw.io panel (web view, file serving, messages).
+
+- `src/apart.rs` and `src/lockdown.rs`: the PDF reader's own process, and what it may not do.
+- `src/secret.rs`: the Notion token in the computer's password store.
+- `src/update.rs`: looking for a newer version.
+
+## Keeping it safe
+
+- PDFium reads each PDF in a separate process that can't use the network,
+  write files or start programs (App Sandbox rules on a Mac, an AppContainer on
+  Windows). On Android it runs inside the app, which Android itself sandboxes.
+- Links open only if they are web pages.
+- The diagram panel can't reach the internet.
+- Once a day the app asks GitHub which version is the newest, and shows a small
+  notice if there is a newer one. It sends nothing about you or your PDFs.
+- Publishing a release needs a tag that matches the version in `Cargo.toml`
+  (`v0.2.0` for 0.2.0). Its downloads carry a build attestation, which
+  `gh attestation verify <file> --repo senshubham-creates/MarkitPDF` checks.
 
 draw.io is © JGraph Ltd and draw.io AG, licensed under the Apache License
 2.0 (a copy ships as `drawio/LICENSE`). MarkitPDF bundles it unmodified;
