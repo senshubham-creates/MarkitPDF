@@ -69,6 +69,20 @@ pub fn pdfium() -> Result<&'static Pdfium> {
         .map_err(|e| anyhow!(e.clone()))
 }
 
+/// One of the PDF's own bookmarks (its "outline").
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutlineItem {
+    pub title: String,
+    pub page: Option<usize>,
+    /// How far down the page it points, in points.
+    pub y: Option<f32>,
+    pub children: Vec<OutlineItem>,
+}
+
+/// Limits for reading bookmarks, so a broken file can't hang the app.
+const MAX_OUTLINE_ITEMS: usize = 5000;
+const MAX_OUTLINE_DEPTH: usize = 12;
+
 /// An open PDF.
 pub struct PdfDoc {
     doc: PdfDocument<'static>,
@@ -108,6 +122,72 @@ impl PdfDoc {
             .metadata()
             .get(PdfDocumentMetadataTagType::Title)
             .and_then(|t| clean_title(t.value()))
+    }
+
+    /// The PDF's own bookmarks, in order.
+    pub fn outline(&self) -> Vec<OutlineItem> {
+        let mut left = MAX_OUTLINE_ITEMS;
+        self.outline_level(self.doc.bookmarks().root(), 0, &mut left)
+    }
+
+    fn outline_level(
+        &self,
+        first: Option<PdfBookmark<'_>>,
+        depth: usize,
+        left: &mut usize,
+    ) -> Vec<OutlineItem> {
+        let mut out = Vec::new();
+        let mut next = first;
+        while let Some(b) = next {
+            if *left == 0 {
+                break;
+            }
+            *left -= 1;
+            let (page, y) = self.bookmark_target(&b);
+            let title = b.title().unwrap_or_default();
+            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let children = if depth < MAX_OUTLINE_DEPTH {
+                self.outline_level(b.first_child(), depth + 1, left)
+            } else {
+                Vec::new()
+            };
+            if !title.is_empty() || !children.is_empty() {
+                out.push(OutlineItem {
+                    title,
+                    page,
+                    y,
+                    children,
+                });
+            }
+            next = b.next_sibling();
+        }
+        out
+    }
+
+    /// Page and height a bookmark points to, if it is in this PDF.
+    fn bookmark_target(&self, b: &PdfBookmark<'_>) -> (Option<usize>, Option<f32>) {
+        let read = |d: &PdfDestination<'_>| {
+            let page = d.page_index().ok().map(|p| p as usize)?;
+            let (_, page_h) = *self.page_sizes.get(page)?;
+            use PdfDestinationViewSettings as V;
+            let top = match d.view_settings() {
+                Ok(V::SpecificCoordinatesAndZoom(_, y, _)) => y,
+                Ok(V::FitPageHorizontallyToWindow(y)) => y,
+                Ok(V::FitBoundsHorizontallyToWindow(y)) => y,
+                Ok(V::FitPageToRectangle(r)) => Some(r.top()),
+                _ => None,
+            };
+            Some((page, top.map(|t| (page_h - t.value).clamp(0.0, page_h))))
+        };
+        let found = b.destination().and_then(|d| read(&d)).or_else(|| {
+            let action = b.action()?;
+            let d = action.as_local_destination_action()?.destination().ok()?;
+            read(&d)
+        });
+        match found {
+            Some((page, y)) => (Some(page), y),
+            None => (None, None),
+        }
     }
 
     /// Renders a page to RGBA pixels at the given width.
@@ -196,6 +276,29 @@ mod tests {
         assert_eq!(clean_title("Microsoft Word - notes.docx"), None);
         assert_eq!(clean_title("paper.tex"), None);
         assert_eq!(clean_title(""), None);
+    }
+
+    #[test]
+    fn reads_the_pdfs_own_bookmarks() {
+        if let Err(e) = pdfium() {
+            assert!(std::env::var("MARKITPDF_REQUIRE_PDFIUM").is_err(), "{e:#}");
+            return;
+        }
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+        let open = |f: &str| PdfDoc::open(std::fs::read(format!("{dir}{f}")).unwrap()).unwrap();
+        let o = open("outline.pdf").outline();
+        let names: Vec<&str> = o.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(names, ["1. Introduction", "2. Method", "Somewhere else"]);
+        assert_eq!((o[0].page, o[0].y), (Some(0), Some(100.0)));
+        // Under the second one, through an action instead of a place.
+        assert_eq!(o[1].children[0].title, "2.1. Who took part");
+        assert_eq!(
+            (o[1].children[0].page, o[1].children[0].y),
+            (Some(2), Some(300.0))
+        );
+        // Points nowhere in this PDF.
+        assert_eq!(o[2].page, None);
+        assert!(open("sample.pdf").outline().is_empty());
     }
 
     /// Opens the test PDF with the real PDFium library. Skipped when PDFium

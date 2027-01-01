@@ -69,6 +69,7 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
         // Highlights, underlines and wavy underlines.
         for ex in &state.excerpts {
             let ink = ex.ink();
+            let note = ex.note_and_links();
             for (n, seg) in ex.segments.iter().enumerate().filter(|(_, s)| s.page == i) {
                 let Some(bounds) = union(&seg.rects) else {
                     continue;
@@ -80,8 +81,8 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                     sq.set_bounds(pdf_rect(&bounds, page_h)).map_err(e)?;
                     sq.set_stroke_color(colour(ink.accent_rgb())).map_err(e)?;
                     sq.set_creator("MarkitPDF").map_err(e)?;
-                    if n == 0 && !ex.note.trim().is_empty() {
-                        sq.set_contents(ex.note.trim()).map_err(e)?;
+                    if n == 0 && !note.is_empty() {
+                        sq.set_contents(&note).map_err(e)?;
                     }
                     continue;
                 }
@@ -125,8 +126,8 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                 annot.set_stroke_color(colour(c)).map_err(e)?;
                 annot.set_creator("MarkitPDF").map_err(e)?;
                 // The note goes with the first part of the highlight.
-                if n == 0 && !ex.note.trim().is_empty() {
-                    annot.set_contents(ex.note.trim()).map_err(e)?;
+                if n == 0 && !note.is_empty() {
+                    annot.set_contents(&note).map_err(e)?;
                 }
             }
         }

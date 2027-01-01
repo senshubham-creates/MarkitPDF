@@ -770,6 +770,7 @@ mod tests {
             note: note.into(),
             images: vec![],
             diagram: None,
+            links: Vec::new(),
             created_at: at.into(),
             updated_at: at.into(),
         }

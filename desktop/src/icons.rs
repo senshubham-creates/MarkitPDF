@@ -14,6 +14,35 @@ macro_rules! icon {
     };
 }
 
+macro_rules! bold {
+    ($f:literal) => {
+        include_str!(concat!("../assets/icons/", $f, "-bold.svg"))
+    };
+}
+
+/// The bar on top of the side panel.
+pub const CONTENTS: &str = icon!("list-bullets");
+pub const BOOKMARKS: &str = bold!("books");
+pub const NOTE: &str = icon!("note");
+pub const SEARCH: &str = icon!("magnifying-glass");
+/// A note's links.
+pub const LINKS: &str = icon!("paperclip");
+pub const PLUS: &str = bold!("plus");
+pub const MINUS: &str = bold!("minus");
+pub const CLOSE: &str = bold!("x");
+pub const UP: &str = bold!("caret-up");
+pub const DOWN: &str = bold!("caret-down");
+pub const EDIT: &str = bold!("pencil-simple-line");
+pub const RENAME: &str = icon!("pencil-simple");
+/// Bookmark ribbons, MarkitPDF's own drawings: plain, your own (filled),
+/// with bookmarks under it (closed, open), open or close all, and add.
+pub const MARK: &str = include_str!("../assets/icons/mark.svg");
+pub const MARK_OWN: &str = include_str!("../assets/icons/mark-own.svg");
+pub const MARK_CLOSED: &str = include_str!("../assets/icons/mark-closed.svg");
+pub const MARK_OPEN: &str = include_str!("../assets/icons/mark-open.svg");
+pub const MARK_ALL: &str = include_str!("../assets/icons/mark-all.svg");
+pub const MARK_ADD: &str = include_str!("../assets/icons/mark-add.svg");
+
 /// The folded wheel: an original reactor-style disc (MarkitPDF's own
 /// drawing); `currentColor` is the colour in use.
 pub const REACTOR: &str = include_str!("../assets/icons/reactor.svg");
@@ -834,6 +863,23 @@ const NAMED: &[(&str, &str)] = &[
     ("clock-counter-clockwise", icon!("clock-counter-clockwise")),
     ("note-pencil", icon!("note-pencil")),
     ("tray-arrow-down", icon!("tray-arrow-down")),
+    ("list-bullets", CONTENTS),
+    ("books", BOOKMARKS),
+    ("magnifying-glass", SEARCH),
+    ("paperclip", LINKS),
+    ("pencil-simple", RENAME),
+    ("pencil-simple-line", EDIT),
+    ("plus", PLUS),
+    ("minus", MINUS),
+    ("x", CLOSE),
+    ("caret-up", UP),
+    ("caret-down", DOWN),
+    ("mark", MARK),
+    ("mark-own", MARK_OWN),
+    ("mark-closed", MARK_CLOSED),
+    ("mark-open", MARK_OPEN),
+    ("mark-all", MARK_ALL),
+    ("mark-add", MARK_ADD),
 ];
 
 /// The move for an icon's SVG (a small pulse for ones without their own).
@@ -1151,7 +1197,33 @@ mod tests {
             .map(|t| tool_svg(*t))
             .chain(Button::ALL.iter().map(|b| button_svg(*b)));
         let home = [
-            BOOK_OPEN, FILE_PLUS, FILE_PDF, RECENT, NOTES, DROP, CAMERA, DIAGRAM, TRASH,
+            BOOK_OPEN,
+            FILE_PLUS,
+            FILE_PDF,
+            RECENT,
+            NOTES,
+            DROP,
+            CAMERA,
+            DIAGRAM,
+            TRASH,
+            CONTENTS,
+            BOOKMARKS,
+            NOTE,
+            SEARCH,
+            LINKS,
+            PLUS,
+            MINUS,
+            CLOSE,
+            UP,
+            DOWN,
+            EDIT,
+            RENAME,
+            MARK,
+            MARK_OWN,
+            MARK_CLOSED,
+            MARK_OPEN,
+            MARK_ALL,
+            MARK_ADD,
         ];
         for svg in svgs.chain([REACTOR, REACTOR_CORE]).chain(home) {
             let img = rasterize(svg, Color32::RED, 48).expect("icon draws");

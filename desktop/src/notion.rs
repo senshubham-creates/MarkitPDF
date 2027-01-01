@@ -239,6 +239,15 @@ fn block(kind: &str, rich: Vec<Value>, color: &str) -> Value {
     })
 }
 
+/// A note's link, on a line of its own.
+fn link_line(l: &crate::model::Link) -> Value {
+    let mut rich = plain_text(l.label(), "default", false, false);
+    for part in &mut rich {
+        part["text"]["link"] = json!({ "url": l.url });
+    }
+    block("bulleted_list_item", rich, "default")
+}
+
 /// A small grey line, e.g. "Page 3".
 fn caption(text: &str) -> Value {
     block(
@@ -344,6 +353,7 @@ pub fn page_items(state: &DocState, image_dir: &Path, sent_on: &str) -> Vec<Item
                 });
             }
             items.extend(note_blocks(&e.note).into_iter().map(Item::Block));
+            items.extend(e.links.iter().map(|l| Item::Block(link_line(l))));
             items.push(Item::Block(
                 json!({"object": "block", "type": "divider", "divider": {}}),
             ));

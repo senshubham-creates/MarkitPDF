@@ -3,6 +3,8 @@
 //! Everything here is plain data with no UI or PDF dependency, so it is easy
 //! to unit-test and to save as JSON.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// The four labelled highlight colours carried over from the web app.
@@ -200,6 +202,9 @@ pub struct Excerpt {
     /// A draw.io diagram drawn for this note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagram: Option<Diagram>,
+    /// Web links kept with the note.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -215,7 +220,91 @@ pub struct Diagram {
     pub preview: Option<String>,
 }
 
+/// A web link in a note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub url: String,
+    /// Shown instead of the address (empty: the site's name is shown).
+    #[serde(default)]
+    pub name: String,
+}
+
+impl Link {
+    /// Reads an address as typed or pasted: `https://` is added when it is
+    /// missing. `None` if it isn't a web address.
+    pub fn new(address: &str, name: &str) -> Option<Link> {
+        let a = address.trim();
+        if a.is_empty() || a.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
+        let url = match a.split_once("://") {
+            Some((s, rest))
+                if s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http") =>
+            {
+                format!("{}://{rest}", s.to_lowercase())
+            }
+            Some(_) => return None,
+            None => format!("https://{a}"),
+        };
+        let link = Link {
+            url,
+            name: name.trim().to_string(),
+        };
+        let host = link.host();
+        let parts: Vec<&str> = host.split('.').collect();
+        let named = parts.len() > 1
+            && parts.iter().all(|p| {
+                !p.is_empty()
+                    && p.chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+            });
+        (named || host == "localhost").then_some(link)
+    }
+
+    /// The site, without "www." and the port.
+    pub fn host(&self) -> &str {
+        let rest = self.url.split_once("://").map_or("", |x| x.1);
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let host = &rest[..end];
+        let host = host.rsplit_once('@').map_or(host, |x| x.1);
+        let host = host.split(':').next().unwrap_or(host);
+        host.strip_prefix("www.").unwrap_or(host)
+    }
+
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            self.host()
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// A bookmark you added (the PDF's own ones are read from the PDF).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub id: String,
+    pub name: String,
+    pub page: usize,
+    pub created_at: String,
+}
+
 impl Excerpt {
+    /// The note and its links as plain text, for the PDF's own comments.
+    pub fn note_and_links(&self) -> String {
+        let mut out = self.note.trim().to_string();
+        for l in &self.links {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            if !l.name.is_empty() {
+                out.push_str(&format!("{}: ", l.name));
+            }
+            out.push_str(&l.url);
+        }
+        out
+    }
+
     pub fn ink(&self) -> Ink {
         match (self.priority, self.colour) {
             (Some(p), _) => Ink::Priority(p),
@@ -429,6 +518,13 @@ pub struct DocState {
     /// Pen strokes, text boxes and sticky notes.
     #[serde(default)]
     pub marks: Vec<Mark>,
+    /// Your own bookmarks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<Bookmark>,
+    /// Changes to the PDF's own bookmarks, by their place in it ("2.0" is
+    /// the first one under the third): a new name, or `None` if removed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outline_edits: BTreeMap<String, Option<String>>,
 }
 
 impl DocState {
@@ -441,6 +537,8 @@ impl DocState {
             version: Self::current_version(),
             excerpts: Vec::new(),
             marks: Vec::new(),
+            bookmarks: Vec::new(),
+            outline_edits: BTreeMap::new(),
         }
     }
 
@@ -499,6 +597,7 @@ impl DocState {
             note: String::new(),
             images: Vec::new(),
             diagram: None,
+            links: Vec::new(),
             created_at: now.to_string(),
             updated_at: now.to_string(),
         };
@@ -535,6 +634,7 @@ impl DocState {
             note: String::new(),
             images: vec![image],
             diagram: None,
+            links: Vec::new(),
             created_at: now.to_string(),
             updated_at: now.to_string(),
         };
@@ -634,6 +734,13 @@ pub fn export_markdown(title: &str, state: &DocState) -> String {
                 out.push_str(&note);
                 out.push_str("\n\n");
             }
+            for l in &e.links {
+                let name = l.label().replace(['[', ']'], "");
+                out.push_str(&format!("- [{name}](<{}>)\n", l.url));
+            }
+            if !e.links.is_empty() {
+                out.push('\n');
+            }
         }
     }
     let mut texts: Vec<&Mark> = state
@@ -683,6 +790,53 @@ mod tests {
             }],
             created_at: "t".into(),
         }
+    }
+
+    #[test]
+    fn links_are_read_as_typed() {
+        let l = |a: &str| Link::new(a, "");
+        assert_eq!(l("google.com").unwrap().url, "https://google.com");
+        assert_eq!(
+            l(" HTTP://www.a.org:80/x?y#z ").unwrap().url,
+            "http://www.a.org:80/x?y#z"
+        );
+        assert_eq!(l("https://www.nature.com/a").unwrap().label(), "nature.com");
+        assert_eq!(Link::new("a.org", " Paper ").unwrap().label(), "Paper");
+        for bad in [
+            "",
+            "hello",
+            "two words.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://",
+            "a..b",
+        ] {
+            assert_eq!(l(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn links_and_bookmarks_are_saved_and_old_files_still_load() {
+        let old = r#"{"version":1,"excerpts":[],"marks":[]}"#;
+        let mut s: DocState = serde_json::from_str(old).unwrap();
+        assert_eq!(s, DocState::new());
+        // Nothing new is written until it is used.
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("bookmarks") && !json.contains("outline_edits"));
+        let a = s.add_highlight(seg(0, 0, "x"), Priority::P1, Style::Highlight, None, "t");
+        let e = s.find_mut(&a).unwrap();
+        e.links.push(Link::new("a.org/p", "Paper").unwrap());
+        assert_eq!(e.note_and_links(), "Paper: https://a.org/p");
+        s.bookmarks.push(Bookmark {
+            id: "b".into(),
+            name: "Start here".into(),
+            page: 3,
+            created_at: "t".into(),
+        });
+        s.outline_edits.insert("0.1".into(), None);
+        let back: DocState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert!(export_markdown("x", &s).contains("- [Paper](<https://a.org/p>)"));
     }
 
     #[test]
