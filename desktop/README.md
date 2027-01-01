@@ -65,7 +65,8 @@ System Settings, Privacy & Security, and click **Open Anyway**).
 - **Side panel**: a bar on top switches between Contents (sections, page
   pictures, figures), Bookmarks (the PDF's own plus yours; rename, delete,
   search), Notes, and Search (this PDF or all your notes, Ctrl/Cmd+F). Each
-  note has a paperclip for links. Code: `src/app/side.rs`.
+  note has a paperclip for links. Code: `src/app/side.rs`. Each part has a
+  banner with its own pen drawing: `src/app/banner.rs`, `assets/banners/`.
 - **Sections for any PDF**: when a PDF has no list of sections, they are
   worked out from its larger, bold and numbered lines, on your computer.
   Code: `src/headings.rs`.

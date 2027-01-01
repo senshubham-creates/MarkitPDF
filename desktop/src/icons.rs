@@ -1089,7 +1089,7 @@ fn extras_behind(p: &Painter, t: f32, c: Pos2, s: f32, colour: Color32) {
     if !flavour().2 {
         return;
     }
-    let u = (std::f32::consts::PI * (t * 1.6).min(1.0)).sin();
+    let u = (std::f32::consts::PI * (t * 1.6).min(1.0)).sin().max(0.0);
     let ink = Color32::from_rgb(0x11, 0x11, 0x11).gamma_multiply(u);
     let _ = colour;
     for j in 0..14 {

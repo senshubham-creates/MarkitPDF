@@ -1,6 +1,7 @@
 //! The MarkitPDF window: the PDF pages, the notes panel, and a round tool
 //! wheel floating over them.
 
+mod banner;
 mod extras;
 mod pages;
 mod selbar;
@@ -1423,7 +1424,7 @@ impl MarkitApp {
         let inset = glass::INSET;
         let mut close = false;
         let full = ui.max_rect().width();
-        side_panel(ui, "search", (full * 0.32).max(380.0))
+        let panel = side_panel(ui, "search", (full * 0.32).max(380.0))
             .min_size(320.0)
             .frame(glass::panel_frame(
                 dark,
@@ -1434,50 +1435,50 @@ impl MarkitApp {
                     bottom: inset,
                 },
                 Margin::symmetric(8, 6),
-            ))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(glass::title("Google", 15.0));
-                    if ui.button("←").on_hover_text("Back").clicked() {
-                        search.back();
+            ));
+        show_panel(ui, panel, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(glass::title("Google", 17.0));
+                if ui.button("←").on_hover_text("Back").clicked() {
+                    search.back();
+                }
+                let mut q = search.query.clone();
+                let width = (ui.available_width() - 160.0).max(80.0);
+                let r = ui.add(
+                    TextEdit::singleline(&mut q)
+                        .desired_width(width)
+                        .hint_text("Search Google"),
+                );
+                if r.changed() {
+                    search.query = q.clone();
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    search.search(&q);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .button("Close")
+                        .on_hover_text("Close the search")
+                        .clicked()
+                    {
+                        close = true;
                     }
-                    let mut q = search.query.clone();
-                    let width = (ui.available_width() - 160.0).max(80.0);
-                    let r = ui.add(
-                        TextEdit::singleline(&mut q)
-                            .desired_width(width)
-                            .hint_text("Search Google"),
-                    );
-                    if r.changed() {
-                        search.query = q.clone();
+                    if ui
+                        .button("Browser")
+                        .on_hover_text("Open this page in your browser")
+                        .clicked()
+                    {
+                        let _ = crate::web::open_in_browser(&search.url());
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        search.search(&q);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button("Close")
-                            .on_hover_text("Close the search")
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                        if ui
-                            .button("Browser")
-                            .on_hover_text("Open this page in your browser")
-                            .clicked()
-                        {
-                            let _ = crate::web::open_in_browser(&search.url());
-                        }
-                    });
                 });
-                ui.add_space(4.0);
-                let rect = ui.available_rect_before_wrap();
-                egui::EmbeddedView::new(crate::web::view_id())
-                    .above()
-                    .show_in(ui, rect);
-                ui.allocate_rect(rect, Sense::hover());
             });
+            ui.add_space(4.0);
+            let rect = ui.available_rect_before_wrap();
+            egui::EmbeddedView::new(crate::web::view_id())
+                .above()
+                .show_in(ui, rect);
+            ui.allocate_rect(rect, Sense::hover());
+        });
         if cfg!(target_os = "linux") {
             search.pump();
             ui.ctx().request_repaint_after(Duration::from_millis(16));
@@ -1912,7 +1913,7 @@ impl MarkitApp {
         let inset = glass::INSET;
         let mut done = false;
         let full = ui.max_rect().width();
-        side_panel(ui, "diagram", (full * 0.45).max(420.0))
+        let panel = side_panel(ui, "diagram", (full * 0.45).max(420.0))
             .min_size(360.0)
             .frame(glass::panel_frame(
                 dark,
@@ -1923,29 +1924,29 @@ impl MarkitApp {
                     bottom: inset,
                 },
                 Margin::symmetric(8, 6),
-            ))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(glass::title("Diagram", 15.0));
-                    ui.weak(format!("for the note on {}", note.to_lowercase()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let label = if closing { "Saving…" } else { "Done" };
-                        if ui
-                            .add_enabled(!closing, egui::Button::new(label))
-                            .on_hover_text("Save the diagram's picture in the note and close")
-                            .clicked()
-                        {
-                            done = true;
-                        }
-                    });
+            ));
+        show_panel(ui, panel, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(glass::title("Diagram", 17.0));
+                ui.weak(format!("for the note on {}", note.to_lowercase()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if closing { "Saving…" } else { "Done" };
+                    if ui
+                        .add_enabled(!closing, egui::Button::new(label))
+                        .on_hover_text("Save the diagram's picture in the note and close")
+                        .clicked()
+                    {
+                        done = true;
+                    }
                 });
-                ui.add_space(4.0);
-                let rect = ui.available_rect_before_wrap();
-                egui::EmbeddedView::new(diagram::view_id())
-                    .above()
-                    .show_in(ui, rect);
-                ui.allocate_rect(rect, Sense::hover());
             });
+            ui.add_space(4.0);
+            let rect = ui.available_rect_before_wrap();
+            egui::EmbeddedView::new(diagram::view_id())
+                .above()
+                .show_in(ui, rect);
+            ui.allocate_rect(rect, Sense::hover());
+        });
         if done && let Some(ed) = &mut self.diagram {
             ed.start_closing();
         }
@@ -2582,6 +2583,10 @@ impl MarkitApp {
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         let narrow = phone::narrow(ui.max_rect().width());
+        // The title stands out; the rest is small.
+        if let Some(f) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Body) {
+            f.size = 11.5;
+        }
         ui.horizontal_centered(|ui| {
             if narrow && let Some(doc) = &self.doc {
                 // Room for the page, and one message or the title.
@@ -2757,6 +2762,7 @@ impl MarkitApp {
         let inset = glass::INSET;
         if !ink_home || self.status.is_some() {
             egui::Panel::bottom("footer")
+                .show_separator_line(false)
                 .exact_size(32.0 + inset as f32)
                 .frame(glass::panel_frame(
                     dark,
@@ -2792,53 +2798,51 @@ impl MarkitApp {
                     .default_size(if phone::is_phone() { 320.0 } else { 360.0 })
                     .min_size(260.0)
             };
-            let panel = panel
-                .resizable(true)
-                .frame(glass::panel_frame(
+            let panel = panel.resizable(true).frame(glass::panel_frame(
+                dark,
+                Margin {
+                    left: if below { inset } else { 0 },
+                    right: inset,
+                    top: inset,
+                    bottom: inset,
+                },
+                Margin::symmetric(12, 6),
+            ));
+            let panel = show_panel(ui, panel, |ui| {
+                if below {
+                    // Keep its height however few notes there are.
+                    ui.set_min_height(ui.available_height());
+                }
+                glass::sheen(
+                    ui.painter(),
+                    ui.max_rect().expand2(Vec2::new(12.0, 6.0)),
+                    glass::radius() as f32,
                     dark,
-                    Margin {
-                        left: if below { inset } else { 0 },
-                        right: inset,
-                        top: inset,
-                        bottom: inset,
-                    },
-                    Margin::symmetric(12, 6),
-                ))
-                .show(ui, |ui| {
-                    if below {
-                        // Keep its height however few notes there are.
-                        ui.set_min_height(ui.available_height());
-                    }
-                    glass::sheen(
-                        ui.painter(),
-                        ui.max_rect().expand2(Vec2::new(12.0, 6.0)),
-                        glass::radius() as f32,
-                        dark,
+                );
+                if let Some(doc) = &mut self.doc {
+                    let mut fmt = (self.settings.note_font.clone(), self.settings.note_size);
+                    let notion = NotionButtons {
+                        sending: self.notion.sending.is_some(),
+                        has_page: self.notion.config.pages.contains_key(&doc.doc_id),
+                    };
+                    notes_request = side::show(
+                        ui,
+                        doc,
+                        &mut self.side,
+                        side::NotesCtx {
+                            fmt: &mut fmt,
+                            diagram_open: diagram_note.as_deref(),
+                            notion,
+                            store: self.store.as_ref(),
+                            recent: &self.recent,
+                        },
                     );
-                    if let Some(doc) = &mut self.doc {
-                        let mut fmt = (self.settings.note_font.clone(), self.settings.note_size);
-                        let notion = NotionButtons {
-                            sending: self.notion.sending.is_some(),
-                            has_page: self.notion.config.pages.contains_key(&doc.doc_id),
-                        };
-                        notes_request = side::show(
-                            ui,
-                            doc,
-                            &mut self.side,
-                            side::NotesCtx {
-                                fmt: &mut fmt,
-                                diagram_open: diagram_note.as_deref(),
-                                notion,
-                                store: self.store.as_ref(),
-                                recent: &self.recent,
-                            },
-                        );
-                        if fmt != (self.settings.note_font.clone(), self.settings.note_size) {
-                            (self.settings.note_font, self.settings.note_size) = fmt;
-                            settings_dirty = true;
-                        }
+                    if fmt != (self.settings.note_font.clone(), self.settings.note_size) {
+                        (self.settings.note_font, self.settings.note_size) = fmt;
+                        settings_dirty = true;
                     }
-                });
+                }
+            });
             notes_rect = Some(panel.response.rect);
         }
         if settings_dirty {
@@ -2887,6 +2891,13 @@ impl MarkitApp {
         // On a Mac the window's title bar is see-through (the traffic
         // lights sit over the backdrop), so pages start below it.
         let top = if cfg!(target_os = "macos") { 28 } else { 0 };
+        // The pages end where the notes do, a little above the footer. (Notes
+        // under the pages have that space above them already.)
+        let gap = if self.doc.is_some() && !(below && notes_rect.is_some()) {
+            inset
+        } else {
+            0
+        };
         let mut snipped = None;
         let tools = PageTools {
             merge: self.settings.merge,
@@ -2901,6 +2912,7 @@ impl MarkitApp {
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::NONE.inner_margin(Margin {
                 top,
+                bottom: gap,
                 ..Margin::ZERO
             }))
             .show(ui, |ui| {
@@ -3167,6 +3179,27 @@ fn options_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_wrapped(add);
 }
 
+/// Shows a panel you can resize, without egui's line along its edge: it is
+/// drawn on the background, and dark while you point at it. The pointer
+/// still turns into arrows there.
+fn show_panel<R>(
+    ui: &mut egui::Ui,
+    panel: egui::Panel,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let style = ui.style().clone();
+    let w = &mut ui.visuals_mut().widgets;
+    w.hovered.fg_stroke = Stroke::NONE;
+    w.active.fg_stroke = Stroke::NONE;
+    let inside = style.clone();
+    let shown = panel.show_separator_line(false).show(ui, |ui| {
+        ui.set_style(inside);
+        add(ui)
+    });
+    ui.set_style(style);
+    shown
+}
+
 /// The panel for draw.io or Google: beside the notes, or the whole screen
 /// on a phone.
 fn side_panel(ui: &egui::Ui, id: &'static str, width: f32) -> egui::Panel {
@@ -3388,6 +3421,9 @@ fn pages_view(
         height: content_h,
     } = PageStack::new(&doc.pdf.page_sizes, scale, ui.available_width());
 
+    // A faint scroll bar until you reach for it: a dark one looks like a
+    // line beside the pages.
+    ui.spacing_mut().scroll.active_handle_opacity = 0.25;
     let mut area = ScrollArea::both()
         .id_salt(("pages", tools.right))
         .auto_shrink(false);
@@ -4883,24 +4919,11 @@ fn notes_panel(
     links: &mut side::LinksUi,
     notice: &mut Option<String>,
 ) -> Option<NotesRequest> {
-    ui.add_space(4.0);
-    let mut cards = false;
-    ui.horizontal(|ui| {
-        ui.label(glass::title("Notes", 15.0));
-        ui.weak(format!("{}", doc.state.excerpts.len()));
-        if !doc.state.excerpts.is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                cards = ui
-                    .button("Flashcards")
-                    .on_hover_text("Go through your highlights with the key words hidden")
-                    .clicked();
-            });
-        }
-    });
-    if cards {
-        return Some(NotesRequest::Flashcards);
-    }
-    ui.add_space(4.0);
+    let line = match doc.state.excerpts.len() {
+        0 => "None yet".to_string(),
+        n => format!("{n} so far"),
+    };
+    banner::show(ui, banner::Banner::Notes, &line);
     if doc.state.excerpts.is_empty() {
         ui.add_space(12.0);
         ui.weak(
@@ -4915,7 +4938,11 @@ fn notes_panel(
     // Export, always in reach at the bottom of the notes.
     egui::Panel::bottom("notes-export")
         .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
+        .show_separator_line(false)
         .show(ui, |ui| {
+            if let Some(f) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button) {
+                f.size = 12.0;
+            }
             // One row of short names on an upright phone.
             let short = phone::narrow(ui.available_width());
             let say = |long: &'static str, brief: &'static str| if short { brief } else { long };
@@ -4958,14 +4985,27 @@ fn notes_panel(
                     *request = Some(NotesRequest::OpenInNotion);
                 }
             };
+            let cards = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
+                if ui
+                    .button(say("Flashcards", "Cards"))
+                    .on_hover_text("Go through your highlights with the key words hidden")
+                    .clicked()
+                {
+                    *request = Some(NotesRequest::Flashcards);
+                }
+            };
             if short {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     files(ui, &mut request);
                     to_notion(ui, &mut request);
+                    cards(ui, &mut request);
                 });
             } else {
-                ui.horizontal(|ui| files(ui, &mut request));
-                ui.horizontal(|ui| to_notion(ui, &mut request));
+                ui.horizontal_wrapped(|ui| files(ui, &mut request));
+                ui.horizontal_wrapped(|ui| {
+                    to_notion(ui, &mut request);
+                    cards(ui, &mut request);
+                });
             }
         });
 
@@ -5014,7 +5054,11 @@ fn notes_panel(
                             None => "–",
                         };
                         egui::ComboBox::from_id_salt(("prio", &id))
-                            .selected_text(RichText::new(label).color(accent).strong())
+                            .selected_text(
+                                RichText::new(label)
+                                    .color(accent)
+                                    .font(glass::semibold(12.0)),
+                            )
                             .width(52.0)
                             .show_ui(ui, |ui| {
                                 for opt in Priority::ALL {
@@ -5064,7 +5108,7 @@ fn notes_panel(
                     let open = ui
                         .ctx()
                         .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let font = FontId::proportional(QUOTE_SIZE);
                     let width = ui.available_width();
                     let cut = ui.fonts_mut(|f| {
                         let g = f.layout(quote.clone(), font, Color32::WHITE, width);
@@ -5079,6 +5123,7 @@ fn notes_panel(
                     };
                     let quote_label = egui::Label::new(
                         RichText::new(shown)
+                            .size(QUOTE_SIZE)
                             .italics()
                             .color(ui.visuals().weak_text_color()),
                     )
@@ -5100,7 +5145,7 @@ fn notes_panel(
                         if ui
                             .add(
                                 egui::Label::new(
-                                    RichText::new(arrow).size(13.0).color(accent).strong(),
+                                    RichText::new(arrow).size(12.0).color(accent).strong(),
                                 )
                                 .sense(Sense::click()),
                             )
@@ -5604,6 +5649,8 @@ fn sticker_tile(ui: &mut egui::Ui, art: &str, size: Vec2, fav: bool) -> TileClic
 
 /// Highlighted text in a note shows this many lines before it folds.
 const QUOTE_LINES: usize = 8;
+/// Its text is smaller than your own.
+const QUOTE_SIZE: f32 = 12.0;
 
 /// Where to fold laid-out text after `lines` lines: the number of
 /// characters in those lines, or `None` if it fits.

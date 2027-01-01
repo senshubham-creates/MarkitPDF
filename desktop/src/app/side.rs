@@ -1,6 +1,7 @@
 //! The side panel: a bar on top that switches between the PDF's contents,
 //! bookmarks, notes and search.
 
+use super::banner::{self, Banner};
 use super::*;
 use crate::find;
 use crate::icons;
@@ -252,48 +253,43 @@ fn tab_bar(ui: &mut egui::Ui, now: Tab) -> Option<Tab> {
 }
 
 /// A small bar of words in the middle of the panel.
-fn words_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, now: &mut T, items: &[(T, &str)]) -> bool {
+fn words<T: Copy + PartialEq>(ui: &mut egui::Ui, now: &mut T, items: &[(T, &str)]) -> bool {
     let font = FontId::proportional(13.0);
-    let widths: Vec<f32> = items
-        .iter()
-        .map(|(_, t)| {
-            let g = ui
-                .painter()
-                .layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE);
-            g.size().x + 20.0
-        })
-        .collect();
-    let total: f32 = widths.iter().sum::<f32>() + 6.0;
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-        bar_frame(ui).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for ((item, text), w) in items.iter().zip(widths) {
-                let on = *item == *now;
-                let resp = choice(ui, Vec2::new(w, 26.0), on, text);
-                let v = ui.visuals();
-                let colour = if on {
-                    v.strong_text_color()
-                } else {
-                    v.text_color()
-                };
-                ui.painter().text(
-                    resp.rect.center(),
-                    Align2::CENTER_CENTER,
-                    text,
-                    font.clone(),
-                    colour,
-                );
-                if resp.clicked() && !on {
-                    *now = *item;
-                    changed = true;
-                }
+    bar_frame(ui).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (item, text) in items {
+            let w = ui
+                .painter()
+                .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+                + 20.0;
+            let on = *item == *now;
+            let resp = choice(ui, Vec2::new(w, 26.0), on, text);
+            let v = ui.visuals();
+            let colour = if on {
+                v.strong_text_color()
+            } else {
+                v.text_color()
+            };
+            ui.painter().text(
+                resp.rect.center(),
+                Align2::CENTER_CENTER,
+                text,
+                font.clone(),
+                colour,
+            );
+            if resp.clicked() && !on {
+                *now = *item;
+                changed = true;
             }
-        });
+        }
     });
     changed
 }
+
+const ICON_BUTTON: Vec2 = Vec2::new(30.0, 28.0);
 
 /// A small icon button in the text colour.
 pub(super) fn small_button(
@@ -331,7 +327,7 @@ fn icon_choice(
     colour: Color32,
     tip: &str,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(ICON_BUTTON, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
     if resp.hovered() || on || resp.has_focus() {
         let fill = ui.visuals().widgets.hovered.weak_bg_fill;
@@ -348,68 +344,58 @@ fn entered(ui: &egui::Ui, resp: &egui::Response) -> bool {
     resp.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
 }
 
-fn heading(
-    ui: &mut egui::Ui,
-    title: &str,
-    count: Option<usize>,
-    right: impl FnOnce(&mut egui::Ui),
-) {
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.set_min_height(28.0);
-        ui.label(glass::title(title, 15.0));
-        if let Some(n) = count {
-            ui.weak(n.to_string());
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            right(ui);
-        });
-    });
-    ui.add_space(2.0);
+/// "1 page", "2 pages".
+fn count(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-fn line_under(ui: &egui::Ui, rect: Rect) {
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        ui.visuals().widgets.noninteractive.bg_stroke,
-    );
+fn line_at(ui: &egui::Ui, rect: Rect, y: f32) {
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter().hline(rect.x_range(), y, line);
 }
 
 // ----- contents ------------------------------------------------------------
 
 fn contents(ui: &mut egui::Ui, doc: &mut OpenDoc, side: &mut Side) -> Option<NotesRequest> {
-    let part = side.part;
-    let mut arrange = false;
-    heading(ui, "Contents", None, |ui| {
-        if part == Part::Sections && !doc.outline.is_empty() {
-            ui.weak(if doc.headings.done {
-                "Found in the text"
-            } else {
-                "From this PDF"
+    let line = match side.part {
+        Part::Sections => match doc.outline.iter().map(sections_in).sum() {
+            0 => String::new(),
+            n if doc.headings.done => format!("{}, found in the text", count(n, "section")),
+            n => count(n, "section"),
+        },
+        Part::Pages => count(doc.pdf.page_count(), "page"),
+        Part::Figures => match doc.figures.found.len() {
+            0 => String::new(),
+            n => count(n, "figure"),
+        },
+    };
+    banner::show(ui, Banner::Contents, &line);
+    let (mut arrange, mut beside) = (false, true);
+    ui.horizontal(|ui| {
+        if words(
+            ui,
+            &mut side.part,
+            &[
+                (Part::Sections, "Sections"),
+                (Part::Pages, "Pages"),
+                (Part::Figures, "Figures"),
+            ],
+        ) {
+            side.show_page = true;
+        }
+        beside = ui.available_width() > 76.0;
+        if side.part == Part::Pages && beside {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                arrange = arrange_button(ui);
             });
         }
-        if part == Part::Pages {
-            arrange = ui
-                .button("Arrange")
-                .on_hover_text("Reorder, rotate, delete or split pages, or add another PDF")
-                .clicked();
-        }
     });
+    // In a slim panel, under the row.
+    if side.part == Part::Pages && !beside {
+        arrange = arrange_button(ui);
+    }
     if arrange {
         return Some(NotesRequest::Arrange);
-    }
-    if words_bar(
-        ui,
-        &mut side.part,
-        &[
-            (Part::Sections, "Sections"),
-            (Part::Pages, "Pages"),
-            (Part::Figures, "Figures"),
-        ],
-    ) {
-        side.show_page = true;
     }
     ui.add_space(4.0);
     match side.part {
@@ -418,6 +404,17 @@ fn contents(ui: &mut egui::Ui, doc: &mut OpenDoc, side: &mut Side) -> Option<Not
         Part::Figures => figures(ui, doc),
     }
     None
+}
+
+fn arrange_button(ui: &mut egui::Ui) -> bool {
+    ui.button("Arrange")
+        .on_hover_text("Reorder, rotate, delete or split pages, or add another PDF")
+        .clicked()
+}
+
+/// A section and all those in it.
+fn sections_in(item: &OutlineItem) -> usize {
+    1 + item.children.iter().map(sections_in).sum::<usize>()
 }
 
 /// Looks for sections in the text of a PDF that has no list of them. Says
@@ -474,13 +471,19 @@ fn section_rows(
     depth: usize,
     go: &mut Option<(usize, Option<f32>)>,
 ) {
-    for item in items {
+    for (n, item) in items.iter().enumerate() {
         let indent = 8.0 + 18.0 * depth.min(6) as f32;
         let width = (ui.available_width() - indent - 8.0).max(40.0);
-        let text = if depth == 0 {
-            RichText::new(&item.title).strong()
+        // The main sections stand out; those in them are smaller.
+        let (text, pad) = if depth == 0 {
+            (
+                RichText::new(&item.title)
+                    .font(glass::semibold(15.0))
+                    .strong(),
+                21.0,
+            )
         } else {
-            RichText::new(&item.title)
+            (RichText::new(&item.title).size(13.0), 13.0)
         };
         let galley = egui::WidgetText::from(text).into_galley(
             ui,
@@ -488,7 +491,7 @@ fn section_rows(
             width,
             egui::TextStyle::Body,
         );
-        let size = Vec2::new(ui.available_width(), galley.size().y + 18.0);
+        let size = Vec2::new(ui.available_width(), galley.size().y + pad);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, item.page.is_some(), &item.title)
@@ -504,7 +507,9 @@ fn section_rows(
                 rect.center().y - galley.size().y / 2.0,
             );
             ui.painter().galley(at, galley, v.text_color());
-            line_under(ui, rect);
+            if depth == 0 && n > 0 {
+                line_at(ui, rect, rect.top());
+            }
         }
         if let Some(page) = item.page
             && resp
@@ -638,7 +643,7 @@ fn page_pictures(ui: &mut egui::Ui, doc: &mut OpenDoc, show_current: bool) {
                         Pos2::new(cell.center().x, cell.bottom() + 12.0),
                         Align2::CENTER_CENTER,
                         format!("Page {}", page + 1),
-                        FontId::proportional(13.0),
+                        FontId::proportional(12.0),
                         if current {
                             v.strong_text_color()
                         } else {
@@ -687,7 +692,7 @@ fn figures(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                 let h = (inner * f.area.h / f.area.w.max(1.0)).min(230.0);
                 let galley = ui.painter().layout(
                     f.caption.clone(),
-                    egui::TextStyle::Body.resolve(ui.style()),
+                    FontId::proportional(14.5),
                     ui.visuals().strong_text_color(),
                     inner,
                 );
@@ -734,7 +739,7 @@ fn figures(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                         under,
                         Align2::LEFT_TOP,
                         format!("Page {}", f.page + 1),
-                        FontId::proportional(12.5),
+                        FontId::proportional(12.0),
                         ui.visuals().weak_text_color(),
                     );
                 }
@@ -772,36 +777,22 @@ fn bookmarks(ui: &mut egui::Ui, doc: &mut OpenDoc, side: &mut Side) {
     let tree = Tree::new(&doc.outline, &doc.state);
     let b = &mut side.bookmarks;
     let parents = tree.parents();
-    heading(ui, "Bookmarks", Some(tree.len()), |ui| {
-        if !parents.is_empty()
-            && small_button(ui, icons::MARK_ALL, 20.0, false, "Open or close all").clicked()
-        {
-            b.closed = if b.closed.is_empty() {
-                parents.clone()
-            } else {
-                Vec::new()
-            };
-        }
-        let tip = format!("Add a bookmark to page {}", doc.current_page + 1);
-        if small_button(ui, icons::MARK_ADD, 20.0, b.adding.is_some(), &tip).clicked() {
-            b.adding = match b.adding {
-                Some(_) => None,
-                None => Some(String::new()),
-            };
-            b.renaming = None;
-            b.focus = b.adding.is_some();
-        }
-    });
+    banner::show(ui, Banner::Bookmarks, &format!("{} saved", tree.len()));
+    let tip = format!("Add a bookmark to page {}", doc.current_page + 1);
     if tree.is_empty() && b.adding.is_none() {
-        ui.add_space(8.0);
-        ui.weak(
-            "This PDF has no bookmarks of its own. Press the ribbon with a plus to save \
-             the page you are on.",
-        );
+        ui.weak("This PDF has no bookmarks of its own. Save the page you are on:");
+        ui.add_space(4.0);
+        if ui.button(tip).clicked() {
+            b.adding = Some(String::new());
+            b.focus = true;
+        }
         return;
     }
     ui.horizontal(|ui| {
-        let w = ui.available_width() - 38.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        // The box, and the buttons after it.
+        let buttons = if parents.is_empty() { 2.0 } else { 3.0 };
+        let w = ui.available_width() - buttons * (ICON_BUTTON.x + 4.0);
         ui.add_sized(
             [w, 28.0],
             TextEdit::singleline(&mut b.query)
@@ -819,6 +810,23 @@ fn bookmarks(ui: &mut egui::Ui, doc: &mut OpenDoc, side: &mut Side) {
         {
             b.editing = !b.editing;
             b.renaming = None;
+        }
+        if small_button(ui, icons::MARK_ADD, 20.0, b.adding.is_some(), &tip).clicked() {
+            b.adding = match b.adding {
+                Some(_) => None,
+                None => Some(String::new()),
+            };
+            b.renaming = None;
+            b.focus = b.adding.is_some();
+        }
+        if !parents.is_empty()
+            && small_button(ui, icons::MARK_ALL, 20.0, false, "Open or close all").clicked()
+        {
+            b.closed = if b.closed.is_empty() {
+                parents.clone()
+            } else {
+                Vec::new()
+            };
         }
     });
     ui.add_space(4.0);
@@ -1055,8 +1063,12 @@ fn bookmark_row(ui: &mut egui::Ui, row: &Row, b: &mut BookmarksUi) -> Option<Mar
     }
     let mut job = egui::text::LayoutJob::simple_singleline(
         row.name.clone(),
-        egui::TextStyle::Body.resolve(ui.style()),
-        if own { strong } else { text },
+        if depth == 0 {
+            glass::semibold(14.5)
+        } else {
+            FontId::proportional(13.0)
+        },
+        if own || depth == 0 { strong } else { text },
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(name_rect.width() - 8.0);
     let galley = ui.painter().layout_job(job);
@@ -1107,7 +1119,7 @@ fn bookmark_row(ui: &mut egui::Ui, row: &Row, b: &mut BookmarksUi) -> Option<Mar
     } else if let Some(page) = row.page {
         let g =
             ui.painter()
-                .layout_no_wrap((page + 1).to_string(), FontId::proportional(12.5), weak);
+                .layout_no_wrap((page + 1).to_string(), FontId::proportional(11.5), weak);
         let chip = Rect::from_center_size(
             Pos2::new(
                 right.right() - g.size().x.max(10.0) / 2.0 - 7.0,
@@ -1131,7 +1143,7 @@ fn search(
     notes: &NotesCtx<'_>,
 ) -> Option<NotesRequest> {
     let s = &mut side.search;
-    heading(ui, "Search", None, |_| {});
+    banner::show(ui, Banner::Search, "");
     let resp = ui.add_sized(
         [ui.available_width(), 30.0],
         TextEdit::singleline(&mut s.query)
@@ -1166,11 +1178,13 @@ fn search(
         }
     }
     ui.add_space(6.0);
-    words_bar(
-        ui,
-        &mut s.all_notes,
-        &[(false, "This PDF"), (true, "All notes")],
-    );
+    ui.horizontal(|ui| {
+        words(
+            ui,
+            &mut s.all_notes,
+            &[(false, "This PDF"), (true, "All notes")],
+        )
+    });
     ui.add_space(4.0);
     doc.find.set_query(if s.all_notes { "" } else { &s.query });
     if s.query.trim().chars().count() < find::MIN_QUERY {
@@ -1255,7 +1269,7 @@ fn result_row(
     let v = ui.visuals();
     let dark = v.dark_mode;
     let (text, strong, weak) = (v.text_color(), v.strong_text_color(), v.weak_text_color());
-    let size = 13.5;
+    let size = 14.0;
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = ui.available_width() - 20.0;
     let fmt = |size: f32, colour: Color32, italics: bool| egui::TextFormat {
@@ -1265,7 +1279,7 @@ fn result_row(
         line_height: Some(size * 1.4),
         ..Default::default()
     };
-    job.append(head, 0.0, fmt(12.5, weak, false));
+    job.append(head, 0.0, fmt(11.5, weak, false));
     for (around, quote) in lines {
         let colour = if *quote { weak } else { text };
         job.append("\n", 0.0, fmt(size, colour, *quote));
@@ -1301,7 +1315,7 @@ fn result_row(
         }
         ui.painter()
             .galley(rect.min + Vec2::new(10.0, 9.0), galley, text);
-        line_under(ui, rect);
+        line_at(ui, rect, rect.bottom());
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

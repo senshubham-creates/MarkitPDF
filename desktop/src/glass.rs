@@ -682,7 +682,23 @@ pub fn title(text: &str, size: f32) -> egui::RichText {
             .family(egui::FontFamily::Name("ink-serif-medium".into()))
             .size(size * 1.25)
     } else {
-        egui::RichText::new(text).strong().size(size)
+        egui::RichText::new(text).strong().font(semibold(size))
+    }
+}
+
+/// The app's heavier lettering, for headings and names.
+pub fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(crate::rich::SEMIBOLD.into()))
+}
+
+/// The name on a banner: the largest text in a panel.
+pub fn heading(text: &str) -> egui::RichText {
+    if ink() || current().0 == ThemeName::Matte {
+        egui::RichText::new(text)
+            .family(egui::FontFamily::Name("ink-serif-medium".into()))
+            .size(23.0)
+    } else {
+        title(text, 19.0)
     }
 }
 /// Space between a floating panel and the window edge.

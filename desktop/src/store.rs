@@ -260,7 +260,7 @@ impl Default for Settings {
             merge: false,
             notes_visible: true,
             note_font: crate::rich::NoteFont::default(),
-            note_size: 14.0,
+            note_size: 15.0,
             appearance: Appearance::System,
             theme: crate::glass::ThemeName::default(),
             background: None,
@@ -409,10 +409,15 @@ impl Store {
     }
 
     pub fn settings(&self) -> Settings {
-        fs::read(self.root.join("settings.json"))
+        let mut s: Settings = fs::read(self.root.join("settings.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Medium notes used to be 14.
+        if s.note_size == 14.0 {
+            s.note_size = 15.0;
+        }
+        s
     }
 
     /// The app's data folder.
