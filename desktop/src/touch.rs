@@ -1,34 +1,39 @@
-//! Fitting the app on a phone: the same screens and tools, laid out for a
-//! narrow window and for fingers.
+//! Fingers on an iPad: the same screens and tools as on a computer, used by
+//! touch. It is always held sideways, so nothing needs a narrower layout.
 //!
-//! Set `MARKITPDF_PHONE=412x915` when running on a computer to see the
-//! phone layout in a window of that size.
+//! Set `MARKITPDF_IPAD=1210x834` when running on a computer to try it in a
+//! window of that size (an 11-inch iPad Pro); the mouse is then one finger.
 
 use std::sync::OnceLock;
 
-use eframe::egui::{Event, Pos2, Vec2};
+use eframe::egui::{Event, Pos2, Rect, Vec2};
 
-/// Size from `MARKITPDF_PHONE`, to try the phone layout on a computer.
+/// Size from `MARKITPDF_IPAD`, to try the iPad version on a computer.
 pub fn preview() -> Option<Vec2> {
-    let v = std::env::var("MARKITPDF_PHONE").ok()?;
+    let v = std::env::var("MARKITPDF_IPAD").ok()?;
     let (w, h) = v.split_once('x')?;
     Some(Vec2::new(w.parse().ok()?, h.parse().ok()?))
 }
 
-/// Whether this is a phone or tablet (or a preview of one).
-pub fn is_phone() -> bool {
-    static PHONE: OnceLock<bool> = OnceLock::new();
-    *PHONE.get_or_init(|| cfg!(target_os = "android") || preview().is_some())
+/// Whether fingers do the work: on an iPad, or a preview of one.
+pub fn is_touch() -> bool {
+    static TOUCH: OnceLock<bool> = OnceLock::new();
+    *TOUCH.get_or_init(|| cfg!(target_os = "ios") || preview().is_some())
 }
 
-/// Whether things side by side should go one under the other.
-pub fn narrow(width: f32) -> bool {
-    is_phone() && width < 620.0
+/// In a preview, leaves out what an iPad's status bar (top) and home line
+/// (bottom) take; a real one reports that itself.
+pub fn clear_area(mut window: Rect) -> Rect {
+    if preview().is_some() {
+        window.min.y += 24.0;
+        window.max.y -= 20.0;
+    }
+    window
 }
 
-/// `phone` on a phone, else `computer`: for words like "tap" and "click".
-pub fn say<'a>(computer: &'a str, phone: &'a str) -> &'a str {
-    if is_phone() { phone } else { computer }
+/// `touch` on an iPad, else `computer`: for words like "tap" and "click".
+pub fn say<'a>(computer: &'a str, touch: &'a str) -> &'a str {
+    if is_touch() { touch } else { computer }
 }
 
 /// What the fingers on the pages are doing, from the first one down until

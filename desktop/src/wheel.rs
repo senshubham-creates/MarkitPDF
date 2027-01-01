@@ -850,20 +850,12 @@ pub fn show(
         .unwrap_or(bounds.min + Vec2::splat(reach(true, false) + 24.0));
     let open = state.open;
     let keep_in = |at: Pos2| {
-        if open && !crate::phone::is_phone() {
+        if open {
             let (c, left) = keep_open_in(at, bounds);
             BUTTONS_LEFT.store(left, Ordering::Relaxed);
             return c;
         }
-        let mut c = clamp_center(at, wheel_r, bounds);
-        // On a phone the open wheel is wider than the screen. Its buttons are
-        // all on the right, so it is the left side that may stick out.
-        if crate::phone::is_phone() {
-            BUTTONS_LEFT.store(false, Ordering::Relaxed);
-            let right = bounds.max.x - wheel_r;
-            c.x = c.x.min(right.max(bounds.min.x + RING_R));
-        }
-        c
+        clamp_center(at, wheel_r, bounds)
     };
     let mut center = keep_in(start);
     let mut changed = state.center != Some(center) && state.center.is_some();

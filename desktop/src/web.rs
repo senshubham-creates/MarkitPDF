@@ -8,7 +8,6 @@
 
 use std::path::Path;
 
-#[cfg(not(target_os = "android"))]
 use anyhow::Context as _;
 use anyhow::Result;
 
@@ -19,7 +18,6 @@ pub fn view_id() -> eframe::egui::Id {
     eframe::egui::Id::unique("markitpdf-search-view")
 }
 
-#[cfg(not(target_os = "android"))]
 const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) \
 AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
 
@@ -83,23 +81,7 @@ pub fn claude_app_url(q: &str) -> String {
     }
 }
 
-/// Asks Claude about `q`. Android opens the Claude app when it is there
-/// (it takes claude.ai links) and the browser otherwise.
-#[cfg(target_os = "android")]
-pub fn ask_claude(q: &str) -> Result<&'static str> {
-    crate::android::open_url(&claude_url(q));
-    Ok("the Claude app or your browser")
-}
-
-/// Opens `url` in the default browser (or the app that owns it).
-#[cfg(target_os = "android")]
-pub fn open_in_browser(url: &str) -> Result<()> {
-    crate::android::open_url(url);
-    Ok(())
-}
-
 /// Whether something (the Claude desktop app) opens `claude://` links.
-#[cfg(not(target_os = "android"))]
 fn claude_app_installed() -> bool {
     use std::process::{Command, Stdio};
     let quiet = |mut c: Command| {
@@ -135,7 +117,6 @@ fn claude_app_installed() -> bool {
 
 /// Asks Claude about `q`: in the Claude desktop app when it is installed,
 /// otherwise in the browser. Returns where it went.
-#[cfg(not(target_os = "android"))]
 pub fn ask_claude(q: &str) -> Result<&'static str> {
     if claude_app_installed() && open_with_system(&claude_app_url(q)).is_ok() {
         return Ok("the Claude app");
@@ -147,14 +128,12 @@ pub fn ask_claude(q: &str) -> Result<&'static str> {
 /// Opens the web page `url` in the default browser. Addresses come from pages
 /// too, so anything else (a file, another app's own scheme) is refused: the
 /// system would open it, whatever it is.
-#[cfg(not(target_os = "android"))]
 pub fn open_in_browser(url: &str) -> Result<()> {
     anyhow::ensure!(is_web(url), "that isn't a web address");
     open_with_system(url)
 }
 
 /// Hands `url` to whatever opens it. Only for addresses made by the app.
-#[cfg(not(target_os = "android"))]
 fn open_with_system(url: &str) -> Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
@@ -180,32 +159,13 @@ pub struct Search {
     pub query: String,
     /// What its pages send (see `clip.js`), and the key that proves it is
     /// our script talking.
-    #[cfg(not(target_os = "android"))]
     sent: std::sync::mpsc::Receiver<String>,
-    #[cfg(not(target_os = "android"))]
     key: String,
     /// Where the page is in the window.
     at: eframe::egui::Pos2,
 }
 
 impl Search {
-    /// Android: one of the system's web views, laid over the app.
-    #[cfg(target_os = "android")]
-    pub fn open<W>(
-        _window: &W,
-        _data_dir: &Path,
-        q: &str,
-        _repaint: eframe::egui::Context,
-    ) -> Result<Self> {
-        Ok(Search {
-            // Its own browser name already is a phone's.
-            panel: WebPanel::open("search", &google_url(q), "", "", false),
-            query: q.to_string(),
-            at: Default::default(),
-        })
-    }
-
-    #[cfg(not(target_os = "android"))]
     pub fn open(
         window: &impl wry::raw_window_handle::HasWindowHandle,
         data_dir: &Path,
@@ -256,9 +216,6 @@ impl Search {
     /// What the page sent since the last time, each with the place its
     /// positions count from.
     pub fn messages(&self) -> Vec<(crate::clip::Message, eframe::egui::Pos2)> {
-        #[cfg(target_os = "android")]
-        return Vec::new();
-        #[cfg(not(target_os = "android"))]
         self.sent
             .try_iter()
             .filter_map(|raw| Some((crate::clip::message(&self.key, &raw)?, self.at)))
@@ -320,7 +277,6 @@ mod tests {
             "",
         ] {
             assert!(!is_web(bad), "{bad}");
-            #[cfg(not(target_os = "android"))]
             assert!(open_in_browser(bad).is_err(), "{bad}");
         }
     }

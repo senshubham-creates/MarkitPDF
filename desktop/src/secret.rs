@@ -1,7 +1,6 @@
 //! Your Notion token in the system's password store: the Keychain on a Mac,
-//! Credential Manager on Windows. Android and Linux have none that the app
-//! uses; the token then stays in a file that only you (on Android, only this
-//! app) can read.
+//! Credential Manager on Windows. Linux has none that the app uses; the
+//! token then stays in a file that only you can read.
 
 use anyhow::Result;
 

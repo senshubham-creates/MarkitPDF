@@ -1,9 +1,9 @@
-# MarkitPDF for Windows, macOS and Android (Rust)
+# MarkitPDF for Windows and macOS (Rust)
 
 MarkitPDF is a desktop app for reading PDFs, highlighting what matters by
 priority (P1 to P4), and keeping a note with each highlight. This folder is a
-native rewrite of the web app in Rust. It runs on Windows, macOS and Android
-with no browser, server or account.
+native rewrite of the web app in Rust. It runs on Windows and macOS with no
+browser, server or account.
 
 ## Download and run
 
@@ -15,7 +15,6 @@ run on the repository's Actions tab and download the file for your computer:
 | Windows 10/11 | `MarkitPDF-windows-x64` | Unzip, then double-click `MarkitPDF.exe`. Keep `pdfium.dll` and the `drawio` and `voice` folders next to it. |
 | Mac with Apple silicon (M1 and later) | `MarkitPDF-macos-apple-silicon` | Unzip, then drag `MarkitPDF.app` to Applications. |
 | Mac with Intel | `MarkitPDF-macos-intel` | Same as above. |
-| Android 9 or later | `MarkitPDF-android` | Unzip, open `MarkitPDF-android.apk` on the phone and allow your browser or file app to install unknown apps. |
 
 The builds are not signed yet. Windows SmartScreen may say "Windows protected
 your PC": click **More info**, then **Run anyway**. On a Mac, the first time,
@@ -70,8 +69,7 @@ System Settings, Privacy & Security, and click **Open Anyway**).
 - **Into a note**: the plus on a note adds pictures from files or what you
   copied; picture files can be dropped on the window, and pictures pasted
   while typing. In the Google panel, "Add to note" shows on pictures and
-  selected text, and both can be dragged onto a note (not on Android, where
-  you copy and paste). The panel's pages aren't trusted: the app takes only
+  selected text, and both can be dragged onto a note. The panel's pages aren't trusted: the app takes only
   messages with its own script's secret key, and only http, https and inline
   pictures up to 25 MB. Code: `src/clip.rs`, `src/clip.js`,
   `src/app/clips.rs`.
@@ -85,7 +83,7 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   OneDrive, iCloud Drive or other folder on each computer. Each device writes
   only its own files there; the newest change to each note, mark or bookmark
   wins, and removed ones stay removed. "Copy the PDFs too" is optional.
-  Settings and the Notion connection never go there. Not on Android yet.
+  Settings and the Notion connection never go there.
   Code: `src/sync.rs`, `src/app/syncing.rs`.
 - **Arrange pages** (menu, or Contents → Pages): drag to reorder, rotate,
   delete, split into several PDFs, or add another PDF. Saving makes a new file,
@@ -235,31 +233,22 @@ connection's token also works, with a page shared with that connection.
 
 Everyone who uses the app connects their own Notion. The token is kept in
 the computer's own password store (Keychain on a Mac, Credential Manager on
-Windows) or, on Android, in the app's private folder. It is never in this repository
+Windows). It is never in this repository
 or in the downloads; CI fails if one is committed. **Disconnect** in the same
 window forgets it. Tokens run out after a year at most, and the app then asks
 for a new one.
 
-## On an Android phone
+## On an iPad (being built)
 
-It is the same app, built from the same code, with the same tools, themes and
-start screens. What differs is how fingers use it:
+The iPad version is the same app from the same code, held sideways, with the
+same screens and tools. What differs is how fingers use it:
 
 - Drag along the lines to mark text, drag up or down to scroll, and pinch to
   zoom. Dragging over text marks whole words.
-- Hold a finger still to open the wheel there. It folds away again once you
-  pick a tool or a colour, so that it doesn't cover the page.
-- On a narrow screen the notes sit under the page, and draw.io and Google take
-  the whole screen. The Back button closes what is open.
-- Open a PDF from the app, or from another app with **Open with** or
-  **Share**. MarkitPDF keeps its own copy of the PDFs in Recent, because phones
-  take back access to the original.
-- Notes stay on the phone. Android's own backup includes them, but not the
-  Notion token.
+- Hold a finger still to open the wheel there.
 
-To keep the download small, draw.io isn't packed in: the first diagram needs the
-internet, and its files then stay on the phone. It also needs an up-to-date
-Android System WebView, which Play Store updates.
+There is no iPad download yet. To see it on a computer, run
+`MARKITPDF_IPAD=1210x834 cargo run`; the mouse then works like one finger.
 
 ## Build from source
 
@@ -286,24 +275,6 @@ Android System WebView, which Play Store updates.
 
 On Linux, also install `libasound2-dev`, `libgtk-3-dev`,
 `libwebkit2gtk-4.1-dev` and `libxkbcommon-dev` first. Diagrams need X11 there (not Wayland).
-
-### Android
-
-With the Android SDK (`ANDROID_HOME`), its NDK 28.2.13676358, JDK 17 or newer
-and Gradle 8.13 or newer:
-
-```sh
-scripts/build-android.sh          # dist/MarkitPDF-android.apk, for phones
-scripts/build-android.sh x86_64   # the same, for the emulator
-```
-
-A phone only updates an app signed with the same key, so builds to hand out
-need `MARKITPDF_KEYSTORE`, `MARKITPDF_KEYSTORE_PASSWORD` and a rising
-`MARKITPDF_BUILD` number; others are signed with this computer's debug key.
-The key is not in the repository.
-
-To see the phone layout on a computer, run
-`MARKITPDF_PHONE=412x915 cargo run`; the mouse then works like one finger.
 
 ## How it's built
 
@@ -336,7 +307,7 @@ Source layout:
 
 - PDFium reads each PDF in a separate process that can't use the network,
   write files or start programs (App Sandbox rules on a Mac, an AppContainer on
-  Windows). On Android it runs inside the app, which Android itself sandboxes.
+  Windows).
 - Links open only if they are web pages.
 - The diagram panel can't reach the internet.
 - Once a day the app asks GitHub which version is the newest, and shows a small

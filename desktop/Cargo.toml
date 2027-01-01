@@ -26,9 +26,7 @@ base64 = "0.23"
 ureq = { version = "3", default-features = false, features = ["json", "gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 
-# System dialogs, clipboard and web views. On Android the app's own Java side
-# (android/app/src/main/java) does these jobs instead, see src/android.rs.
-[target.'cfg(not(target_os = "android"))'.dependencies]
+# System dialogs, clipboard and web views.
 arboard = { version = "3.7", features = ["image-data"] }
 rfd = "0.18"
 wry = "0.58"
@@ -36,14 +34,6 @@ wry = "0.58"
 # gets sherpa-onnx's ready-made static libraries.
 sherpa-onnx = "2.0.4"
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
-
-[target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.38", features = ["glow", "android-game-activity"] }
-# The same version eframe uses, for the type of the Android app handle.
-winit = { version = "0.30", default-features = false, features = ["android-game-activity"] }
-jni = "0.21"
-android_logger = "0.15"
-log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 # The Notion token in Credential Manager (src/secret.rs).

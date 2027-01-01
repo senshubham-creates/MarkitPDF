@@ -99,7 +99,7 @@ pub(crate) struct Opened {
 }
 
 /// An open PDF. It is read by a program of its own (see [`crate::apart`]);
-/// in tests and on Android by PDFium right here.
+/// in tests by PDFium right here.
 pub struct PdfDoc {
     engine: Engine,
     /// Page sizes in points (width, height).

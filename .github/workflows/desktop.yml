@@ -1,5 +1,5 @@
 # Builds and tests the Rust desktop app (desktop/) on Windows, macOS and Linux,
-# and uploads ready-to-run downloads for Windows, macOS and Android.
+# and uploads ready-to-run downloads for Windows and macOS.
 name: Desktop app
 
 on:
@@ -194,59 +194,6 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: desktop/dist/${{ matrix.artifact }}
-          if-no-files-found: error
-
-  android:
-    name: Android
-    runs-on: ubuntu-latest
-    env:
-      NDK: 28.2.13676358
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-          targets: aarch64-linux-android
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: desktop
-          key: aarch64-linux-android
-
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-        with:
-          gradle-version: "8.14.3"
-
-      - name: Android NDK
-        run: |
-          # Not "yes |": yes fails once nobody reads it, and so would the step.
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-35" < <(yes 2>/dev/null) > /dev/null
-
-      # Signed with our key when the repository has it as secrets; otherwise
-      # with a throwaway one, which phones won't take as an update.
-      - name: Build the APK
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          export MARKITPDF_BUILD=$((1000 + GITHUB_RUN_NUMBER))
-          if [[ -n "$KEYSTORE_BASE64" ]]; then
-            base64 -d <<<"$KEYSTORE_BASE64" > "$RUNNER_TEMP/markitpdf.keystore"
-            export MARKITPDF_KEYSTORE="$RUNNER_TEMP/markitpdf.keystore"
-            export MARKITPDF_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
-          fi
-          scripts/build-android.sh
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: MarkitPDF-android
-          path: desktop/dist/MarkitPDF-android.apk
           if-no-files-found: error
 
   # Runs nothing but these steps, as it may change the release.

@@ -12,10 +12,10 @@ pub(super) struct UpdateState {
 }
 
 impl MarkitApp {
-    /// Looks once a day, and shows what was found. (Not on Android, whose app
-    /// isn't among the releases.)
+    /// Looks once a day, and shows what was found. (Not on an iPad,
+    /// whose app isn't among the releases.)
     pub(super) fn update_step(&mut self, ctx: &egui::Context) {
-        if cfg!(target_os = "android") || cfg!(debug_assertions) && self.update.found.is_none() {
+        if cfg!(target_os = "ios") || cfg!(debug_assertions) && self.update.found.is_none() {
             return;
         }
         if let Some(rx) = &self.update.looking {

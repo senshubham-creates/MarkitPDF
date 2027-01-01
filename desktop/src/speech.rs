@@ -136,9 +136,6 @@ pub fn spoken(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Whether this device has a voice the app can use.
-pub const AVAILABLE: bool = cfg!(not(target_os = "android"));
-
 /// The natural voices to choose from, in the order of their numbers.
 pub const VOICES: [&str; 10] = [
     "Female 1", "Female 2", "Female 3", "Female 4", "Female 5", "Male 1", "Male 2", "Male 3",
@@ -157,7 +154,6 @@ pub struct Manner {
 /// Says one sentence at a time.
 #[derive(Default)]
 pub struct Voice {
-    #[cfg(not(target_os = "android"))]
     natural: crate::natural::Speaker,
     system: voice::Voice,
 }
@@ -165,17 +161,13 @@ pub struct Voice {
 impl Voice {
     /// Whether the natural voices are here to choose from.
     pub fn has_natural() -> bool {
-        #[cfg(not(target_os = "android"))]
-        return crate::natural::available();
-        #[cfg(target_os = "android")]
-        false
+        crate::natural::available()
     }
 
     /// Starts saying `text`. `next` is what will probably follow, which the
     /// natural voice gets ready meanwhile.
     pub fn say(&mut self, text: &str, next: &[String], how: Manner) -> anyhow::Result<()> {
         self.stop();
-        #[cfg(not(target_os = "android"))]
         if self.natural.say(text, next, how)? {
             return Ok(());
         }
@@ -185,16 +177,12 @@ impl Voice {
 
     /// Whether the voice is still being made, so nothing is heard yet.
     pub fn preparing(&self) -> bool {
-        #[cfg(not(target_os = "android"))]
-        return self.natural.preparing();
-        #[cfg(target_os = "android")]
-        false
+        self.natural.preparing()
     }
 
     /// Whether the sentence has been said. Call it often: it also starts the
     /// sound once it is ready.
     pub fn finished(&mut self) -> anyhow::Result<bool> {
-        #[cfg(not(target_os = "android"))]
         if let Some(done) = self.natural.finished()? {
             return Ok(done);
         }
@@ -202,28 +190,12 @@ impl Voice {
     }
 
     pub fn stop(&mut self) {
-        #[cfg(not(target_os = "android"))]
         self.natural.stop();
         self.system.stop();
     }
 }
 
-#[cfg(target_os = "android")]
-mod voice {
-    #[derive(Default)]
-    pub struct Voice;
-    impl Voice {
-        pub fn say(&mut self, _text: &str, _speed: f32) -> anyhow::Result<()> {
-            anyhow::bail!("Reading aloud isn't available on phones yet")
-        }
-        pub fn finished(&mut self) -> bool {
-            true
-        }
-        pub fn stop(&mut self) {}
-    }
-}
-
-#[cfg(all(not(target_os = "android"), not(windows)))]
+#[cfg(not(windows))]
 mod voice {
     use anyhow::{Context, Result};
     use std::io::Write;

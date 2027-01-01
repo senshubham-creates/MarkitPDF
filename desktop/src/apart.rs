@@ -9,8 +9,7 @@
 //! isn't trusted either: the sizes, links and letters are checked here.
 //!
 //! A message is two lengths (4 and 8 bytes), a JSON part, and raw bytes such
-//! as a PDF or a picture. Android keeps each app apart already, so there the
-//! PDF is read in the app itself.
+//! as a PDF or a picture.
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;

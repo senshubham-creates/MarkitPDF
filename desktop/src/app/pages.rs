@@ -328,16 +328,13 @@ impl MarkitApp {
             ) {
                 a.change(|items, chosen| nudge(items, chosen, true));
             }
-            // (On Android each file needs a picker of its own.)
-            if !phone::is_phone()
-                && tool(
-                    ui,
-                    on,
-                    icons::SPLIT,
-                    "Split after",
-                    "Start a new PDF after it",
-                )
-            {
+            if tool(
+                ui,
+                on,
+                icons::SPLIT,
+                "Split after",
+                "Start a new PDF after it",
+            ) {
                 a.change(|items, chosen| {
                     let on = items.iter().any(|i| chosen.contains(&i.id) && !i.cut);
                     for i in items.iter_mut().filter(|i| chosen.contains(&i.id)) {

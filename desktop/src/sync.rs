@@ -483,7 +483,7 @@ fn this_device() -> &'static str {
     match std::env::consts::OS {
         "macos" => "Mac",
         "windows" => "Windows PC",
-        "android" => "Android phone",
+        "ios" => "iPad",
         _ => "Linux computer",
     }
 }

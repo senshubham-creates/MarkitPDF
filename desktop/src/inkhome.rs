@@ -27,8 +27,8 @@ use eframe::egui::{
 use crate::home::{DocSummary, Home, HomeAction, ago, truncate_words};
 use crate::icons;
 use crate::model::{Ink, Priority};
-use crate::phone;
 use crate::store::StartScreen;
+use crate::touch;
 
 // ---------- Paper and ink ----------
 
@@ -1493,8 +1493,6 @@ struct HeroText {
     warning: Option<Arc<Galley>>,
     can_continue: bool,
     open_label: &'static str,
-    /// The buttons go one under the other (upright phones).
-    stacked: bool,
 }
 
 impl HeroText {
@@ -1524,7 +1522,6 @@ impl HeroText {
                 warning: None,
                 can_continue: false,
                 open_label: "Open a PDF…",
-                stacked: false,
             };
         };
         let mut sub = Vec::new();
@@ -1601,7 +1598,6 @@ impl HeroText {
             warning,
             can_continue: !home.missing,
             open_label: "Open another PDF…",
-            stacked: !home.missing && width < 400.0,
         }
     }
 
@@ -1619,7 +1615,7 @@ impl HeroText {
         } else {
             h += 22.0;
         }
-        h + if self.stacked { 98.0 } else { 44.0 }
+        h + 44.0
     }
 
     /// Paints the words; `t` is seconds since the screen appeared and
@@ -1689,11 +1685,7 @@ impl HeroText {
             if c {
                 pressed = Some(true);
             }
-            if self.stacked {
-                y += 54.0;
-            } else {
-                x += w + 12.0;
-            }
+            x += w + 12.0;
         }
         let (c, _) = pill(
             ui,
@@ -1971,7 +1963,7 @@ impl Home {
             "Ctrl+O"
         };
         let mut hints = Vec::new();
-        if !phone::is_phone() {
+        if !touch::is_touch() {
             hints.push(format!("{cmd} Open"));
             hints.push("Drop a PDF anywhere on this window".into());
         }
@@ -1979,7 +1971,7 @@ impl Home {
             hints.push("Drag the book to turn it".into());
         }
         hints.push(
-            phone::say(
+            touch::say(
                 "Right-click a page for the tool wheel",
                 "Hold a page for the tool wheel",
             )
@@ -2016,43 +2008,22 @@ impl Home {
         let card_fill = see_through(sheet_c(), 214);
         let mut y = at.y + 14.0;
         // The big card: the book of dots, then the words.
-        // On an upright phone everything goes one under the other.
-        let narrow = phone::narrow(width);
-        let book = if narrow {
-            (width * 0.72).min(view.height() * 0.32)
-        } else {
-            370.0f32.min(view.height() * 0.4).max(220.0)
-        };
-        let text_x = if narrow { 22.0 } else { 30.0 + book + 44.0 };
-        let text_w = width - text_x - if narrow { 22.0 } else { 44.0 };
+        let book = 370.0f32.min(view.height() * 0.4).max(220.0);
+        let text_x = 30.0 + book + 44.0;
+        let text_w = width - text_x - 44.0;
         let title_size = (view.width() * 0.034).clamp(30.0, 46.0);
         let hero = HeroText::new(p, self, text_w, title_size);
-        let h = if narrow {
-            book + hero.height() + 30.0
-        } else {
-            book.max(hero.height()) + 24.0
-        };
+        let h = book.max(hero.height()) + 24.0;
         let card = Rect::from_min_size(pos2(at.x, y), vec2(width, h));
         let (a, dy) = rise(t, 0.0);
         let pc = faded(p, a);
         sheet_card(&pc, card.translate(vec2(0.0, dy)), card_fill);
-        let book_at = if narrow {
-            pos2(at.x + (width - book) / 2.0, y + 4.0 + dy)
-        } else {
-            pos2(at.x + 30.0, y + (h - book) / 2.0 + dy)
-        };
-        self.paint_book(
-            ui,
-            p,
-            Rect::from_min_size(book_at, Vec2::splat(book)),
-            t,
-            dt,
+        let book_rect = Rect::from_min_size(
+            pos2(at.x + 30.0, y + (h - book) / 2.0 + dy),
+            Vec2::splat(book),
         );
-        let ty = if narrow {
-            y + book + 10.0
-        } else {
-            y + (h - hero.height()) / 2.0
-        };
+        self.paint_book(ui, p, book_rect, t, dt);
+        let ty = y + (h - hero.height()) / 2.0;
         if let Some(go) = hero.paint(
             ui,
             p,
@@ -2067,28 +2038,15 @@ impl Home {
 
         // Recent, on a shelf; latest notes, on index cards.
         let gap = 26.0;
-        let left_w = if narrow {
-            width
-        } else {
-            (width - gap) * 1.35 / 2.35
-        };
-        let right_w = if narrow { width } else { width - gap - left_w };
+        let left_w = (width - gap) * 1.35 / 2.35;
+        let right_w = width - gap - left_w;
         let pad = 22.0;
         let inner_l = left_w - 2.0 * pad;
-        // Upright phones: rows of three on the shelf.
-        let per_row = if narrow { 3 } else { 5 };
-        let cols = per_row as f32;
+        let cols = 5.0;
         let col_gap = 14.0;
         let col_w = (inner_l - (cols - 1.0) * col_gap) / cols;
         let cover_h = col_w * 4.0 / 3.0;
-        let others: Vec<usize> = (1..self.docs.len()).take(4).collect();
-        let spot = |k: usize| {
-            vec2(
-                (k % per_row) as f32 * (col_w + col_gap),
-                (k / per_row) as f32 * (cover_h + 92.0),
-            )
-        };
-        let shelf_h = (cover_h + 92.0) * (others.len() / per_row + 1) as f32;
+        let shelf_h = cover_h + 92.0;
         let head_h = 32.0 + 12.0;
         let notes = &self.notes[..self.notes.len().min(3)];
         let note_cards: Vec<(Arc<Galley>, Arc<Galley>, Ink)> = notes
@@ -2144,17 +2102,13 @@ impl Home {
             .map(|(g, s, _)| g.size().y + 6.0 + s.size().y + 18.0 + 8.0)
             .sum::<f32>()
             .max(60.0);
-        let (row_h, notes_card_h) = if narrow {
-            (head_h + shelf_h + 40.0, head_h + notes_h + 40.0)
-        } else {
-            let h = head_h + shelf_h.max(notes_h) + 40.0;
-            (h, h)
-        };
+        let row_h = (head_h + shelf_h).max(head_h + notes_h) + 2.0 * 20.0;
 
         let lr = Rect::from_min_size(pos2(at.x, y), vec2(left_w, row_h));
         let (a, dy) = rise(t, 0.42);
         let pc = faded(p, a);
         sheet_card(&pc, lr.translate(vec2(0.0, dy)), card_fill);
+        let others: Vec<usize> = (1..self.docs.len()).take(4).collect();
         heading(
             &pc,
             pos2(lr.left() + pad, lr.top() + 20.0 + dy),
@@ -2167,8 +2121,8 @@ impl Home {
         );
         let sy = lr.top() + 20.0 + head_h;
         for (k, &i) in others.iter().enumerate() {
-            let at = pos2(lr.left() + pad, sy) + spot(k);
-            if self.volume(ui, p, at, col_w, i, t, 0.5 + k as f32 * 0.09) {
+            let x = lr.left() + pad + k as f32 * (col_w + col_gap);
+            if self.volume(ui, p, pos2(x, sy), col_w, i, t, 0.5 + k as f32 * 0.09) {
                 *action = Some(HomeAction::Open(self.docs[i].recent.path.clone(), None));
             }
         }
@@ -2176,10 +2130,8 @@ impl Home {
         let k = others.len();
         let delay = 0.5 + k as f32 * 0.09;
         let e = out((t - delay) / 0.8);
-        let tile = Rect::from_min_size(
-            pos2(lr.left() + pad, sy - 26.0 * (1.0 - e)) + spot(k),
-            vec2(col_w, cover_h),
-        );
+        let x = lr.left() + pad + k as f32 * (col_w + col_gap);
+        let tile = Rect::from_min_size(pos2(x, sy - 26.0 * (1.0 - e)), vec2(col_w, cover_h));
         let resp = ui.interact(tile, Id::unique("ink-drop3"), Sense::click());
         hover_cursor(ui, &resp);
         let pt = faded(p, e);
@@ -2196,7 +2148,7 @@ impl Home {
         );
         let g = text(
             &pt,
-            phone::say("Drop a PDF here or click to choose", "Tap to choose a PDF"),
+            touch::say("Drop a PDF here or click to choose", "Tap to choose a PDF"),
             sans(11.5),
             ink_c(),
             col_w - 16.0,
@@ -2209,12 +2161,7 @@ impl Home {
             *action = Some(HomeAction::Pick);
         }
 
-        let rr = if narrow {
-            y += row_h + 18.0;
-            Rect::from_min_size(pos2(at.x, y), vec2(right_w, notes_card_h))
-        } else {
-            Rect::from_min_size(pos2(at.x + left_w + gap, y), vec2(right_w, row_h))
-        };
+        let rr = Rect::from_min_size(pos2(at.x + left_w + gap, y), vec2(right_w, row_h));
         let (a, dy) = rise(t, 0.48);
         let pc = faded(p, a);
         sheet_card(&pc, rr.translate(vec2(0.0, dy)), card_fill);
@@ -2278,7 +2225,7 @@ impl Home {
             }
             ny += ch + 8.0;
         }
-        y += notes_card_h;
+        y += row_h;
         self.footer(p, pos2(at.x, y + 14.0), width, true, t) + 12.0
     }
 
@@ -2553,42 +2500,23 @@ impl Home {
         action: &mut Option<HomeAction>,
     ) -> f32 {
         let mut y = at.y + 16.0;
-        let narrow = phone::narrow(width);
-        let page = if narrow {
-            vec2(168.0, 220.0)
-        } else {
-            vec2(205.0, 268.0)
-        };
-        let text_x = if narrow { 22.0 } else { 40.0 + page.x + 48.0 };
-        let text_w = width - text_x - if narrow { 22.0 } else { 40.0 };
+        let page = vec2(205.0, 268.0);
+        let text_x = 40.0 + page.x + 48.0;
+        let text_w = width - text_x - 40.0;
         let title_size = (view.width() * 0.042).clamp(32.0, 50.0);
         let hero = HeroText::new(p, self, text_w, title_size);
-        let h = if narrow {
-            page.y + hero.height() + 66.0
-        } else {
-            page.y.max(hero.height()) + 40.0
-        };
+        let h = page.y.max(hero.height()) + 40.0;
         let card = Rect::from_min_size(pos2(at.x, y), vec2(width, h));
         let (a, dy) = rise(t, 0.0);
         sheet_card(&faded(p, a), card.translate(vec2(0.0, dy)), sheet_c());
-        let page_at = if narrow {
-            pos2(at.x + (width - page.x) / 2.0, y + 22.0)
-        } else {
-            pos2(at.x + 40.0, y + (h - page.y) / 2.0)
-        };
-        let pr = Rect::from_min_size(page_at, page);
-        let text_y = if narrow {
-            y + 22.0 + page.y + 22.0
-        } else {
-            y + (h - hero.height()) / 2.0
-        };
+        let pr = Rect::from_min_size(pos2(at.x + 40.0, y + (h - page.y) / 2.0), page);
         if self.paint_ink_page(ui, p, pr, t) && hero.can_continue {
             self.press(true, false, action);
         }
         if let Some(go) = hero.paint(
             ui,
             p,
-            pos2(at.x + text_x, text_y),
+            pos2(at.x + text_x, y + (h - hero.height()) / 2.0),
             t,
             [0.12, 0.17, 0.22, 0.28, 0.34],
             true,
@@ -2599,7 +2527,7 @@ impl Home {
 
         // Recent and latest notes, side by side.
         let gap = 26.0;
-        let col = if narrow { width } else { (width - gap) / 2.0 };
+        let col = (width - gap) / 2.0;
         let pad = 22.0;
         let head_h = 32.0 + 14.0;
         let others: Vec<usize> = (1..self.docs.len()).take(3).collect();
@@ -2629,12 +2557,7 @@ impl Home {
             .map(|(g, s, _)| g.size().y + 4.0 + s.size().y + 18.0)
             .sum::<f32>()
             .max(40.0);
-        let (row_h, notes_card_h) = if narrow {
-            (head_h + rows_h + 40.0, head_h + notes_h + 40.0)
-        } else {
-            let h = head_h + rows_h.max(notes_h) + 40.0;
-            (h, h)
-        };
+        let row_h = head_h + rows_h.max(notes_h) + 2.0 * 20.0;
 
         let lr = Rect::from_min_size(pos2(at.x, y), vec2(col, row_h));
         let (a, dy) = rise(t, 0.42);
@@ -2679,7 +2602,7 @@ impl Home {
         }
         dashed(&pc, dr, 10.0);
         let g = pc.layout_no_wrap(
-            phone::say("Drop a PDF anywhere on this window", "Tap to choose a PDF").into(),
+            touch::say("Drop a PDF anywhere on this window", "Tap to choose a PDF").into(),
             sans(13.0),
             ink_c(),
         );
@@ -2700,12 +2623,7 @@ impl Home {
             *action = Some(HomeAction::Pick);
         }
 
-        let rr = if narrow {
-            y += row_h + 18.0;
-            Rect::from_min_size(pos2(at.x, y), vec2(col, notes_card_h))
-        } else {
-            Rect::from_min_size(pos2(at.x + col + gap, y), vec2(col, row_h))
-        };
+        let rr = Rect::from_min_size(pos2(at.x + col + gap, y), vec2(col, row_h));
         let (a, dy) = rise(t, 0.48);
         let pc = faded(p, a);
         let rr = rr.translate(vec2(0.0, dy));
@@ -2773,7 +2691,7 @@ impl Home {
             }
             ny += rh;
         }
-        y += notes_card_h;
+        y += row_h;
         self.footer(p, pos2(at.x, y + 16.0), width, false, t) + 16.0
     }
 

@@ -1,6 +1,5 @@
 //! The PDF reader as a program of its own: it gives the same as reading the
 //! PDF in place, it is shut off, and it can fail without taking the app along.
-#![cfg(not(target_os = "android"))]
 
 use std::path::PathBuf;
 
