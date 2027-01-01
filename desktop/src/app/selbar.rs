@@ -365,7 +365,26 @@ impl MarkitApp {
             && view.bottom() - bottom > view.top().max(top) - view.top();
         let below = if bar.editing { bar.below } else { fits_below };
         bar.below = below;
-        let (pivot, pos) = if below {
+        let (pivot, pos) = if doc.selection.is_none() {
+            // Opened at the pointer: about a centimetre from it, below and
+            // to the right, or on the other side where there is no room.
+            let size = bar.size;
+            let (right, down) = (
+                x + 28.0 + size.x <= view.right(),
+                top + 28.0 + size.y <= view.bottom(),
+            );
+            let pick = |on: bool, a, b| if on { a } else { b };
+            (
+                Align2([
+                    pick(right, Align::Min, Align::Max),
+                    pick(down, Align::Min, Align::Max),
+                ]),
+                Pos2::new(
+                    x + if right { 28.0 } else { -28.0 },
+                    top + if down { 28.0 } else { -28.0 },
+                ),
+            )
+        } else if below {
             (Align2::CENTER_TOP, Pos2::new(x, bottom + gap))
         } else {
             (Align2::CENTER_BOTTOM, Pos2::new(x, top - gap))
@@ -439,7 +458,7 @@ impl MarkitApp {
             row_rect.left() + 20.0,
             (row_rect.right() - 20.0).max(row_rect.left() + 20.0),
         );
-        if row_rect.is_finite() && (edge - pos.y).abs() < 3.0 {
+        if doc.selection.is_some() && row_rect.is_finite() && (edge - pos.y).abs() < 3.0 {
             let (fill, rim) = glass::bar_colours(dark);
             let p = ctx.layer_painter(area.response.layer_id);
             let pts = [

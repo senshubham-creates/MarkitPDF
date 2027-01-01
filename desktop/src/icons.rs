@@ -34,6 +34,18 @@ pub const UP: &str = bold!("caret-up");
 pub const DOWN: &str = bold!("caret-down");
 pub const EDIT: &str = bold!("pencil-simple-line");
 pub const RENAME: &str = icon!("pencil-simple");
+pub const MOON: &str = icon!("moon");
+pub const SPEAKER: &str = icon!("speaker-high");
+pub const COLUMNS: &str = icon!("columns");
+pub const CLOUD: &str = icon!("cloud");
+pub const CARDS: &str = icon!("cards");
+pub const PLAY: &str = icon!("play");
+pub const PAUSE: &str = icon!("pause");
+pub const PREVIOUS: &str = icon!("skip-back");
+pub const NEXT: &str = icon!("skip-forward");
+pub const BACK: &str = icon!("arrow-u-up-left");
+pub const ARRANGE: &str = icon!("squares-four");
+pub const SPLIT: &str = icon!("scissors");
 /// Bookmark ribbons, MarkitPDF's own drawings: plain, your own (filled),
 /// with bookmarks under it (closed, open), open or close all, and add.
 pub const MARK: &str = include_str!("../assets/icons/mark.svg");

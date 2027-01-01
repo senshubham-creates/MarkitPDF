@@ -89,6 +89,14 @@ pub struct PdfDoc {
     /// Page sizes in points (width, height).
     pub page_sizes: Vec<(f32, f32)>,
     text: HashMap<usize, Vec<CharBox>>,
+    links: HashMap<usize, Vec<(PageRect, LinkTo)>>,
+}
+
+/// Where a link in a PDF goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkTo {
+    Page(usize, Option<f32>),
+    Web(String),
 }
 
 impl PdfDoc {
@@ -109,6 +117,7 @@ impl PdfDoc {
             doc,
             page_sizes,
             text: HashMap::new(),
+            links: HashMap::new(),
         })
     }
 
@@ -164,30 +173,85 @@ impl PdfDoc {
         out
     }
 
+    /// The page and height of a place in this PDF.
+    fn spot(&self, d: &PdfDestination<'_>) -> Option<(usize, Option<f32>)> {
+        let page = d.page_index().ok().map(|p| p as usize)?;
+        let (_, page_h) = *self.page_sizes.get(page)?;
+        use PdfDestinationViewSettings as V;
+        let top = match d.view_settings() {
+            Ok(V::SpecificCoordinatesAndZoom(_, y, _)) => y,
+            Ok(V::FitPageHorizontallyToWindow(y)) => y,
+            Ok(V::FitBoundsHorizontallyToWindow(y)) => y,
+            Ok(V::FitPageToRectangle(r)) => Some(r.top()),
+            _ => None,
+        };
+        Some((page, top.map(|t| (page_h - t.value).clamp(0.0, page_h))))
+    }
+
     /// Page and height a bookmark points to, if it is in this PDF.
     fn bookmark_target(&self, b: &PdfBookmark<'_>) -> (Option<usize>, Option<f32>) {
-        let read = |d: &PdfDestination<'_>| {
-            let page = d.page_index().ok().map(|p| p as usize)?;
-            let (_, page_h) = *self.page_sizes.get(page)?;
-            use PdfDestinationViewSettings as V;
-            let top = match d.view_settings() {
-                Ok(V::SpecificCoordinatesAndZoom(_, y, _)) => y,
-                Ok(V::FitPageHorizontallyToWindow(y)) => y,
-                Ok(V::FitBoundsHorizontallyToWindow(y)) => y,
-                Ok(V::FitPageToRectangle(r)) => Some(r.top()),
-                _ => None,
-            };
-            Some((page, top.map(|t| (page_h - t.value).clamp(0.0, page_h))))
-        };
-        let found = b.destination().and_then(|d| read(&d)).or_else(|| {
+        let found = b.destination().and_then(|d| self.spot(&d)).or_else(|| {
             let action = b.action()?;
             let d = action.as_local_destination_action()?.destination().ok()?;
-            read(&d)
+            self.spot(&d)
         });
         match found {
             Some((page, y)) => (Some(page), y),
             None => (None, None),
         }
+    }
+
+    /// The links on a page, with where each goes.
+    pub fn links(&mut self, page: usize) -> &[(PageRect, LinkTo)] {
+        if !self.links.contains_key(&page) {
+            let links = self.load_links(page).unwrap_or_default();
+            self.links.insert(page, links);
+        }
+        &self.links[&page]
+    }
+
+    fn load_links(&self, page: usize) -> Result<Vec<(PageRect, LinkTo)>> {
+        let p = self
+            .doc
+            .pages()
+            .get(page as PdfPageIndex)
+            .map_err(|e| anyhow!("{e}"))?;
+        let page_h = p.height().value;
+        let mut out = Vec::new();
+        for l in p.links().iter().take(2000) {
+            let Ok(r) = l.rect() else { continue };
+            let rect = PageRect {
+                x: r.left().value,
+                y: page_h - r.top().value,
+                w: r.width().value,
+                h: r.height().value,
+            };
+            let action = l.action();
+            let uri = action
+                .as_ref()
+                .and_then(|a| a.as_uri_action())
+                .and_then(|a| a.uri().ok())
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+            let to = match uri {
+                Some(u) => Some(LinkTo::Web(u)),
+                None => l
+                    .destination()
+                    .and_then(|d| self.spot(&d))
+                    .or_else(|| {
+                        let d = action
+                            .as_ref()?
+                            .as_local_destination_action()?
+                            .destination()
+                            .ok()?;
+                        self.spot(&d)
+                    })
+                    .map(|(page, y)| LinkTo::Page(page, y)),
+            };
+            if let Some(to) = to {
+                out.push((rect, to));
+            }
+        }
+        Ok(out)
     }
 
     /// Renders a page to RGBA pixels at the given width.

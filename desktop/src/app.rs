@@ -1,6 +1,7 @@
 //! The MarkitPDF window: the PDF pages, the notes panel, and a round tool
 //! wheel floating over them.
 
+mod extras;
 mod selbar;
 mod side;
 
@@ -140,6 +141,7 @@ enum NotesRequest {
     SendToNotion,
     /// Open this PDF's page in Notion.
     OpenInNotion,
+    Flashcards,
     /// Open another PDF at one of its notes.
     OpenNote {
         path: PathBuf,
@@ -175,6 +177,13 @@ struct OpenDoc {
     /// that shows them.
     page_rects: Vec<(usize, Rect)>,
     view: Rect,
+    /// The sentence being read aloud: page and characters.
+    reading: Option<(usize, usize, usize)>,
+    /// The list of references, once a citation was clicked.
+    references: Option<Vec<crate::cite::Reference>>,
+    cite: Option<extras::CiteOpen>,
+    /// Where you were before following a link: page and points down it.
+    back: Option<(usize, f32)>,
     /// The excerpt selected in the notes panel (also where merged highlights go).
     active: Option<String>,
     /// Newest excerpt, used as the merge target when nothing is selected.
@@ -408,6 +417,10 @@ pub struct MarkitApp {
     pending_note: Option<String>,
     side: side::Side,
     bar: selbar::SelBar,
+    /// Reading aloud.
+    reader: Option<extras::Reader>,
+    /// Flashcards, shown in place of the pages.
+    study: Option<extras::Study>,
     /// The wheel folds to its dot on the start screen, out of the way; it
     /// opens again with the next PDF if it was open.
     wheel_was_open: bool,
@@ -765,6 +778,8 @@ impl MarkitApp {
             pending_note: None,
             side: Default::default(),
             bar: Default::default(),
+            reader: None,
+            study: None,
             wheel_was_open: false,
             wheel_rest: None,
             doc: None,
@@ -882,6 +897,10 @@ impl MarkitApp {
             popup_at: None,
             page_rects: Vec::new(),
             view: Rect::NOTHING,
+            reading: None,
+            references: None,
+            cite: None,
+            back: None,
             active: note.clone(),
             last_created: None,
             scroll_to_page: Some(start),
@@ -2244,19 +2263,13 @@ impl MarkitApp {
         let Some(anchor) = self.menu_at else {
             return;
         };
-        // Open the menu on the side of the wheel with more room.
+        // Beside the wheel's buttons, on the same side as them.
         let screen = ctx.content_rect();
-        let to_right = wheel_center.x < screen.center().x;
-        let (pivot, pos) = if to_right {
-            (
-                Align2::LEFT_CENTER,
-                Pos2::new(wheel_center.x + wheel::RING_R + 12.0, anchor.y),
-            )
+        let out = wheel::BUTTON_R + 8.0;
+        let (pivot, pos) = if anchor.x >= wheel_center.x {
+            (Align2::LEFT_CENTER, Pos2::new(anchor.x + out, anchor.y))
         } else {
-            (
-                Align2::RIGHT_CENTER,
-                Pos2::new(anchor.x - wheel::BUTTON_R - 8.0, anchor.y),
-            )
+            (Align2::RIGHT_CENTER, Pos2::new(anchor.x - out, anchor.y))
         };
         let no_wheel = self.no_wheel();
         let (pivot, pos) = if no_wheel {
@@ -2276,6 +2289,7 @@ impl MarkitApp {
         let mut close = false;
         let (mut do_open, mut do_save, mut do_export) = (false, false, false);
         let (mut do_notion, mut do_notion_setup) = (false, false);
+        let (mut do_read, mut do_cards) = (false, false);
         let mut settings_changed = false;
         let area = egui::Area::new(Id::unique("wheel-menu"))
             .order(egui::Order::Foreground)
@@ -2313,6 +2327,16 @@ impl MarkitApp {
                             do_notion = true;
                         }
                     });
+                    ui.add_enabled_ui(has_doc, |ui| {
+                        options_row(ui, |ui| {
+                            if crate::speech::AVAILABLE && ui.button("Read aloud").clicked() {
+                                do_read = true;
+                            }
+                            if ui.button("Flashcards").clicked() {
+                                do_cards = true;
+                            }
+                        });
+                    });
                     if ui.button("Notion settings…").clicked() {
                         do_notion_setup = true;
                     }
@@ -2343,6 +2367,10 @@ impl MarkitApp {
                         .changed();
                     settings_changed |= ui
                         .checkbox(&mut self.settings.notes_visible, "Show notes panel")
+                        .changed();
+                    settings_changed |= ui
+                        .checkbox(&mut self.settings.dark_pages, "Dark pages")
+                        .on_hover_text("Pages turn dark with light text")
                         .changed();
                     options_row(ui, |ui| {
                         ui.label("Theme");
@@ -2451,21 +2479,20 @@ impl MarkitApp {
                     });
                 };
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    if phone {
-                        ui.set_max_width((screen.width() - 40.0).min(420.0));
-                        ScrollArea::vertical()
-                            .max_height(screen.height() - 40.0)
-                            .min_scrolled_height(screen.height() - 40.0)
-                            .show(ui, |ui| rows(ui));
-                    } else {
-                        rows(ui);
-                    }
+                    ui.set_max_width((screen.width() - 40.0).min(430.0));
+                    ScrollArea::vertical()
+                        .max_height(screen.height() - 40.0)
+                        .min_scrolled_height(screen.height() - 40.0)
+                        .show(ui, |ui| rows(ui));
                 });
             });
         if settings_changed {
             self.save_settings();
         }
         if do_open || do_save || do_export || do_notion || do_notion_setup {
+            close = true;
+        }
+        if do_read || do_cards {
             close = true;
         }
         // A press on the wheel is left to the wheel (its menu button toggles
@@ -2481,6 +2508,12 @@ impl MarkitApp {
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if close || esc || clicked_outside {
             self.menu_at = None;
+        }
+        if do_read {
+            self.toggle_reading();
+        }
+        if do_cards {
+            self.start_study();
         }
         if do_open {
             self.pick_and_open();
@@ -2560,6 +2593,7 @@ impl MarkitApp {
                 }
                 None => {}
             }
+            self.footer_buttons(ui);
         });
     }
 
@@ -2698,7 +2732,9 @@ impl MarkitApp {
         // notes go under the page when the phone is upright.
         let full_screen = phone::is_phone() && (self.diagram.is_some() || self.search.is_some());
         let below = phone::narrow(ui.max_rect().width());
-        if self.doc.is_some() && self.settings.notes_visible && !full_screen {
+        // (While studying, the notes would give the answers away.)
+        if self.doc.is_some() && self.settings.notes_visible && !full_screen && self.study.is_none()
+        {
             let panel = if below {
                 let h = ui.max_rect().height();
                 egui::Panel::bottom("notes-below")
@@ -2778,6 +2814,7 @@ impl MarkitApp {
                 self.pending_open = Some(path);
                 ctx.request_repaint();
             }
+            Some(NotesRequest::Flashcards) => self.start_study(),
             Some(NotesRequest::ExportMarkdown) => self.export_markdown(),
             Some(NotesRequest::SavePdf) => self.save_pdf_with_marks(),
             Some(NotesRequest::SendToNotion) => self.send_to_notion(&ctx),
@@ -2808,6 +2845,7 @@ impl MarkitApp {
             tool: self.settings.tool,
             hide_overlays: !matches!(self.shot, Shot::Idle),
             bar: self.no_wheel(),
+            dark: self.settings.dark_pages,
         };
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::NONE.inner_margin(Margin {
@@ -2815,7 +2853,9 @@ impl MarkitApp {
                 ..Margin::ZERO
             }))
             .show(ui, |ui| {
-                if let Some(doc) = &mut self.doc {
+                if self.study_view(ui) {
+                    // (The flashcards cover the pages.)
+                } else if let Some(doc) = &mut self.doc {
                     if phone::is_phone() && ui.available_width() > 50.0 {
                         // Fill the width, and again when the phone is
                         // turned, unless you have zoomed since.
@@ -2840,7 +2880,9 @@ impl MarkitApp {
         }
 
         // On top of everything else, and movable; only once a PDF is open.
-        if self.doc.is_some() && !full_screen && self.no_wheel() {
+        if self.study.is_some() {
+            self.menu_at = None;
+        } else if self.doc.is_some() && !full_screen && self.no_wheel() {
             // (The menu first: the click that opens it is not one outside it.)
             let at = self.menu_at.unwrap_or_default();
             self.wheel_menu(ui.ctx(), at);
@@ -2851,6 +2893,10 @@ impl MarkitApp {
             self.menu_at = None;
         }
         self.sticker_tray(ui.ctx());
+        if self.study.is_none() && matches!(self.shot, Shot::Idle) {
+            self.reading(ui.ctx());
+            self.citations(ui.ctx());
+        }
 
         // Right-click (or a two-finger tap) anywhere brings the wheel to the
         // pointer, or folds it if it is open. Not when that click opened a
@@ -2875,7 +2921,9 @@ impl MarkitApp {
         let held = self
             .long_press(&ctx)
             .filter(|p| !notes_rect.is_some_and(|r| r.contains(*p)) && !ctx.text_edit_focused());
-        if self.no_wheel() {
+        if self.study.is_some() {
+            // Nothing to mark here.
+        } else if self.no_wheel() {
             if let Some(at) = right.or(held)
                 && !notes_rect.is_some_and(|r| r.contains(at))
                 && self.doc.is_some()
@@ -2890,7 +2938,13 @@ impl MarkitApp {
             && !egui::Popup::is_any_open(&ctx)
             && matches!(self.shot, Shot::Idle)
         {
-            self.wheel.summon_or_close(at);
+            let grid = self.settings.wheel_style == store::WheelStyle::Cube && !glass::ink();
+            // Over the pages, not over the notes panel beside them.
+            let mut page = ctx.content_rect();
+            if let Some(r) = notes_rect.filter(|r| at.x < r.left() && !phone::is_phone()) {
+                page.max.x = r.left();
+            }
+            self.wheel.summon_or_close(at, page, grid);
             self.menu_at = None;
             self.save_settings();
         }
@@ -3001,6 +3055,8 @@ struct PageTools {
     hide_overlays: bool,
     /// No wheel: selecting text opens the bar.
     bar: bool,
+    /// Dark pages with light text.
+    dark: bool,
 }
 
 /// The light glass colours to choose from: a small picture and a name.
@@ -3047,13 +3103,9 @@ fn tint_choices(ui: &mut egui::Ui, now: &mut glass::Tint) -> bool {
     changed
 }
 
-/// A label and its choices in one line, or wrapped onto more on a phone.
+/// A label and its choices, wrapped onto more lines where needed.
 fn options_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    if phone::is_phone() {
-        ui.horizontal_wrapped(add);
-    } else {
-        ui.horizontal(add);
-    }
+    ui.horizontal_wrapped(add);
 }
 
 /// The panel for draw.io or Google: beside the notes, or the whole screen
@@ -3400,7 +3452,12 @@ fn pages_view(
                     Color32::from_black_alpha(40),
                 );
             }
-            painter.rect_filled(rect, 0.0, Color32::WHITE);
+            let paper = if tools.dark {
+                Color32::from_gray(composite::NIGHT)
+            } else {
+                Color32::WHITE
+            };
+            painter.rect_filled(rect, 0.0, paper);
 
             // Page image, rendered at screen resolution (re-rendered when zoom changes a lot).
             // Not larger than the graphics chip takes, nor (on a phone) than
@@ -3471,9 +3528,12 @@ fn pages_view(
                         }
                     }
                 }
-                let key = composite::key(&hls);
+                let key = composite::key(&hls) ^ u64::from(tools.dark);
                 if t.painted != Some(key) {
-                    let rgba = composite::multiply(&t.base, t.width_px, t.height_px, &hls);
+                    let mut rgba = composite::multiply(&t.base, t.width_px, t.height_px, &hls);
+                    if tools.dark {
+                        composite::night(&mut rgba);
+                    }
                     let img = egui::ColorImage::from_rgba_unmultiplied(
                         [t.width_px as usize, t.height_px as usize],
                         &rgba,
@@ -3790,6 +3850,19 @@ fn pages_view(
                 ));
             }
 
+            // The sentence being read aloud.
+            if let Some((_, s, e)) = doc.reading.filter(|r| r.0 == i)
+                && !tools.hide_overlays
+            {
+                for r in selection::rects_for_range(doc.pdf.chars(i), s, e) {
+                    painter.rect_filled(
+                        to_screen(&r).expand(1.0),
+                        3.0,
+                        Color32::from_rgba_unmultiplied(59, 130, 246, 60),
+                    );
+                }
+            }
+
             // Current selection.
             if let Some(sel) = doc.selection.filter(|s| s.page == i)
                 && !tools.hide_overlays
@@ -4040,7 +4113,8 @@ fn pages_view(
             match tool {
                 Tool::Cursor | Tool::Highlight | Tool::Underline | Tool::Wavy => {
                     if resp.hovered() {
-                        let icon = if hover_mark.as_ref().is_some_and(|(_, ink)| !ink) {
+                        let on_link = resp.hover_pos().is_some_and(|p| doc.is_link(i, to_page(p)));
+                        let icon = if on_link || hover_mark.as_ref().is_some_and(|(_, ink)| !ink) {
                             egui::CursorIcon::PointingHand
                         } else if doc.pdf.chars(i).is_empty()
                             || (tool == Tool::Cursor && !tools.bar)
@@ -4126,6 +4200,9 @@ fn pages_view(
                         } else {
                             doc.finish_editing();
                             let hit = doc.state.hit_test(i, pp[0], pp[1]).map(|e| e.id.clone());
+                            if hit.is_none() && !resp.double_clicked() {
+                                doc.follow(&ctx, i, pp);
+                            }
                             doc.scroll_notes_to_active = hit.is_some();
                             doc.active = hit.clone();
                             if tools.bar
@@ -4739,10 +4816,22 @@ fn notes_panel(
     notice: &mut Option<String>,
 ) -> Option<NotesRequest> {
     ui.add_space(4.0);
+    let mut cards = false;
     ui.horizontal(|ui| {
         ui.label(glass::title("Notes", 15.0));
         ui.weak(format!("{}", doc.state.excerpts.len()));
+        if !doc.state.excerpts.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                cards = ui
+                    .button("Flashcards")
+                    .on_hover_text("Go through your highlights with the key words hidden")
+                    .clicked();
+            });
+        }
     });
+    if cards {
+        return Some(NotesRequest::Flashcards);
+    }
     ui.add_space(4.0);
     if doc.state.excerpts.is_empty() {
         ui.add_space(12.0);

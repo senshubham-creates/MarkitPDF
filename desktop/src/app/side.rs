@@ -296,25 +296,47 @@ fn words_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, now: &mut T, items: &[(T, &
 }
 
 /// A small icon button in the text colour.
-fn small_button(
+pub(super) fn small_button(
     ui: &mut egui::Ui,
     svg: &'static str,
     size: f32,
     on: bool,
     tip: &str,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 28.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
     let v = ui.visuals();
-    if resp.hovered() || on || resp.has_focus() {
-        ui.painter()
-            .rect_filled(rect, 7.0, v.widgets.hovered.weak_bg_fill);
-    }
     let colour = if on {
         glass::accent(v.dark_mode)
     } else {
         v.strong_text_color()
     };
+    icon_choice(ui, svg, size, on, colour, tip)
+}
+
+/// A small icon button in its own colour.
+pub(super) fn tinted_button(
+    ui: &mut egui::Ui,
+    svg: &'static str,
+    size: f32,
+    colour: Color32,
+    tip: &str,
+) -> egui::Response {
+    icon_choice(ui, svg, size, false, colour, tip)
+}
+
+fn icon_choice(
+    ui: &mut egui::Ui,
+    svg: &'static str,
+    size: f32,
+    on: bool,
+    colour: Color32,
+    tip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 28.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
+    if resp.hovered() || on || resp.has_focus() {
+        let fill = ui.visuals().widgets.hovered.weak_bg_fill;
+        ui.painter().rect_filled(rect, 7.0, fill);
+    }
     icons::paint(ui.painter(), svg, rect.center(), size, colour);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip)

@@ -771,6 +771,7 @@ mod tests {
             images: vec![],
             diagram: None,
             links: Vec::new(),
+            hide: None,
             created_at: at.into(),
             updated_at: at.into(),
         }

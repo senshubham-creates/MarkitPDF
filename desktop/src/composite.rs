@@ -36,6 +36,22 @@ pub fn multiply(base: &[u8], w: u32, h: u32, highlights: &[PixelHighlight]) -> V
     out
 }
 
+/// Turns a page dark: light becomes dark and dark becomes light, while each
+/// colour keeps its hue. Paper ends up a soft near-black, not pure black.
+pub fn night(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let hi = px[0].max(px[1]).max(px[2]) as i32;
+        let lo = px[0].min(px[1]).min(px[2]) as i32;
+        for c in &mut px[..3] {
+            let v = 255 - hi - lo + *c as i32;
+            *c = (NIGHT as i32 + v * (232 - NIGHT as i32) / 255) as u8;
+        }
+    }
+}
+
+/// The grey that white paper becomes at night.
+pub const NIGHT: u8 = 20;
+
 /// A fingerprint of a set of highlights, to know when a page must be repainted.
 pub fn key(highlights: &[PixelHighlight]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -67,6 +83,15 @@ mod tests {
         let out = multiply(&base, 2, 1, &[hl]);
         assert_eq!(&out[..4], &[254, 240, 138, 255]);
         assert_eq!(&out[4..], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn night_swaps_light_and_dark_and_keeps_the_hue() {
+        let mut px = [255, 255, 255, 255, 0, 0, 0, 255, 255, 240, 120, 255];
+        night(&mut px);
+        assert_eq!(&px[..8], &[20, 20, 20, 255, 232, 232, 232, 255]);
+        let [r, g, b] = [px[8], px[9], px[10]];
+        assert!(r >= g && g > b && r < 140, "{r} {g} {b}");
     }
 
     #[test]

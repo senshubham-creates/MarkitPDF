@@ -1,6 +1,8 @@
 #[cfg(target_os = "android")]
 pub mod android;
 pub mod app;
+pub mod cards;
+pub mod cite;
 pub mod composite;
 pub mod diagram;
 pub mod export_pdf;
@@ -18,6 +20,7 @@ pub mod pdf;
 pub mod phone;
 pub mod rich;
 pub mod selection;
+pub mod speech;
 pub mod stickers;
 pub mod store;
 pub mod web;

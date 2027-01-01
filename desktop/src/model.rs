@@ -205,6 +205,9 @@ pub struct Excerpt {
     /// Web links kept with the note.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
+    /// The words its flashcard hides, by position; `None`: the app picks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide: Option<Vec<usize>>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -598,6 +601,7 @@ impl DocState {
             images: Vec::new(),
             diagram: None,
             links: Vec::new(),
+            hide: None,
             created_at: now.to_string(),
             updated_at: now.to_string(),
         };
@@ -635,6 +639,7 @@ impl DocState {
             images: vec![image],
             diagram: None,
             links: Vec::new(),
+            hide: None,
             created_at: now.to_string(),
             updated_at: now.to_string(),
         };

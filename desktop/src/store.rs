@@ -72,6 +72,10 @@ pub struct Settings {
     pub bar_tools: Vec<BarTool>,
     /// The colours behind the Glass themes in light mode.
     pub tint: crate::glass::Tint,
+    /// PDF pages are dark with light text.
+    pub dark_pages: bool,
+    /// Speed of reading aloud (1 is normal).
+    pub read_speed: f32,
 }
 
 /// The folded tool wheel: a dotted cube that builds itself, the Iron Man
@@ -259,6 +263,8 @@ impl Default for Settings {
             bar: BarStyle::default(),
             bar_tools: BarTool::FIRST.to_vec(),
             tint: Default::default(),
+            dark_pages: false,
+            read_speed: 1.0,
         }
     }
 }
