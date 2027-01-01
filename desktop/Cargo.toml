@@ -45,6 +45,21 @@ jni = "0.21"
 android_logger = "0.15"
 log = "0.4"
 
+[target.'cfg(windows)'.dependencies]
+# The Notion token in Credential Manager (src/secret.rs).
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+# Shutting the PDF reader off from the rest of the computer (src/lockdown.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Trackpad taps (haptics) when the pointer moves onto a wheel part.
 objc2 = "0.6"

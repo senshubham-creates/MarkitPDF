@@ -552,7 +552,10 @@ pub(super) fn page_picture(
     {
         thumbs.remove(&far);
     }
-    let tex = pdf.render(page, THUMB_PX).ok().map(|(w, h, rgba)| {
+    let size = pdf.page_sizes.get(page).copied().unwrap_or((1.0, 1.0));
+    let width = crate::pdf::width_within(size, THUMB_PX, 4096);
+    let drawing = width.and_then(|w| pdf.render(page, w).ok());
+    let tex = drawing.map(|(w, h, rgba)| {
         let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
         ctx.load_texture(format!("thumb-{name}-{page}"), img, TextureOptions::LINEAR)
     });

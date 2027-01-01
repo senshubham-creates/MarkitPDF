@@ -25,6 +25,24 @@ fn main() {}
 
 #[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result {
+    // The app starts itself again like this to read a PDF.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == markitpdf::apart::ARG)
+    {
+        markitpdf::apart::serve();
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == markitpdf::apart::tries::TRY_ARG)
+    {
+        markitpdf::apart::tries::serve();
+    }
+    if let Ok(app) = std::env::current_exe() {
+        markitpdf::apart::read_with(app);
+    }
+
     // `markitpdf path/to/file.pdf` opens that file (also used by "Open with" on Windows).
     let open_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
 

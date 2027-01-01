@@ -4,11 +4,14 @@
 //! Windows, `libpdfium.dylib` on macOS (`libpdfium.so` on Linux).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use pdfium_render::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::apart::{self, Ask, Reader};
 
 use crate::headings::Line;
 use crate::model::PageRect;
@@ -30,12 +33,11 @@ fn candidate_dirs() -> Vec<PathBuf> {
         dirs.push(dir.join("../Frameworks"));
         dirs.push(dir.join("../Resources"));
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        // Where scripts/fetch-pdfium puts it during development.
-        dirs.push(cwd.join("pdfium/bin"));
-        dirs.push(cwd.join("pdfium/lib"));
-        dirs.push(cwd);
-    }
+    // Where scripts/fetch-pdfium puts it during development. (Never the folder
+    // the app is started in: a library lying there could be anyone's.)
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdfium");
+    dirs.push(here.join("bin"));
+    dirs.push(here.join("lib"));
     dirs
 }
 
@@ -71,7 +73,7 @@ pub fn pdfium() -> Result<&'static Pdfium> {
 }
 
 /// One of the PDF's own bookmarks (its "outline").
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OutlineItem {
     pub title: String,
     pub page: Option<usize>,
@@ -84,13 +86,56 @@ pub struct OutlineItem {
 const MAX_OUTLINE_ITEMS: usize = 5000;
 const MAX_OUTLINE_DEPTH: usize = 12;
 
-/// An open PDF.
+/// Largest side of a page's picture, in pixels.
+pub const MAX_SIDE: u32 = 16384;
+/// Most pages a PDF is opened with.
+const MAX_PAGES: usize = 200_000;
+
+/// What is known of a PDF once it is open.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Opened {
+    page_sizes: Vec<(f32, f32)>,
+    title: Option<String>,
+}
+
+/// An open PDF. It is read by a program of its own (see [`crate::apart`]);
+/// in tests and on Android by PDFium right here.
 pub struct PdfDoc {
-    doc: PdfDocument<'static>,
+    engine: Engine,
     /// Page sizes in points (width, height).
     pub page_sizes: Vec<(f32, f32)>,
+    title: Option<String>,
     text: HashMap<usize, Vec<CharBox>>,
     links: HashMap<usize, Vec<(PageRect, LinkTo)>>,
+}
+
+enum Engine {
+    Here(Box<Local>),
+    Apart(Box<Mutex<Reader>>),
+}
+
+/// Whether PDFs can be read, and if so whether that is shut off from the
+/// rest of the computer.
+pub fn ready() -> Result<bool> {
+    if apart::is_on() {
+        apart::check()
+    } else {
+        pdfium().map(|_| true)
+    }
+}
+
+/// A PDF open in PDFium, in this program.
+pub(crate) struct Local {
+    doc: PdfDocument<'static>,
+    page_sizes: Vec<(f32, f32)>,
+}
+
+/// The width to draw a page of this size at, so that no side is longer than
+/// `max` pixels. `None` if it is too thin for that.
+pub fn width_within((w, h): (f32, f32), width: u32, max: u32) -> Option<u32> {
+    let most = f64::from(max) * (f64::from(w) / f64::from(h)).min(1.0);
+    let width = f64::from(width.max(1)).min(most).floor();
+    (width >= 1.0).then_some(width as u32)
 }
 
 /// How many quarter turns clockwise a page is shown turned.
@@ -198,7 +243,7 @@ impl PageMap {
 }
 
 /// Where a link in a PDF goes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LinkTo {
     Page(usize, Option<f32>),
     Web(String),
@@ -206,24 +251,32 @@ pub enum LinkTo {
 
 impl PdfDoc {
     pub fn open(bytes: Vec<u8>) -> Result<Self> {
-        let pdfium = pdfium()?;
-        let doc = pdfium
-            .load_pdf_from_byte_vec(bytes, None)
-            .map_err(|e| anyhow!("{e}"))
-            .context("This file could not be opened as a PDF")?;
-        let page_sizes = doc
-            .pages()
-            .page_sizes()
-            .map_err(|e| anyhow!("{e}"))?
-            .iter()
-            .map(|r| (r.width().value, r.height().value))
-            .collect();
+        let (engine, opened) = if apart::is_on() {
+            let mut reader = Reader::take()?;
+            let (opened, _) = reader.ask::<Opened>(&Ask::Open, &bytes)?;
+            (Engine::Apart(Box::new(Mutex::new(reader))), opened)
+        } else {
+            let (local, opened) = Local::open(bytes)?;
+            (Engine::Here(Box::new(local)), opened)
+        };
+        let sizes = &opened.page_sizes;
+        ensure!(
+            sizes.len() <= MAX_PAGES && sizes.iter().all(|s| s.0 > 0.0 && s.1 > 0.0),
+            "This PDF's pages have no proper size"
+        );
         Ok(PdfDoc {
-            doc,
-            page_sizes,
+            engine,
+            page_sizes: opened.page_sizes,
+            title: opened.title,
             text: HashMap::new(),
             links: HashMap::new(),
         })
+    }
+
+    /// Asks the program that has the PDF.
+    fn ask<T: for<'a> Deserialize<'a>>(reader: &Mutex<Reader>, ask: &Ask) -> Result<(T, Vec<u8>)> {
+        let mut reader = reader.lock().map_err(|_| anyhow!("the PDF was closed"))?;
+        reader.ask(ask, &[])
     }
 
     pub fn page_count(&self) -> usize {
@@ -232,10 +285,103 @@ impl PdfDoc {
 
     /// Title from the PDF's metadata, if it has a meaningful one.
     pub fn title(&self) -> Option<String> {
-        self.doc
+        self.title.clone()
+    }
+
+    /// The PDF's own bookmarks, in order.
+    pub fn outline(&self) -> Vec<OutlineItem> {
+        match &self.engine {
+            Engine::Here(l) => l.outline(),
+            Engine::Apart(r) => Self::ask(r, &Ask::Outline).map_or_else(|_| Vec::new(), |a| a.0),
+        }
+    }
+
+    /// The links on a page, with where each goes.
+    pub fn links(&mut self, page: usize) -> &[(PageRect, LinkTo)] {
+        if !self.links.contains_key(&page) {
+            let links = match &self.engine {
+                Engine::Here(l) => l.links(page),
+                Engine::Apart(r) => Self::ask(r, &Ask::Links(page)).map(|a| a.0),
+            };
+            let mut links: Vec<(PageRect, LinkTo)> = links.unwrap_or_default();
+            links.retain(|(_, to)| match to {
+                LinkTo::Web(u) => crate::web::is_web(u),
+                LinkTo::Page(p, _) => *p < self.page_sizes.len(),
+            });
+            self.links.insert(page, links);
+        }
+        &self.links[&page]
+    }
+
+    /// Renders a page to RGBA pixels at the given width (or less, if it would
+    /// be too tall).
+    pub fn render(&self, page: usize, width_px: u32) -> Result<(u32, u32, Vec<u8>)> {
+        let size = *self.page_sizes.get(page).context("no such page")?;
+        let width = width_within(size, width_px, MAX_SIDE).context("the page is too thin")?;
+        let (w, h, rgba) = match &self.engine {
+            Engine::Here(l) => l.render(page, width)?,
+            Engine::Apart(r) => {
+                let ((w, h), rgba) = Self::ask(r, &Ask::Render(page, width))?;
+                (w, h, rgba)
+            }
+        };
+        ensure!(
+            (1..=MAX_SIDE).contains(&w)
+                && (1..=MAX_SIDE).contains(&h)
+                && rgba.len() == w as usize * h as usize * 4,
+            "the page could not be drawn"
+        );
+        Ok((w, h, rgba))
+    }
+
+    /// The page's characters with their boxes (points, top-left origin).
+    /// Cached after the first call.
+    pub fn chars(&mut self, page: usize) -> &[CharBox] {
+        if !self.text.contains_key(&page) {
+            let chars = match &self.engine {
+                Engine::Here(l) => l.chars(page),
+                Engine::Apart(r) => Self::ask::<()>(r, &Ask::Chars(page))
+                    .and_then(|a| crate::selection::unpack(&a.1).context("not a page's text")),
+            };
+            self.text.insert(page, chars.unwrap_or_default());
+        }
+        &self.text[&page]
+    }
+
+    /// The page's lines of text and how they look.
+    pub fn lines(&mut self, page: usize) -> Vec<Line> {
+        match &self.engine {
+            Engine::Here(l) => l.lines(page),
+            Engine::Apart(r) => {
+                Self::ask(r, &Ask::Lines(page)).map_or_else(|_| Vec::new(), |a| a.0)
+            }
+        }
+    }
+}
+
+impl Local {
+    pub fn open(bytes: Vec<u8>) -> Result<(Self, Opened)> {
+        let pdfium = pdfium()?;
+        let doc = pdfium
+            .load_pdf_from_byte_vec(bytes, None)
+            .map_err(|e| anyhow!("{e}"))
+            .context("This file could not be opened as a PDF")?;
+        let page_sizes: Vec<(f32, f32)> = doc
+            .pages()
+            .page_sizes()
+            .map_err(|e| anyhow!("{e}"))?
+            .iter()
+            .map(|r| (r.width().value, r.height().value))
+            .collect();
+        let title = doc
             .metadata()
             .get(PdfDocumentMetadataTagType::Title)
-            .and_then(|t| clean_title(t.value()))
+            .and_then(|t| clean_title(t.value()));
+        let opened = Opened {
+            page_sizes: page_sizes.clone(),
+            title,
+        };
+        Ok((Local { doc, page_sizes }, opened))
     }
 
     /// The PDF's own bookmarks, in order.
@@ -307,15 +453,7 @@ impl PdfDoc {
     }
 
     /// The links on a page, with where each goes.
-    pub fn links(&mut self, page: usize) -> &[(PageRect, LinkTo)] {
-        if !self.links.contains_key(&page) {
-            let links = self.load_links(page).unwrap_or_default();
-            self.links.insert(page, links);
-        }
-        &self.links[&page]
-    }
-
-    fn load_links(&self, page: usize) -> Result<Vec<(PageRect, LinkTo)>> {
+    pub fn links(&self, page: usize) -> Result<Vec<(PageRect, LinkTo)>> {
         let p = self
             .doc
             .pages()
@@ -331,7 +469,7 @@ impl PdfDoc {
                 .as_ref()
                 .and_then(|a| a.as_uri_action())
                 .and_then(|a| a.uri().ok())
-                .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+                .filter(|u| crate::web::is_web(u));
             let to = match uri {
                 Some(u) => Some(LinkTo::Web(u)),
                 None => l
@@ -371,26 +509,16 @@ impl PdfDoc {
         Ok((w, h, bitmap.as_rgba_bytes()))
     }
 
-    /// The page's characters with their boxes (points, top-left origin).
-    /// Cached after the first call.
-    pub fn chars(&mut self, page: usize) -> &[CharBox] {
-        if !self.text.contains_key(&page) {
-            let chars = self.load_chars(page).unwrap_or_default();
-            self.text.insert(page, chars);
-        }
-        &self.text[&page]
-    }
-
     /// The page's lines of text and how they look.
-    pub fn lines(&mut self, page: usize) -> Vec<Line> {
-        self.chars(page);
+    pub fn lines(&self, page: usize) -> Vec<Line> {
+        let boxes = self.chars(page).unwrap_or_default();
         let Ok(p) = self.doc.pages().get(page as PdfPageIndex) else {
             return Vec::new();
         };
         let Ok(text) = p.text() else {
             return Vec::new();
         };
-        let (boxes, all) = (&self.text[&page], text.chars());
+        let all = text.chars();
         let mut out = Vec::new();
         let mut start = 0;
         for i in 0..=boxes.len() {
@@ -438,7 +566,8 @@ impl PdfDoc {
         out
     }
 
-    fn load_chars(&self, page: usize) -> Result<Vec<CharBox>> {
+    /// The page's characters with their boxes (points, top-left origin).
+    pub fn chars(&self, page: usize) -> Result<Vec<CharBox>> {
         let p = self
             .doc
             .pages()
@@ -505,6 +634,14 @@ mod tests {
         assert_eq!(clean_title("Microsoft Word - notes.docx"), None);
         assert_eq!(clean_title("paper.tex"), None);
         assert_eq!(clean_title(""), None);
+    }
+
+    #[test]
+    fn long_thin_pages_are_drawn_smaller() {
+        assert_eq!(width_within((600.0, 800.0), 360, 4096), Some(360));
+        assert_eq!(width_within((10.0, 14400.0), 360, 4096), Some(2));
+        assert_eq!(width_within((3.0, 14400.0), 360, 4096), None);
+        assert_eq!(width_within((800.0, 600.0), 9000, 4096), Some(4096));
     }
 
     #[test]

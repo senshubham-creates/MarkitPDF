@@ -47,6 +47,15 @@ fn e(err: PdfiumError) -> anyhow::Error {
 
 /// Returns the bytes of `original` with all of `state`'s marks added.
 pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
+    if crate::apart::is_on() {
+        crate::apart::with_marks(original, state)
+    } else {
+        with_marks_here(original, state)
+    }
+}
+
+/// The same, in this program.
+pub(crate) fn with_marks_here(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
     let pdfium = crate::pdf::pdfium()?;
     let mut doc = pdfium.load_pdf_from_byte_slice(original, None).map_err(e)?;
     let font = doc.fonts_mut().helvetica();

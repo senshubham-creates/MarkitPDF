@@ -1,5 +1,6 @@
 #[cfg(target_os = "android")]
 pub mod android;
+pub mod apart;
 pub mod app;
 pub mod arrange;
 pub mod cards;
@@ -15,6 +16,7 @@ pub mod headings;
 pub mod home;
 pub mod icons;
 pub mod inkhome;
+pub mod lockdown;
 pub mod model;
 #[cfg(not(target_os = "android"))]
 pub mod natural;

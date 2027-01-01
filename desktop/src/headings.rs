@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::pdf::{OutlineItem, PdfDoc};
 
 /// A line of text and how it looks (points, from the page's top left).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     pub page: usize,
     pub text: String,

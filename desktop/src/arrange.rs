@@ -18,7 +18,7 @@ pub struct Source<'a> {
 
 /// A page of the new PDF: which source and page it is, and how many
 /// quarter turns clockwise it is turned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Place {
     pub src: usize,
     pub page: usize,
@@ -39,17 +39,25 @@ fn in_order(places: &[Place]) -> bool {
 /// The new PDF, and the notes that go with it.
 pub fn build(sources: &[Source<'_>], places: &[Place]) -> Result<(Vec<u8>, DocState)> {
     ensure!(!places.is_empty(), "there are no pages to save");
-    Ok((pages(sources, places)?, notes(sources, places)))
+    let pdfs: Vec<&[u8]> = sources.iter().map(|s| s.bytes).collect();
+    let made = if crate::apart::is_on() {
+        crate::apart::pages(&pdfs, places)?
+    } else {
+        pages_here(&pdfs, places)?
+    };
+    Ok((made, notes(sources, places)))
 }
 
-fn pages(sources: &[Source<'_>], places: &[Place]) -> Result<Vec<u8>> {
+/// The new PDF, made in this program.
+pub(crate) fn pages_here(sources: &[&[u8]], places: &[Place]) -> Result<Vec<u8>> {
     let e = |err: PdfiumError| anyhow!("{err}");
     let pdfium = crate::pdf::pdfium()?;
-    let open = |s: &Source<'_>| pdfium.load_pdf_from_byte_vec(s.bytes.to_vec(), None);
+    ensure!(places.iter().all(|p| p.src < sources.len()), "no such PDF");
+    let open = |s: &[u8]| pdfium.load_pdf_from_byte_vec(s.to_vec(), None);
     let keep = in_order(places);
     let mut doc = if keep {
-        let doc = open(&sources[0]).map_err(e)?;
-        for page in (0..sources[0].page_sizes.len()).rev() {
+        let doc = open(sources[0]).map_err(e)?;
+        for page in (0..doc.pages().len() as usize).rev() {
             if !places.iter().any(|p| p.src == 0 && p.page == page) {
                 doc.pages()
                     .get(page as PdfPageIndex)
@@ -70,7 +78,7 @@ fn pages(sources: &[Source<'_>], places: &[Place]) -> Result<Vec<u8>> {
         let run = places[at..].iter().take_while(|p| p.src == src).count();
         if src != 0 || !keep {
             if others[src].is_none() {
-                others[src] = Some(open(&sources[src]).map_err(e)?);
+                others[src] = Some(open(sources[src]).map_err(e)?);
             }
             let list: Vec<String> = places[at..at + run]
                 .iter()

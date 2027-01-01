@@ -15,6 +15,35 @@ pub struct CharBox {
     pub rect: Option<PageRect>,
 }
 
+/// A page's characters as bytes: each its code and its box (not numbers if it
+/// has none).
+pub fn pack(chars: &[CharBox]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(chars.len() * 20);
+    for c in chars {
+        out.extend((c.ch as u32).to_le_bytes());
+        let r = c.rect.map_or([f32::NAN; 4], |r| [r.x, r.y, r.w, r.h]);
+        out.extend(r.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    out
+}
+
+/// What [`pack`] made. `None` if it isn't that.
+pub fn unpack(bytes: &[u8]) -> Option<Vec<CharBox>> {
+    let (all, rest) = bytes.as_chunks::<20>();
+    let one = |b: &[u8; 20]| {
+        let word = |i: usize| [b[i], b[i + 1], b[i + 2], b[i + 3]];
+        let [x, y, w, h] = [4, 8, 12, 16].map(|i| f32::from_le_bytes(word(i)));
+        Some(CharBox {
+            ch: char::from_u32(u32::from_le_bytes(word(0)))?,
+            rect: [x, y, w, h]
+                .iter()
+                .all(|v| v.is_finite())
+                .then_some(PageRect { x, y, w, h }),
+        })
+    };
+    rest.is_empty().then(|| all.iter().map(one).collect())?
+}
+
 /// Index of the character under (x, y), or the closest one if the point is
 /// between characters. Returns None when the page has no positioned text, or
 /// when the point is far from any text (`max_dist` points).
@@ -116,6 +145,24 @@ pub fn rects_for_range(chars: &[CharBox], start: usize, end: usize) -> Vec<PageR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn characters_come_back_as_they_were() {
+        let rect = Some(PageRect {
+            x: 1.5,
+            y: 2.0,
+            w: 3.0,
+            h: 4.25,
+        });
+        let all = ['a', '\n', '😀'].map(|ch| CharBox {
+            ch,
+            rect: rect.filter(|_| ch != '\n'),
+        });
+        let bytes = pack(&all);
+        assert_eq!(unpack(&bytes).unwrap(), all);
+        assert_eq!(unpack(&bytes[1..]), None);
+        assert_eq!(unpack(&[0xff; 20]), None);
+    }
 
     /// Two lines of text: "ab" on y=10 and "cd" on y=30, each char 10pt wide.
     fn sample() -> Vec<CharBox> {

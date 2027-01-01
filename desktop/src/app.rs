@@ -782,7 +782,14 @@ impl MarkitApp {
             stickers_open: false,
             turn: 0.0,
         };
-        let fatal = crate::pdf::pdfium().err().map(|e| format!("{e:#}"));
+        let (fatal, status) = match crate::pdf::ready() {
+            Ok(true) => (None, status),
+            Ok(false) => {
+                let text = "PDFs open without the extra protection on this computer";
+                (None, status.or(Some((text.into(), false))))
+            }
+            Err(e) => (Some(format!("{e:#}")), status),
+        };
         MarkitApp {
             store,
             recent,
@@ -5493,7 +5500,15 @@ fn load_background(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHand
 
 /// Loads a PNG from the note pictures folder as a texture.
 fn load_picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
-    let img = image::open(path).ok()?.to_rgba8();
+    let img = image::open(path).ok()?;
+    // (A larger one than the graphics chip takes would stop the app.)
+    let most = ctx.input(|i| i.max_texture_side).min(8192) as u32;
+    let img = if img.width().max(img.height()) > most {
+        img.resize(most, most, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let img = img.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let colour = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     Some(ctx.load_texture(path.to_string_lossy(), colour, egui::TextureOptions::LINEAR))
