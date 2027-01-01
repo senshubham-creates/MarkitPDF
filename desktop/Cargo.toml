@@ -32,8 +32,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 arboard = { version = "3.7", features = ["image-data"] }
 rfd = "0.18"
 wry = "0.58"
-# Reading aloud: runs the Supertonic 3 voice (src/natural.rs). Its build
-# downloads sherpa-onnx's ready-made static libraries.
+# Reading aloud: runs the Supertonic 3 voice (src/natural.rs). scripts/fetch-voice
+# gets sherpa-onnx's ready-made static libraries.
 sherpa-onnx = "2.0.4"
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 

@@ -10,3 +10,4 @@
 # Holds a person's own Notion token.
 notion.json
 /voice
+/voice-engine

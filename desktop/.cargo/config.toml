@@ -2,3 +2,8 @@
 # runtime, so the whole app has to.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The voice engine (sherpa-onnx) that scripts/fetch-voice downloaded and
+# checked. Without this, its build would download it unchecked.
+[env]
+SHERPA_ONNX_ARCHIVE_DIR = { value = "voice-engine", relative = true }
