@@ -191,23 +191,24 @@ impl BarTool {
 }
 
 /// How the start screen looks: ink and paper in 3D (dots that gather into
-/// a book) or 2D (a page drawn in ink), or the theme's own glass panes.
+/// a book) or 2D (a page drawn in ink). It doesn't follow the theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartScreen {
+    /// (There was a third one, "Glass". It had no way back to these two, so
+    /// it now means this one.)
     #[default]
+    #[serde(alias = "Glass")]
     Ink3D,
     Ink2D,
-    Glass,
 }
 
 impl StartScreen {
-    pub const ALL: [StartScreen; 3] = [StartScreen::Ink3D, StartScreen::Ink2D, StartScreen::Glass];
+    pub const ALL: [StartScreen; 2] = [StartScreen::Ink3D, StartScreen::Ink2D];
 
     pub fn label(self) -> &'static str {
         match self {
             StartScreen::Ink3D => "Ink 3D",
             StartScreen::Ink2D => "Ink 2D",
-            StartScreen::Glass => "Theme's own",
         }
     }
 }
@@ -433,6 +434,16 @@ mod tests {
         assert_eq!(s.wheel_style, WheelStyle::IronMan);
         assert_eq!(s.bar_tools, BarTool::FIRST);
         assert_eq!(s.tint, crate::glass::Tint::WhiteRed);
+    }
+
+    #[test]
+    fn the_start_screen_is_always_ink() {
+        let read = |s: &str| -> Settings {
+            serde_json::from_str(&format!(r#"{{"start_screen":"{s}","theme":"Classic"}}"#)).unwrap()
+        };
+        assert_eq!(read("Glass").start_screen, StartScreen::Ink3D);
+        assert_eq!(read("Glass").theme, crate::glass::ThemeName::Classic);
+        assert_eq!(read("Ink2D").start_screen, StartScreen::Ink2D);
     }
 
     #[test]

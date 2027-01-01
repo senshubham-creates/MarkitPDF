@@ -2622,11 +2622,7 @@ impl MarkitApp {
             ));
         }
         let look = self.settings.start_screen;
-        let action = match (&mut self.home, look) {
-            (Some(h), store::StartScreen::Glass) => h.show(ui),
-            (Some(h), _) => h.show_ink(ui, look),
-            (None, _) => None,
-        };
+        let action = self.home.as_mut().and_then(|h| h.show_ink(ui, look));
         match action {
             Some(crate::home::HomeAction::Look(l)) => {
                 self.settings.start_screen = l;
@@ -2694,9 +2690,7 @@ impl MarkitApp {
         glass::set_current(self.settings.theme, dark);
         glass::set_tint(self.settings.tint);
         // The ink start screen is always cream paper, whatever the theme.
-        let ink_home = self.doc.is_none()
-            && self.fatal.is_none()
-            && self.settings.start_screen != store::StartScreen::Glass;
+        let ink_home = self.doc.is_none() && self.fatal.is_none();
         // It fills the whole screen, also behind a phone's status bar.
         let screen = ctx.viewport_rect();
         let backdrop = ui.painter().with_clip_rect(screen);
