@@ -49,6 +49,7 @@ jobs:
         with:
           workspaces: desktop
           key: ${{ matrix.target }}
+          cache-on-failure: true
 
       - name: Use the newest Xcode
         run: |
@@ -84,9 +85,33 @@ jobs:
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
           runtime=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS[^ ]*' | tail -1)
           ipad=$(xcrun simctl create Tour com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB "$runtime")
+          xcrun simctl bootstatus "$ipad" -b > /dev/null
+          xcrun simctl install "$ipad" target/xcode/Build/Products/Release-iphonesimulator/MarkitPDF.app
+          # Once by hand first, to see what it says if it stops.
+          xcrun simctl launch --console-pty "$ipad" com.markitpdf.ipad > start.log 2>&1 &
+          sleep 25; head -c 6000 start.log
+          xcrun simctl terminate "$ipad" com.markitpdf.ipad || true
           TEST_RUNNER_PDF="$PWD/tests/fixtures/sample.pdf" TEST_RUNNER_SHOTS="$PWD/shots" \
             xcodebuild test-without-building -project packaging/ipad/MarkitPDF.xcodeproj -scheme MarkitPDF \
             -derivedDataPath target/xcode -destination "id=$ipad" | tail -60
+
+      - name: Why it stopped
+        if: failure() && matrix.for == 'simulator'
+        run: |
+          for f in ~/Library/Logs/DiagnosticReports/markitpdf*.ips; do
+            [[ -e "$f" ]] || continue
+            tail -n +2 "$f" | python3 -c '
+          import json, sys
+          r = json.load(sys.stdin)
+          print(r.get("exception"), r.get("termination"), r.get("asi"))
+          images = r.get("usedImages", [])
+          for t in r.get("threads", []):
+              if t.get("triggered"):
+                  for f in t["frames"][:45]:
+                      print(" ", images[f["imageIndex"]].get("name"), f.get("symbol"), f.get("imageOffset"))
+          print(json.dumps(r.get("lastExceptionBacktrace", ""))[:3000])'
+            break
+          done
 
       - name: Pictures
         if: always() && matrix.for == 'simulator'

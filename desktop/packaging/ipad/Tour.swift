@@ -29,13 +29,48 @@ final class Tour: XCTestCase {
         shot("1-start")
     }
 
-    func testReading() {
+    func open() {
         app.launchArguments = [env["PDF"]!]
         app.launch()
         Thread.sleep(forTimeInterval: 4)
+    }
+
+    func testReading() {
+        open()
         shot("2-reading")
-        at(400, 400).press(forDuration: 1)
-        shot("3-wheel")
+        // Along a line of text: a highlight, and its note.
+        at(120, 250).press(forDuration: 0.05, thenDragTo: at(420, 250))
+        shot("3-marked")
+        at(500, 420).press(forDuration: 1)
+        shot("4-wheel")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func testTyping() {
+        open()
+        at(1143, 68).tap()
+        at(1030, 179).tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        for k in ["t", "h", "e"] { app.keyboards.keys[k].tap() }
+        shot("5-search")
+        at(300, 300).tap()
+        shot("6-typed")
+    }
+
+    func testPicking() {
+        app.launch()
+        Thread.sleep(forTimeInterval: 4)
+        at(530, 440).tap()
+        Thread.sleep(forTimeInterval: 2)
+        shot("7-picker")
+    }
+
+    func testVoiceAndWeb() {
+        open()
+        at(1073, 787).tap()
+        Thread.sleep(forTimeInterval: 6)
+        shot("8-aloud")
         XCTAssertEqual(app.state, .runningForeground)
     }
 }
