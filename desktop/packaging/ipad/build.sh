@@ -30,7 +30,9 @@ done
 
 # (Without Xcode's own settings, which would also reach the parts of the build
 # that run on the Mac.)
-env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin"
+cargo="$(command -v cargo)" || { echo "error: install Rust from https://rustup.rs"; exit 1; }
+env -i HOME="$HOME" PATH="${cargo%/*}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   DEVELOPER_DIR="$DEVELOPER_DIR" IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
   cargo build --release --locked --target "$target"
 
