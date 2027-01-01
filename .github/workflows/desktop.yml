@@ -74,13 +74,16 @@ jobs:
 
       - name: Linux GUI libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxkbcommon-dev libasound2-dev
 
       - name: Download PDFium
         run: |
           url="https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG//\//%2F}/pdfium-${{ matrix.pdfium }}.tgz"
           mkdir -p pdfium && curl -fsSL "$url" | tar xz -C pdfium
           cat pdfium/VERSION
+
+      - name: Download the reading voice
+        run: scripts/fetch-voice.sh
 
       - name: Check formatting and lints
         if: runner.os == 'Linux'
@@ -92,6 +95,7 @@ jobs:
         if: matrix.test
         env:
           MARKITPDF_REQUIRE_PDFIUM: "1"
+          MARKITPDF_REQUIRE_VOICE: "1"
         run: cargo test --target ${{ matrix.target }}
 
       - name: Build release
@@ -111,6 +115,7 @@ jobs:
           cp pdfium/bin/pdfium.dll "$out/"
           cp pdfium/LICENSE "$out/PDFium-LICENSE.txt"
           cp -R drawio "$out/drawio"
+          cp -R voice "$out/voice"
           cp drawio/LICENSE "$out/drawio-LICENSE.txt"
           cp README.md "$out/README.md"
 
@@ -123,6 +128,7 @@ jobs:
           cp target/${{ matrix.target }}/release/markitpdf "$app/Contents/MacOS/markitpdf"
           cp pdfium/lib/libpdfium.dylib "$app/Contents/Frameworks/"
           cp -R drawio "$app/Contents/Resources/drawio"
+          cp -R voice "$app/Contents/Resources/voice"
           cp assets/icon/markitpdf.icns "$app/Contents/Resources/markitpdf.icns"
           cp drawio/LICENSE "dist/${{ matrix.artifact }}/drawio-LICENSE.txt"
           # CFBundleVersion must rise with every build, or macOS keeps showing

@@ -1,0 +1,4 @@
+# The ready-made speech libraries (sherpa-onnx) for Windows use the static C
+# runtime, so the whole app has to.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

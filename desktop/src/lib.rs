@@ -16,6 +16,8 @@ pub mod home;
 pub mod icons;
 pub mod inkhome;
 pub mod model;
+#[cfg(not(target_os = "android"))]
+pub mod natural;
 pub mod notion;
 pub mod outline;
 pub mod pdf;
@@ -29,3 +31,5 @@ pub mod sync;
 pub mod web;
 pub mod webpanel;
 pub mod wheel;
+#[cfg(not(target_os = "android"))]
+pub mod words;

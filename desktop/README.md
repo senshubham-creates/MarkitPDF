@@ -12,7 +12,7 @@ run on the repository's Actions tab and download the file for your computer:
 
 | Computer | Download | Then |
 | --- | --- | --- |
-| Windows 10/11 | `MarkitPDF-windows-x64` | Unzip, then double-click `MarkitPDF.exe`. Keep `pdfium.dll` and the `drawio` folder next to it. |
+| Windows 10/11 | `MarkitPDF-windows-x64` | Unzip, then double-click `MarkitPDF.exe`. Keep `pdfium.dll` and the `drawio` and `voice` folders next to it. |
 | Mac with Apple silicon (M1 and later) | `MarkitPDF-macos-apple-silicon` | Unzip, then drag `MarkitPDF.app` to Applications. |
 | Mac with Intel | `MarkitPDF-macos-intel` | Same as above. |
 | Android 9 or later | `MarkitPDF-android` | Unzip, open `MarkitPDF-android.apk` on the phone and allow your browser or file app to install unknown apps. |
@@ -82,9 +82,11 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   delete, split into several PDFs, or add another PDF. Saving makes a new file,
   and your notes move with their pages. Code: `src/arrange.rs`,
   `src/app/pages.rs`.
-- **Read aloud** (the computer's own voice), **dark pages** and **flashcards**
-  from your highlights (with Anki export). Click a citation like [2] to see its
-  reference. Code: `src/app/extras.rs`.
+- **Read aloud** with a natural voice that runs on your computer, without the
+  internet: five female and five male ones, chosen in the player. Code:
+  `src/speech.rs`, `src/natural.rs`, `src/words.rs`.
+- **Dark pages** and **flashcards** from your highlights (with Anki export).
+  Click a citation like [2] to see its reference. Code: `src/app/extras.rs`.
 - **Open a PDF** from the wheel's menu, Ctrl+O (Cmd+O on a Mac), by dropping a
   PDF on the window, or from Recent. On Windows you can also run
   `MarkitPDF.exe path\to\file.pdf`.
@@ -261,11 +263,15 @@ Android System WebView, which Play Store updates.
    - Windows (PowerShell): `.\scripts\fetch-drawio.ps1`
    - macOS: `scripts/fetch-drawio.sh`
    Without it the app works, but diagrams can't open.
-4. Run it: `cargo run --release`
-5. Run the tests: `cargo test`
+4. Get the reading voice (about 130 MB):
+   - Windows (PowerShell): `.\scripts\fetch-voice.ps1`
+   - macOS: `scripts/fetch-voice.sh`
+   Without it, the computer's own voice reads aloud.
+5. Run it: `cargo run --release`
+6. Run the tests: `cargo test`
 
-On Linux, also install `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` and
-`libxkbcommon-dev` first. Diagrams need X11 there (not Wayland).
+On Linux, also install `libasound2-dev`, `libgtk-3-dev`,
+`libwebkit2gtk-4.1-dev` and `libxkbcommon-dev` first. Diagrams need X11 there (not Wayland).
 
 ### Android
 
@@ -294,6 +300,7 @@ To see the phone layout on a computer, run
 | Saving | JSON files in the app-data folder | No server or database needed. Files are written atomically, and an unreadable file is set aside rather than overwritten. |
 | File dialogs | `rfd` | Uses the system's own Open/Save dialogs. |
 | Diagrams | [draw.io](https://github.com/jgraph/drawio) (Apache License 2.0) in a [wry](https://github.com/tauri-apps/wry) web view | The full diagram editor, unchanged, in its official embed mode. The app serves its files from the `drawio` folder and talks to it with draw.io's JSON messages. |
+| Reading aloud | [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) (Open RAIL-M licence, in `packaging/voice/LICENSE`) through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache License 2.0) | A small, natural voice, quicker than speech on an ordinary processor. Its licence forbids some uses, such as impersonating someone. |
 
 Source layout:
 

@@ -1,0 +1,7 @@
+The reading voice is Supertonic 3 (https://huggingface.co/Supertone/supertonic-3),
+copyright Supertone Inc., under the Open RAIL-M licence in LICENSE. These files
+are a modified version: the sherpa-onnx project (https://github.com/k2-fsa/sherpa-onnx)
+made them smaller by storing the model in 8-bit numbers.
+
+The licence lets you use the voice freely, but not for the uses listed in its
+Attachment A. That also applies to you, and to anyone you pass the voice on to.

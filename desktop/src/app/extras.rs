@@ -7,11 +7,18 @@ use crate::cards;
 use crate::cite::{self, Reference};
 use crate::icons;
 use crate::pdf::LinkTo;
-use crate::speech::{self, Voice};
+use crate::speech::{self, Manner, Voice};
 
 const SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 
 // ----- reading aloud -------------------------------------------------------
+
+fn manner(s: &Settings) -> Manner {
+    Manner {
+        speed: s.read_speed,
+        voice: s.read_voice,
+    }
+}
 
 /// Reading the PDF aloud, a sentence at a time.
 pub(super) struct Reader {
@@ -70,7 +77,7 @@ impl MarkitApp {
             self.status = Some(("There is no text to read from here on".into(), false));
             return;
         }
-        reader.say(doc, self.settings.read_speed, &mut self.status);
+        reader.say(doc, manner(&self.settings), &mut self.status);
         self.reader = Some(reader);
     }
 
@@ -98,8 +105,13 @@ impl MarkitApp {
             !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
         let (mut step, mut changed) = (0, false);
         if reader.playing {
-            if reader.voice.finished() {
-                step = 1;
+            match reader.voice.finished() {
+                Ok(true) => step = 1,
+                Ok(false) => {}
+                Err(e) => {
+                    reader.playing = false;
+                    self.status = Some((format!("{e:#}"), true));
+                }
             }
             ctx.request_repaint_after(Duration::from_millis(60));
         }
@@ -131,13 +143,31 @@ impl MarkitApp {
                             step = 1;
                         }
                         ui.add_space(4.0);
-                        ui.label(format!(
-                            "Page {}, sentence {} of {}",
-                            reader.page + 1,
-                            reader.at + 1,
-                            reader.sentences.len()
-                        ));
+                        if reader.playing && reader.voice.preparing() {
+                            ui.label("Getting the voice ready…");
+                        } else {
+                            ui.label(format!(
+                                "Page {}, sentence {} of {}",
+                                reader.page + 1,
+                                reader.at + 1,
+                                reader.sentences.len()
+                            ));
+                        }
                         ui.add_space(4.0);
+                        if Voice::has_natural() {
+                            let voice = &mut self.settings.read_voice;
+                            let name = speech::VOICES.get(*voice).unwrap_or(&speech::VOICES[0]);
+                            egui::ComboBox::from_id_salt("read-voice")
+                                .width(92.0)
+                                .selected_text(*name)
+                                .show_ui(ui, |ui| {
+                                    for (i, name) in speech::VOICES.iter().enumerate() {
+                                        changed |= ui.selectable_value(voice, i, *name).changed();
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Voice");
+                        }
                         let speed = &mut self.settings.read_speed;
                         egui::ComboBox::from_id_salt("read-speed")
                             .width(66.0)
@@ -177,7 +207,7 @@ impl MarkitApp {
             }
         }
         if changed {
-            reader.say(doc, self.settings.read_speed, &mut self.status);
+            reader.say(doc, manner(&self.settings), &mut self.status);
             self.save_settings();
         }
     }
@@ -213,14 +243,32 @@ impl Reader {
         }
     }
 
+    /// The next sentences to be said, on this page and the one after it.
+    fn following(&self, doc: &mut OpenDoc, n: usize) -> Vec<String> {
+        let chars = doc.pdf.chars(self.page);
+        let text = |chars: &[_], (s, e): (usize, usize)| {
+            speech::spoken(&selection::text_for_range(chars, s, e))
+        };
+        let here = self.sentences.iter().skip(self.at + 1).take(n);
+        let mut out: Vec<String> = here.map(|r| text(chars, *r)).collect();
+        if out.len() < n && self.page + 1 < doc.pdf.page_count() {
+            let chars = doc.pdf.chars(self.page + 1);
+            let more = speech::sentences(chars).into_iter().take(n - out.len());
+            out.extend(more.map(|r| text(chars, r)));
+        }
+        out
+    }
+
     /// Marks the sentence, brings it into view, and says it.
-    fn say(&mut self, doc: &mut OpenDoc, speed: f32, status: &mut Option<(String, bool)>) {
+    fn say(&mut self, doc: &mut OpenDoc, how: Manner, status: &mut Option<(String, bool)>) {
         let Some(&(s, e)) = self.sentences.get(self.at) else {
             return;
         };
         doc.reading = Some((self.page, s, e));
         let chars = doc.pdf.chars(self.page);
         let text = speech::spoken(&selection::text_for_range(chars, s, e));
+        let next = self.following(doc, 2);
+        let chars = doc.pdf.chars(self.page);
         if let Some(r) = selection::rects_for_range(chars, s, e).first() {
             let y = doc
                 .page_rects
@@ -233,7 +281,7 @@ impl Reader {
             }
         }
         if self.playing
-            && let Err(e) = self.voice.say(&text, speed)
+            && let Err(e) = self.voice.say(&text, &next, how)
         {
             self.playing = false;
             *status = Some((format!("{e:#}"), true));

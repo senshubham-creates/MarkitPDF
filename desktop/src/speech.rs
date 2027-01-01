@@ -1,7 +1,8 @@
-//! Reading aloud with the computer's own voice: `say` on a Mac, the Windows
-//! speech engine through PowerShell, and espeak on Linux. Nothing is sent
-//! anywhere. The text is split into sentences, said one at a time, so the
-//! one being read can be marked on the page.
+//! Reading aloud with the Supertonic 3 voice (see `natural`). Without its
+//! files, or for a language it doesn't know, the computer's own voice reads:
+//! `say` on a Mac, the Windows speech engine through PowerShell, and espeak on
+//! Linux. Nothing is sent anywhere. The text is split into sentences, said one
+//! at a time, so the one being read can be marked on the page.
 
 use crate::selection::CharBox;
 
@@ -138,7 +139,74 @@ pub fn spoken(text: &str) -> String {
 /// Whether this device has a voice the app can use.
 pub const AVAILABLE: bool = cfg!(not(target_os = "android"));
 
-pub use voice::Voice;
+/// The natural voices to choose from, in the order of their numbers.
+pub const VOICES: [&str; 10] = [
+    "Female 1", "Female 2", "Female 3", "Female 4", "Female 5", "Male 1", "Male 2", "Male 3",
+    "Male 4", "Male 5",
+];
+
+/// How to say something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Manner {
+    /// 1 is normal.
+    pub speed: f32,
+    /// Which of `VOICES`.
+    pub voice: usize,
+}
+
+/// Says one sentence at a time.
+#[derive(Default)]
+pub struct Voice {
+    #[cfg(not(target_os = "android"))]
+    natural: crate::natural::Speaker,
+    system: voice::Voice,
+}
+
+impl Voice {
+    /// Whether the natural voices are here to choose from.
+    pub fn has_natural() -> bool {
+        #[cfg(not(target_os = "android"))]
+        return crate::natural::available();
+        #[cfg(target_os = "android")]
+        false
+    }
+
+    /// Starts saying `text`. `next` is what will probably follow, which the
+    /// natural voice gets ready meanwhile.
+    pub fn say(&mut self, text: &str, next: &[String], how: Manner) -> anyhow::Result<()> {
+        self.stop();
+        #[cfg(not(target_os = "android"))]
+        if self.natural.say(text, next, how)? {
+            return Ok(());
+        }
+        let _ = next;
+        self.system.say(text, how.speed)
+    }
+
+    /// Whether the voice is still being made, so nothing is heard yet.
+    pub fn preparing(&self) -> bool {
+        #[cfg(not(target_os = "android"))]
+        return self.natural.preparing();
+        #[cfg(target_os = "android")]
+        false
+    }
+
+    /// Whether the sentence has been said. Call it often: it also starts the
+    /// sound once it is ready.
+    pub fn finished(&mut self) -> anyhow::Result<bool> {
+        #[cfg(not(target_os = "android"))]
+        if let Some(done) = self.natural.finished()? {
+            return Ok(done);
+        }
+        Ok(self.system.finished())
+    }
+
+    pub fn stop(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        self.natural.stop();
+        self.system.stop();
+    }
+}
 
 #[cfg(target_os = "android")]
 mod voice {

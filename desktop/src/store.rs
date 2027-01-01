@@ -78,6 +78,8 @@ pub struct Settings {
     pub dark_pages: bool,
     /// Speed of reading aloud (1 is normal).
     pub read_speed: f32,
+    /// The voice reading aloud, a number in `speech::VOICES`.
+    pub read_voice: usize,
     /// Your cloud folder that keeps the notes the same on every computer.
     pub sync_folder: Option<PathBuf>,
     /// Copy the PDFs to it too.
@@ -273,6 +275,7 @@ impl Default for Settings {
             tint: Default::default(),
             dark_pages: false,
             read_speed: 1.0,
+            read_voice: 0,
             sync_folder: None,
             sync_pdfs: false,
         }
