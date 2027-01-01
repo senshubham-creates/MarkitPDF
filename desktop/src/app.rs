@@ -1072,12 +1072,14 @@ impl MarkitApp {
         let c = &self.notion.config;
         self.notion.setup = Some(NotionSetup {
             token: c.token.clone(),
+        let error = self.notion.config.unlock().err();
             chosen: c.parent.clone(),
             pages: c.parent.clone().into_iter().collect(),
             then_send,
             ..Default::default()
         });
     }
+            error: error.map(|e| format!("{e:#}")),
 
     /// Sends this PDF's notes to Notion (first asking how, if not set up).
     fn send_to_notion(&mut self, ctx: &egui::Context) {
@@ -1088,7 +1090,7 @@ impl MarkitApp {
             self.status = Some(("Open a PDF first".into(), true));
             return;
         };
-        if !self.notion.config.ready() {
+        if !self.notion.config.ready() || self.notion.config.unlock().is_err() {
             self.open_notion_setup(true);
             return;
         }
@@ -1171,7 +1173,7 @@ impl MarkitApp {
                 Err(e) => setup.error = Some(format!("{e:#}")),
             }
         }
-        let connected = !self.notion.config.token.is_empty();
+        let connected = self.notion.config.connected();
         let mut open = true;
         let (mut save, mut disconnect) = (false, false);
         egui::Window::new("Connect Notion")
@@ -1299,7 +1301,7 @@ impl MarkitApp {
             });
         if save {
             let setup = self.notion.setup.take().unwrap_or_default();
-            self.notion.config.token = setup.token.trim().to_string();
+            self.notion.config.set_token(setup.token.trim());
             self.notion.config.parent = setup.chosen;
             self.save_notion_config();
             if setup.then_send {
@@ -1309,9 +1311,11 @@ impl MarkitApp {
             }
         } else if disconnect {
             self.notion.setup = None;
-            self.notion.config = Default::default();
+            self.status = Some(match self.notion.config.disconnect() {
+                Ok(()) => ("Notion is disconnected on this device".into(), false),
+                Err(e) => (format!("The Notion token is still stored: {e:#}"), true),
+            });
             self.save_notion_config();
-            self.status = Some(("Notion is disconnected on this device".into(), false));
         } else if !open {
             self.notion.setup = None;
         }

@@ -61,6 +61,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The Notion token in the Keychain (src/secret.rs).
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
 # Trackpad taps (haptics) when the pointer moves onto a wheel part.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback"] }

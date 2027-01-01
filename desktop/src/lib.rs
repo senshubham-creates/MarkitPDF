@@ -25,6 +25,7 @@ pub mod outline;
 pub mod pdf;
 pub mod phone;
 pub mod rich;
+pub mod secret;
 pub mod selection;
 pub mod speech;
 pub mod stickers;
