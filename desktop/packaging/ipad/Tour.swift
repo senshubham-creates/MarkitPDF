@@ -39,38 +39,52 @@ final class Tour: XCTestCase {
         open()
         shot("2-reading")
         // Along a line of text: a highlight, and its note.
-        at(120, 250).press(forDuration: 0.05, thenDragTo: at(420, 250))
+        at(700, 600).tap()
+        at(128, 181).press(forDuration: 0.05, thenDragTo: at(440, 183))
         shot("3-marked")
-        at(500, 420).press(forDuration: 1)
-        shot("4-wheel")
+        at(1027, 340).tap()
+        type("note")
+        shot("4-note")
+        at(700, 600).tap()
+        Thread.sleep(forTimeInterval: 1)
+        at(500, 420).press(forDuration: 1.2)
+        shot("5-wheel")
+        // The Google panel, beside the page.
+        at(800, 602).tap()
+        Thread.sleep(forTimeInterval: 8)
+        shot("6-web")
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    /// With the iPad's own keyboard.
+    func type(_ letters: String) {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        for k in letters { app.keyboards.keys[String(k)].tap() }
     }
 
     func testTyping() {
         open()
-        at(1143, 68).tap()
-        at(1030, 179).tap()
+        at(1143, 67).tap()
         Thread.sleep(forTimeInterval: 1)
-        XCTAssertTrue(app.keyboards.firstMatch.exists)
-        for k in ["t", "h", "e"] { app.keyboards.keys[k].tap() }
-        shot("5-search")
-        at(300, 300).tap()
-        shot("6-typed")
+        at(1030, 180).tap()
+        type("line")
+        shot("7-search")
     }
 
     func testPicking() {
         app.launch()
         Thread.sleep(forTimeInterval: 4)
-        at(530, 440).tap()
-        Thread.sleep(forTimeInterval: 2)
-        shot("7-picker")
+        at(521, 331).tap()
+        Thread.sleep(forTimeInterval: 3)
+        shot("8-picker")
+        XCTAssertEqual(app.state, .runningForeground)
     }
 
-    func testVoiceAndWeb() {
+    func testReadingAloud() {
         open()
-        at(1073, 787).tap()
+        at(1074, 787).tap()
         Thread.sleep(forTimeInterval: 6)
-        shot("8-aloud")
+        shot("9-aloud")
         XCTAssertEqual(app.state, .runningForeground)
     }
 }

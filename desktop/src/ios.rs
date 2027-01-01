@@ -606,14 +606,22 @@ pub fn take_events() -> Vec<Event> {
     with(|s| std::mem::take(&mut s.events))
 }
 
-/// Adds the keys, and the part of the screen that the keyboard covers.
+/// Adds the keys, and what the status bar, the home line and the keyboard
+/// cover. (The window library only says so once, often before the window
+/// knows it.)
 pub fn add_input(raw: &mut egui::RawInput) {
+    let covered = window().map(|w| w.safeAreaInsets());
     with(|s| {
         raw.events.append(&mut s.input);
         raw.focused = true;
-        let mut insets = raw.safe_area_insets.unwrap_or_default();
-        insets.0.bottom = insets.0.bottom.max(s.keyboard);
-        raw.safe_area_insets = Some(insets);
+        if let Some(c) = covered {
+            raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+                left: c.left as f32,
+                right: c.right as f32,
+                top: c.top as f32,
+                bottom: (c.bottom as f32).max(s.keyboard),
+            }));
+        }
     });
 }
 
