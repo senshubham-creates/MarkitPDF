@@ -223,7 +223,7 @@ impl MarkitApp {
                         |(n, _)| n.clone(),
                     )
                 };
-                let shown = folder.as_ref().map_or("Not syncing".into(), &name);
+                let shown = folder.as_ref().map_or("Not syncing".into(), name);
                 let mut pick = false;
                 egui::ComboBox::from_id_salt("sync-folder")
                     .width(340.0)
