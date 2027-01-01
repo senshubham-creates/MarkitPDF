@@ -20,7 +20,7 @@ use crate::selection::CharBox;
 static PDFIUM: OnceLock<std::result::Result<Pdfium, String>> = OnceLock::new();
 
 /// Places to look for the PDFium library, most specific first.
-fn candidate_dirs() -> Vec<PathBuf> {
+pub(crate) fn candidate_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(p) = std::env::var("MARKITPDF_PDFIUM_DIR") {
         dirs.push(PathBuf::from(p));
