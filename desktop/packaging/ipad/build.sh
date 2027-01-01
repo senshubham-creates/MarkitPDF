@@ -3,6 +3,19 @@
 # code, and puts it into the .app with what it needs. Xcode signs the result.
 # scripts/fetch-ipad.sh has to have run first.
 set -euo pipefail
+app="$TARGET_BUILD_DIR/$WRAPPER_NAME"
+sign_parts() {
+  for f in "$app"/Frameworks/*.framework; do
+    codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$f"
+  done
+}
+
+# Made before, and only to be signed again (scripts/install-ipad.sh).
+if [[ -n "${MARKITPDF_BUILT:-}" ]]; then
+  rsync -a --exclude /Info.plist --exclude PkgInfo --exclude _CodeSignature "$MARKITPDF_BUILT/" "$app/"
+  sign_parts
+  exit
+fi
 cd "$SRCROOT/../.."
 
 if [[ "$PLATFORM_NAME" == iphonesimulator ]]; then
@@ -21,7 +34,6 @@ env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr
   DEVELOPER_DIR="$DEVELOPER_DIR" IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
   cargo build --release --locked --target "$target"
 
-app="$TARGET_BUILD_DIR/$WRAPPER_NAME"
 mkdir -p "$app/Frameworks"
 # From the iPadOS 27 kit on, the system refuses to start apps that open their
 # window the older way, as the window library here (winit 0.30) does. Apps made
@@ -34,6 +46,4 @@ rsync -a --delete "$pdfium/lib/pdfium.framework" "$app/Frameworks/"
 rsync -a --delete --exclude Headers --exclude Modules "$engine/$slice/SherpaOnnxC.framework" "$app/Frameworks/"
 rsync -a --delete voice drawio "$app/"
 cp "$pdfium/LICENSE" "$app/PDFium-LICENSE.txt"
-for f in "$app"/Frameworks/*.framework; do
-  codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$f"
-done
+sign_parts

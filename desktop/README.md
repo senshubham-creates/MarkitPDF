@@ -238,7 +238,7 @@ or in the downloads; CI fails if one is committed. **Disconnect** in the same
 window forgets it. Tokens run out after a year at most, and the app then asks
 for a new one.
 
-## On an iPad (being built)
+## On an iPad
 
 The iPad version is the same app from the same code, held sideways, with the
 same screens and tools. What differs is how fingers use it:
@@ -247,7 +247,23 @@ same screens and tools. What differs is how fingers use it:
   zoom. Dragging over text marks whole words.
 - Hold a finger still to open the wheel there.
 
-There is no iPad download yet. To see it on a computer, run
+It isn't in the App Store: a Mac with Xcode puts it on the iPad.
+
+```
+scripts/install-ipad.sh
+```
+
+The script says what to do first (sign in to Xcode, connect the iPad). With a
+free Apple account an app runs for 7 days, so the Mac installs it again every
+3 days by itself, over Wi-Fi; notes and PDFs stay. `--stop` ends that. With the
+paid developer programme the app runs for a year.
+
+PDFs are picked from Files, and the app keeps a copy of those in its Recent
+list. Notes stay the same as on the Mac through Sync notes, with a folder in
+iCloud Drive for example.
+
+`packaging/ipad` has the Xcode project, and `src/ios.rs` what only an iPad
+does. To see the layout on a computer, run
 `MARKITPDF_IPAD=1210x834 cargo run`; the mouse then works like one finger.
 
 ## Build from source
