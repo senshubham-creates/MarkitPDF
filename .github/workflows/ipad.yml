@@ -95,12 +95,21 @@ jobs:
           xcrun simctl terminate "$ipad" com.markitpdf.ipad || true
           TEST_RUNNER_PDF="$PWD/tests/fixtures/sample.pdf" TEST_RUNNER_SHOTS="$PWD/shots" \
             xcodebuild test-without-building -project packaging/ipad/MarkitPDF.xcodeproj -scheme MarkitPDF \
-            -derivedDataPath target/xcode -destination "id=$ipad" | tail -60
+            -derivedDataPath target/xcode -destination "id=$ipad" > tour.log || {
+              grep -A3 'error:\|^Test Case.*ed (' tour.log | cut -c1-600
+              echo "---- what the app said"
+              xcrun simctl spawn "$ipad" log show --last 15m --style compact --predicate \
+                'process == "markitpdf" AND (messageType == "fault" OR eventMessage CONTAINS "xception")' \
+                | cut -c1-1500 | tail -60
+              exit 1
+            }
+          grep '^Test Case.*ed (' tour.log
 
       - name: Why it stopped
         if: failure() && matrix.for == 'simulator'
         run: |
-          for f in ~/Library/Logs/DiagnosticReports/markitpdf*.ips; do
+          ls ~/Library/Logs/DiagnosticReports
+          for f in ~/Library/Logs/DiagnosticReports/[Mm]arkit*.ips; do
             [[ -e "$f" ]] || continue
             tail -n +2 "$f" | python3 -c '
           import json, sys

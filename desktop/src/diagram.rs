@@ -327,14 +327,12 @@ impl Editor {
             // Links (Help, the draw.io site) don't take over the panel.
             .with_navigation_handler(|url| stays_inside(&url))
             .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
-            .with_background_color(bg)
             .with_visible(false)
             .with_focused(true)
             // On a Mac, the first click in an inactive window already draws.
             .with_accept_first_mouse(true)
             .with_devtools(cfg!(debug_assertions));
-        let webview = builder
-            .build_as_child(window)
+        let webview = crate::webpanel::build(builder, window, bg)
             .context("could not start the diagram editor")?;
         Ok(Editor {
             panel: WebPanel::new(webview, context),

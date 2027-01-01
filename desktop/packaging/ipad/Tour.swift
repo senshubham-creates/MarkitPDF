@@ -76,6 +76,18 @@ final class Tour: XCTestCase {
         shot("7-search")
     }
 
+    /// A diagram on the note of `testReading`. (Runs last, by its name.)
+    func testWriteDiagram() {
+        open()
+        at(1066, 67).tap()
+        at(1027, 263).tap()
+        Thread.sleep(forTimeInterval: 3)
+        at(936, 303).tap()
+        Thread.sleep(forTimeInterval: 30)
+        shot("10-diagram")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func testPicking() {
         app.launch()
         Thread.sleep(forTimeInterval: 4)

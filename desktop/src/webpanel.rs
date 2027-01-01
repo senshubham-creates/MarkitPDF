@@ -128,6 +128,22 @@ impl View {
     }
 }
 
+/// Makes the web view, with `bg` behind its page.
+pub(crate) fn build(
+    builder: wry::WebViewBuilder<'_>,
+    window: &impl wry::raw_window_handle::HasWindowHandle,
+    bg: wry::RGBA,
+) -> wry::Result<wry::WebView> {
+    // On an iPad, giving it to the builder sets something that only a Mac's
+    // web view has, and the app stops.
+    if cfg!(target_os = "ios") {
+        let view = builder.build_as_child(window)?;
+        view.set_background_color(bg)?;
+        return Ok(view);
+    }
+    builder.with_background_color(bg).build_as_child(window)
+}
+
 /// Child web views need a real window: on Linux only X11 (not Wayland).
 pub(crate) fn check_window(
     window: &impl wry::raw_window_handle::HasWindowHandle,

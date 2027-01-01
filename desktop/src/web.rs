@@ -193,7 +193,7 @@ impl Search {
         let mut context = wry::WebContext::new(Some(data_dir.to_path_buf()));
         let (script, key) = crate::clip::script();
         let (tx, sent) = std::sync::mpsc::channel::<String>();
-        let webview = wry::WebViewBuilder::new_with_web_context(&mut context)
+        let builder = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_url(google_url(q))
             // A phone's browser name, so Google lays its page out to fit
             // the narrow panel instead of a full desktop width.
@@ -209,10 +209,9 @@ impl Search {
                 let _ = open_in_browser(&url);
                 wry::NewWindowResponse::Deny
             })
-            .with_background_color((255, 255, 255, 255))
             .with_visible(false)
-            .with_accept_first_mouse(true)
-            .build_as_child(window)
+            .with_accept_first_mouse(true);
+        let webview = crate::webpanel::build(builder, window, (255, 255, 255, 255))
             .context("could not start the search panel")?;
         Ok(Search {
             panel: WebPanel::new(webview, context),
