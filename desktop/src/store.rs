@@ -64,6 +64,8 @@ pub struct Settings {
     pub custom_stamps: Vec<String>,
     /// The start screen's look.
     pub start_screen: StartScreen,
+    /// It is dark (pale ink on black).
+    pub start_dark: bool,
     /// How the folded tool wheel looks.
     pub wheel_style: WheelStyle,
     /// The bar over selected text, used with "No wheel".
@@ -260,6 +262,7 @@ impl Default for Settings {
             fav_stamps: crate::stickers::default_favourite_stamps(),
             custom_stamps: Vec::new(),
             start_screen: StartScreen::default(),
+            start_dark: false,
             wheel_style: WheelStyle::default(),
             bar: BarStyle::default(),
             bar_tools: BarTool::FIRST.to_vec(),
@@ -350,6 +353,27 @@ impl Store {
 
     pub fn save_doc(&self, doc_id: &str, state: &DocState) -> Result<()> {
         write_atomic(&self.doc_path(doc_id), &serde_json::to_vec_pretty(state)?)
+    }
+
+    /// Keeps notes for a PDF made from others, with their pictures. Notes it
+    /// already has stay.
+    pub fn adopt(&self, doc_id: &str, state: &DocState, from: &[&str]) -> Result<()> {
+        if self.doc_path(doc_id).exists() || from.contains(&doc_id) {
+            return Ok(());
+        }
+        let to = self.image_dir(doc_id);
+        for name in state.excerpts.iter().flat_map(|x| x.pictures()) {
+            for id in from {
+                let at = self.image_dir(id).join(name);
+                if at.is_file() {
+                    fs::create_dir_all(&to)
+                        .with_context(|| format!("could not create {}", to.display()))?;
+                    fs::copy(&at, to.join(name)).context("could not copy a note's picture")?;
+                    break;
+                }
+            }
+        }
+        self.save_doc(doc_id, state)
     }
 
     pub fn recent(&self) -> Vec<RecentDoc> {

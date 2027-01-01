@@ -186,7 +186,7 @@ impl Finder {
         let began = Instant::now();
         while self.is_searching() && self.next_page < pdf.page_count() && self.hits.len() < MAX_HITS
         {
-            if began.elapsed() > time {
+            if began.elapsed() >= time {
                 return Some(self.next_page);
             }
             let page = self.next_page;
@@ -261,7 +261,7 @@ impl Figures {
     pub fn step(&mut self, pdf: &mut PdfDoc, time: Duration) -> Option<usize> {
         let began = Instant::now();
         while self.next_page < pdf.page_count() {
-            if began.elapsed() > time {
+            if began.elapsed() >= time {
                 return Some(self.next_page);
             }
             let page = self.next_page;

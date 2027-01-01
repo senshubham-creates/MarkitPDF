@@ -2,6 +2,7 @@
 //! wheel floating over them.
 
 mod extras;
+mod pages;
 mod selbar;
 mod side;
 
@@ -142,6 +143,8 @@ enum NotesRequest {
     /// Open this PDF's page in Notion.
     OpenInNotion,
     Flashcards,
+    /// Arrange the pages.
+    Arrange,
     /// Open another PDF at one of its notes.
     OpenNote {
         path: PathBuf,
@@ -199,7 +202,7 @@ struct OpenDoc {
     find: crate::find::Finder,
     figures: crate::find::Figures,
     /// Small page pictures (`None` if one couldn't be drawn).
-    thumbs: HashMap<usize, Option<TextureHandle>>,
+    thumbs: side::Thumbs,
     /// Scroll the notes panel to the active card, on the next frame.
     scroll_notes_to_active: bool,
     current_page: usize,
@@ -421,6 +424,8 @@ pub struct MarkitApp {
     reader: Option<extras::Reader>,
     /// Flashcards, shown in place of the pages.
     study: Option<extras::Study>,
+    /// The page arranger, also shown in place of the pages.
+    arrange: Option<pages::Arrange>,
     /// The wheel folds to its dot on the start screen, out of the way; it
     /// opens again with the next PDF if it was open.
     wheel_was_open: bool,
@@ -780,6 +785,7 @@ impl MarkitApp {
             bar: Default::default(),
             reader: None,
             study: None,
+            arrange: None,
             wheel_was_open: false,
             wheel_rest: None,
             doc: None,
@@ -2059,7 +2065,7 @@ impl MarkitApp {
             self.side.start_search();
             self.settings.notes_visible = true;
         }
-        if typing || self.doc.is_none() {
+        if typing || self.doc.is_none() || self.covered() {
             return;
         }
 
@@ -2289,7 +2295,7 @@ impl MarkitApp {
         let mut close = false;
         let (mut do_open, mut do_save, mut do_export) = (false, false, false);
         let (mut do_notion, mut do_notion_setup) = (false, false);
-        let (mut do_read, mut do_cards) = (false, false);
+        let (mut do_read, mut do_cards, mut do_arrange) = (false, false, false);
         let mut settings_changed = false;
         let area = egui::Area::new(Id::unique("wheel-menu"))
             .order(egui::Order::Foreground)
@@ -2334,6 +2340,9 @@ impl MarkitApp {
                             }
                             if ui.button("Flashcards").clicked() {
                                 do_cards = true;
+                            }
+                            if ui.button("Arrange pages…").clicked() {
+                                do_arrange = true;
                             }
                         });
                     });
@@ -2492,7 +2501,7 @@ impl MarkitApp {
         if do_open || do_save || do_export || do_notion || do_notion_setup {
             close = true;
         }
-        if do_read || do_cards {
+        if do_read || do_cards || do_arrange {
             close = true;
         }
         // A press on the wheel is left to the wheel (its menu button toggles
@@ -2508,6 +2517,9 @@ impl MarkitApp {
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if close || esc || clicked_outside {
             self.menu_at = None;
+        }
+        if do_arrange {
+            self.start_arranging();
         }
         if do_read {
             self.toggle_reading();
@@ -2615,17 +2627,18 @@ impl MarkitApp {
         if self.home.is_none() {
             self.wheel_was_open |= self.wheel.open;
             self.wheel.open = false;
-            self.home = Some(crate::home::Home::build(
-                ui.ctx(),
-                self.store.as_ref(),
-                &self.recent,
-            ));
+            self.home = Some(crate::home::Home::build(self.store.as_ref(), &self.recent));
         }
         let look = self.settings.start_screen;
-        let action = self.home.as_mut().and_then(|h| h.show_ink(ui, look));
+        let dark = self.settings.start_dark;
+        let action = self.home.as_mut().and_then(|h| h.show_ink(ui, look, dark));
         match action {
             Some(crate::home::HomeAction::Look(l)) => {
                 self.settings.start_screen = l;
+                self.save_settings();
+            }
+            Some(crate::home::HomeAction::Dark(on)) => {
+                self.settings.start_dark = on;
                 self.save_settings();
             }
             Some(crate::home::HomeAction::Open(path, page)) => {
@@ -2689,8 +2702,11 @@ impl MarkitApp {
         let dark = ctx.global_style().visuals.dark_mode;
         glass::set_current(self.settings.theme, dark);
         glass::set_tint(self.settings.tint);
-        // The ink start screen is always cream paper, whatever the theme.
+        // The ink start screen has its own paper, whatever the theme.
         let ink_home = self.doc.is_none() && self.fatal.is_none();
+        let night = self.settings.start_dark;
+        let k = ctx.animate_bool_with_time(Id::unique("start-dark"), night, 0.35);
+        crate::inkhome::set_night(if ink_home { k } else { 0.0 });
         // It fills the whole screen, also behind a phone's status bar.
         let screen = ctx.viewport_rect();
         let backdrop = ui.painter().with_clip_rect(screen);
@@ -2700,7 +2716,7 @@ impl MarkitApp {
             glass::backdrop(&backdrop, screen, dark);
         }
         #[cfg(target_os = "android")]
-        crate::android::set_bars(dark && !ink_home);
+        crate::android::set_bars(if ink_home { night } else { dark });
         let inset = glass::INSET;
         if !ink_home || self.status.is_some() {
             egui::Panel::bottom("footer")
@@ -2727,8 +2743,7 @@ impl MarkitApp {
         let full_screen = phone::is_phone() && (self.diagram.is_some() || self.search.is_some());
         let below = phone::narrow(ui.max_rect().width());
         // (While studying, the notes would give the answers away.)
-        if self.doc.is_some() && self.settings.notes_visible && !full_screen && self.study.is_none()
-        {
+        if self.doc.is_some() && self.settings.notes_visible && !full_screen && !self.covered() {
             let panel = if below {
                 let h = ui.max_rect().height();
                 egui::Panel::bottom("notes-below")
@@ -2809,6 +2824,7 @@ impl MarkitApp {
                 ctx.request_repaint();
             }
             Some(NotesRequest::Flashcards) => self.start_study(),
+            Some(NotesRequest::Arrange) => self.start_arranging(),
             Some(NotesRequest::ExportMarkdown) => self.export_markdown(),
             Some(NotesRequest::SavePdf) => self.save_pdf_with_marks(),
             Some(NotesRequest::SendToNotion) => self.send_to_notion(&ctx),
@@ -2847,8 +2863,8 @@ impl MarkitApp {
                 ..Margin::ZERO
             }))
             .show(ui, |ui| {
-                if self.study_view(ui) {
-                    // (The flashcards cover the pages.)
+                if self.study_view(ui) || self.arrange_view(ui) {
+                    // (These cover the pages.)
                 } else if let Some(doc) = &mut self.doc {
                     if phone::is_phone() && ui.available_width() > 50.0 {
                         // Fill the width, and again when the phone is
@@ -2874,7 +2890,7 @@ impl MarkitApp {
         }
 
         // On top of everything else, and movable; only once a PDF is open.
-        if self.study.is_some() {
+        if self.covered() {
             self.menu_at = None;
         } else if self.doc.is_some() && !full_screen && self.no_wheel() {
             // (The menu first: the click that opens it is not one outside it.)
@@ -2887,7 +2903,7 @@ impl MarkitApp {
             self.menu_at = None;
         }
         self.sticker_tray(ui.ctx());
-        if self.study.is_none() && matches!(self.shot, Shot::Idle) {
+        if !self.covered() && matches!(self.shot, Shot::Idle) {
             self.reading(ui.ctx());
             self.citations(ui.ctx());
         }
@@ -2915,7 +2931,7 @@ impl MarkitApp {
         let held = self
             .long_press(&ctx)
             .filter(|p| !notes_rect.is_some_and(|r| r.contains(*p)) && !ctx.text_edit_focused());
-        if self.study.is_some() {
+        if self.covered() {
             // Nothing to mark here.
         } else if self.no_wheel() {
             if let Some(at) = right.or(held)

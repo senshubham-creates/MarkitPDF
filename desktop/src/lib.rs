@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 pub mod android;
 pub mod app;
+pub mod arrange;
 pub mod cards;
 pub mod cite;
 pub mod composite;

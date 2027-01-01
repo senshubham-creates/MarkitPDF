@@ -293,6 +293,12 @@ pub struct Bookmark {
 }
 
 impl Excerpt {
+    /// File names of every picture in the note, diagrams included.
+    pub fn pictures(&self) -> impl Iterator<Item = &str> {
+        let drawn = self.diagram.as_ref().and_then(|d| d.preview.as_ref());
+        self.images.iter().chain(drawn).map(String::as_str)
+    }
+
     /// The note and its links as plain text, for the PDF's own comments.
     pub fn note_and_links(&self) -> String {
         let mut out = self.note.trim().to_string();

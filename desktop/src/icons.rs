@@ -34,6 +34,7 @@ pub const UP: &str = bold!("caret-up");
 pub const DOWN: &str = bold!("caret-down");
 pub const EDIT: &str = bold!("pencil-simple-line");
 pub const RENAME: &str = icon!("pencil-simple");
+pub const SUN: &str = icon!("sun");
 pub const MOON: &str = icon!("moon");
 pub const SPEAKER: &str = icon!("speaker-high");
 pub const COLUMNS: &str = icon!("columns");
@@ -45,6 +46,9 @@ pub const PREVIOUS: &str = icon!("skip-back");
 pub const NEXT: &str = icon!("skip-forward");
 pub const BACK: &str = icon!("arrow-u-up-left");
 pub const ARRANGE: &str = icon!("squares-four");
+pub const TURN: &str = icon!("arrow-clockwise");
+pub const LEFT: &str = icon!("arrow-left");
+pub const RIGHT: &str = icon!("arrow-right");
 pub const SPLIT: &str = icon!("scissors");
 /// Bookmark ribbons, MarkitPDF's own drawings: plain, your own (filled),
 /// with bookmarks under it (closed, open), open or close all, and add.

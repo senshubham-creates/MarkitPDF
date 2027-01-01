@@ -52,7 +52,7 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   - **Double-click or right-click** anywhere (or tap with two fingers on a
     trackpad) to bring the wheel to the pointer and open it; do it again to
     fold it. (Not inside the notes panel or while typing.)
-  - Round buttons on the left, bottom to top: Undo, Redo, Copy, Paste,
+  - Round buttons on the right, bottom to top: Undo, Redo, Copy, Paste,
     Screenshot, Merge highlights (dark when on), Export notes, and the menu
     (Open, Save PDF with your marks, Export Markdown, Recent, Merge
     highlights, Show notes panel).
@@ -66,6 +66,13 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   pictures, figures), Bookmarks (the PDF's own plus yours; rename, delete,
   search), Notes, and Search (this PDF or all your notes, Ctrl/Cmd+F). Each
   note has a paperclip for links. Code: `src/app/side.rs`.
+- **Arrange pages** (menu, or Contents → Pages): drag to reorder, rotate,
+  delete, split into several PDFs, or add another PDF. Saving makes a new file,
+  and your notes move with their pages. Code: `src/arrange.rs`,
+  `src/app/pages.rs`.
+- **Read aloud** (the computer's own voice), **dark pages** and **flashcards**
+  from your highlights (with Anki export). Click a citation like [2] to see its
+  reference. Code: `src/app/extras.rs`.
 - **Open a PDF** from the wheel's menu, Ctrl+O (Cmd+O on a Mac), by dropping a
   PDF on the window, or from Recent. On Windows you can also run
   `MarkitPDF.exe path\to\file.pdf`.

@@ -1,8 +1,8 @@
 //! The "ink and paper" start screen, in two looks: 2D (a page drawn in ink,
 //! with pen doodles round the edges) and 3D (thousands of ink dots that
 //! gather into an open book, above a stippled skyline of book stacks).
-//! Both are always cobalt ink on cream paper, whatever the computer's
-//! light or dark mode, and fit one landscape window: a big "pick up where
+//! Both are cobalt ink on cream paper, whatever the computer's light or dark
+//! mode, until the slider on top turns them to pale ink on matte black. They fit one landscape window: a big "pick up where
 //! you left off" card on top, Recent and Latest notes below.
 //!
 //! Everything is painted with egui shapes and meshes, so it works the same
@@ -12,6 +12,7 @@
 
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{
@@ -31,15 +32,54 @@ use crate::store::StartScreen;
 
 // ---------- Paper and ink ----------
 
-pub const PAPER: Color32 = Color32::from_rgb(0xf9, 0xf2, 0xe3);
-const PAPER2: Color32 = Color32::from_rgb(0xef, 0xe6, 0xd0);
-const SHEET: Color32 = Color32::from_rgb(0xfd, 0xf8, 0xec);
-const INK: Color32 = Color32::from_rgb(0x27, 0x43, 0xa8);
-const INK2: Color32 = Color32::from_rgb(0x1b, 0x25, 0x50);
-const SOFT: Color32 = Color32::from_rgb(0x4a, 0x55, 0x7a);
+/// How dark the screen is now: 0 is ink on cream paper, 1 is pale ink on
+/// matte black. It slides between them.
+static NIGHT: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_night(k: f32) {
+    NIGHT.store(k.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+fn night() -> f32 {
+    f32::from_bits(NIGHT.load(Ordering::Relaxed))
+}
+
+/// A colour by day, and the one it turns into at night.
+fn shade(day: u32, dark: u32) -> Color32 {
+    let k = night();
+    let part = |at: u32| {
+        let (a, b) = ((day >> at) & 255, (dark >> at) & 255);
+        (a as f32 + (b as f32 - a as f32) * k).round() as u8
+    };
+    Color32::from_rgb(part(16), part(8), part(0))
+}
+
+fn paper_c() -> Color32 {
+    shade(0xf9f2e3, 0x0e0e10)
+}
+fn paper2_c() -> Color32 {
+    shade(0xefe6d0, 0x080809)
+}
+fn sheet_c() -> Color32 {
+    shade(0xfdf8ec, 0x161619)
+}
+/// The pen: cobalt, paler at night.
+fn ink_c() -> Color32 {
+    shade(0x2743a8, 0x8fa6f5)
+}
+fn ink2_c() -> Color32 {
+    shade(0x1b2550, 0xece6d8)
+}
+fn soft_c() -> Color32 {
+    shade(0x4a557a, 0xa4a8ba)
+}
+
+fn see_through(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
 
 fn rule() -> Color32 {
-    Color32::from_rgba_unmultiplied(39, 67, 168, 71)
+    see_through(ink_c(), 71)
 }
 
 fn fade(c: Color32, a: f32) -> Color32 {
@@ -226,10 +266,10 @@ pub fn paper_backdrop(p: &Painter, rect: Rect) {
     let mut m = Mesh::default();
     let i = m.vertices.len() as u32;
     for (pos, c) in [
-        (rect.left_top(), PAPER),
-        (rect.right_top(), PAPER),
-        (rect.right_bottom(), PAPER2),
-        (rect.left_bottom(), PAPER2),
+        (rect.left_top(), paper_c()),
+        (rect.right_top(), paper_c()),
+        (rect.right_bottom(), paper2_c()),
+        (rect.left_bottom(), paper2_c()),
     ] {
         m.vertices.push(Vertex {
             pos,
@@ -245,8 +285,11 @@ pub fn paper_backdrop(p: &Painter, rect: Rect) {
         tex.grain.id(),
         rect,
         Rect::from_min_max(Pos2::ZERO, pos2(rect.width() / tile, rect.height() / tile)),
-        Color32::WHITE,
+        fade(Color32::WHITE, 1.0 - night()),
     );
+    if night() > 0.0 {
+        matte_grain(&faded(p, night()), rect);
+    }
 }
 
 /// A very fine grain over a panel, so that flat black looks matte.
@@ -1097,8 +1140,12 @@ fn book_dot(d: &BookDot, u: &BookFrame) -> Option<(Vec2, f32, [f32; 3], f32)> {
     s += dv / (dv.length() + 0.02) * (-dv.length_sq() * 14.0).exp() * u.push * 0.14;
 
     let k = 0.25 + 0.5 * smooth(-0.6, 0.8, -s.y);
-    let ink = [INK.r() as f32, INK.g() as f32, INK.b() as f32];
-    let ink2 = [INK2.r() as f32, INK2.g() as f32, INK2.b() as f32];
+    let ink = [ink_c().r() as f32, ink_c().g() as f32, ink_c().b() as f32];
+    let ink2 = [
+        ink2_c().r() as f32,
+        ink2_c().g() as f32,
+        ink2_c().b() as f32,
+    ];
     let mut c = [
         mix(ink[0], ink2[0], k),
         mix(ink[1], ink2[1], k),
@@ -1338,7 +1385,7 @@ fn swung(
 /// A card drawn like a pen sketch: cream sheet with one ink outline.
 fn sheet_card(p: &Painter, r: Rect, fill: Color32) {
     p.rect_filled(r, 16.0, fill);
-    p.rect_stroke(r, 16.0, Stroke::new(1.5, INK), StrokeKind::Inside);
+    p.rect_stroke(r, 16.0, Stroke::new(1.5, ink_c()), StrokeKind::Inside);
 }
 
 fn chip_size(p: &Painter, ink: Ink, count: Option<usize>, font: f32) -> (Arc<Galley>, Vec2) {
@@ -1395,7 +1442,7 @@ fn pill(
     let g = p.layout_no_wrap(
         label.to_owned(),
         if filled { sans_sb(size) } else { sans(size) },
-        if filled { PAPER } else { INK },
+        if filled { paper_c() } else { ink_c() },
     );
     let icon_w = if icon.is_some() { 29.0 } else { 0.0 };
     let w = g.size().x + icon_w + if filled { 44.0 } else { 40.0 };
@@ -1411,12 +1458,12 @@ fn pill(
     };
     let r = Rect::from_center_size(rect.center() - vec2(0.0, hover), rect.size() * press);
     if filled {
-        p.rect_filled(r, 22.0, if resp.hovered() { INK2 } else { INK });
+        p.rect_filled(r, 22.0, if resp.hovered() { ink2_c() } else { ink_c() });
     } else {
         if resp.hovered() {
-            p.rect_filled(r, 22.0, fade(INK, 0.06));
+            p.rect_filled(r, 22.0, fade(ink_c(), 0.06));
         }
-        p.rect_stroke(r, 22.0, Stroke::new(1.0, INK), StrokeKind::Inside);
+        p.rect_stroke(r, 22.0, Stroke::new(1.0, ink_c()), StrokeKind::Inside);
     }
     let mut x = r.left() + if filled { 22.0 } else { 20.0 };
     if let Some(svg) = icon {
@@ -1425,11 +1472,11 @@ fn pill(
             svg,
             pos2(x + 10.0, r.center().y),
             20.0,
-            if filled { PAPER } else { INK },
+            if filled { paper_c() } else { ink_c() },
         );
         x += icon_w;
     }
-    p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, INK);
+    p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, ink_c());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1454,12 +1501,12 @@ impl HeroText {
     fn new(p: &Painter, home: &Home, width: f32, title_size: f32) -> HeroText {
         let Some(d) = home.docs.first() else {
             return HeroText {
-                eyebrow: p.layout_no_wrap("Welcome to MarkitPDF".into(), sans_sb(13.0), INK),
+                eyebrow: p.layout_no_wrap("Welcome to MarkitPDF".into(), sans_sb(13.0), ink_c()),
                 title: text(
                     p,
                     "Open a PDF to start reading",
                     serif_md(title_size),
-                    INK2,
+                    ink2_c(),
                     width,
                     2,
                     None,
@@ -1468,7 +1515,7 @@ impl HeroText {
                     p,
                     "Highlight in four colours, P1 to P4, keep notes beside them, and come back to where you left off.",
                     sans(15.0),
-                    SOFT,
+                    soft_c(),
                     width.min(560.0),
                     3,
                     None,
@@ -1510,7 +1557,7 @@ impl HeroText {
                     lead,
                     TextFormat {
                         font_id: serif(19.0),
-                        color: INK2,
+                        color: ink2_c(),
                         line_height: Some(27.5),
                         ..Default::default()
                     },
@@ -1532,24 +1579,24 @@ impl HeroText {
                     d.recent.path.display()
                 ),
                 sans(14.0),
-                Color32::from_rgb(0xb8, 0x32, 0x2c),
+                shade(0xb8322c, 0xff9a90),
                 width.min(560.0),
                 3,
                 None,
             )
         });
         HeroText {
-            eyebrow: p.layout_no_wrap("Pick up where you left off".into(), sans_sb(13.0), INK),
+            eyebrow: p.layout_no_wrap("Pick up where you left off".into(), sans_sb(13.0), ink_c()),
             title: text(
                 p,
                 &d.recent.title,
                 serif_md(title_size),
-                INK2,
+                ink2_c(),
                 width,
                 2,
                 None,
             ),
-            sub: text(p, &sub.join(" · "), sans(15.0), SOFT, width, 2, None),
+            sub: text(p, &sub.join(" · "), sans(15.0), soft_c(), width, 2, None),
             quote,
             warning,
             can_continue: !home.missing,
@@ -1592,13 +1639,13 @@ impl HeroText {
             (faded(p, a), dy)
         };
         let (pp, dy) = piece(delays[0]);
-        pp.galley(pos2(at.x, y + dy), self.eyebrow.clone(), INK);
+        pp.galley(pos2(at.x, y + dy), self.eyebrow.clone(), ink_c());
         y += self.eyebrow.size().y + 10.0;
         let (pp, dy) = piece(delays[1]);
-        pp.galley(pos2(at.x, y + dy), self.title.clone(), INK2);
+        pp.galley(pos2(at.x, y + dy), self.title.clone(), ink2_c());
         y += self.title.size().y + 10.0;
         let (pp, dy) = piece(delays[2]);
-        pp.galley(pos2(at.x, y + dy), self.sub.clone(), SOFT);
+        pp.galley(pos2(at.x, y + dy), self.sub.clone(), soft_c());
         y += self.sub.size().y;
         let (qa, qb) = self.quote_gap();
         let (pp, dy) = piece(delays[3]);
@@ -1616,11 +1663,11 @@ impl HeroText {
             if ink.priority().is_some() {
                 chip(&pp, pos2(at.x + 18.0, y + dy + 6.0), *ink, None, 10.0);
             }
-            pp.galley(pos2(at.x + 18.0, y + dy), q.clone(), INK2);
+            pp.galley(pos2(at.x + 18.0, y + dy), q.clone(), ink2_c());
             y += h + qb;
         } else if let Some(w) = &self.warning {
             y += qa;
-            pp.galley(pos2(at.x, y + dy), w.clone(), INK2);
+            pp.galley(pos2(at.x, y + dy), w.clone(), ink2_c());
             y += w.size().y + qb;
         } else {
             y += 22.0;
@@ -1670,14 +1717,14 @@ impl HeroText {
 }
 
 fn heading(p: &Painter, at: Pos2, title: &str, extra: Option<String>) -> f32 {
-    let g = p.layout_no_wrap(title.into(), serif_md(24.0), INK2);
+    let g = p.layout_no_wrap(title.into(), serif_md(24.0), ink2_c());
     let h = g.size().y;
     let w = g.size().x;
-    p.galley(at, g, INK2);
+    p.galley(at, g, ink2_c());
     if let Some(e) = extra {
-        let s = p.layout_no_wrap(e, sans(13.0), SOFT);
+        let s = p.layout_no_wrap(e, sans(13.0), soft_c());
         let sy = at.y + h - s.size().y - 4.0;
-        p.galley(pos2(at.x + w + 12.0, sy), s, SOFT);
+        p.galley(pos2(at.x + w + 12.0, sy), s, soft_c());
     }
     h
 }
@@ -1686,7 +1733,7 @@ fn progress(p: &Painter, r: Rect, frac: f32, grow: f32) {
     p.rect_filled(r, 2.0, rule());
     let mut f = r;
     f.set_width(r.width() * frac.clamp(0.03, 1.0) * grow);
-    p.rect_filled(f, 2.0, INK);
+    p.rect_filled(f, 2.0, ink_c());
 }
 
 fn doc_frac(d: &DocSummary) -> Option<f32> {
@@ -1708,7 +1755,7 @@ fn doc_meta(d: &DocSummary) -> String {
 }
 
 fn dashed(p: &Painter, r: Rect, radius: f32) {
-    let stroke = Stroke::new(1.5, INK);
+    let stroke = Stroke::new(1.5, ink_c());
     let k = radius;
     let pts = [
         vec![pos2(r.left() + k, r.top()), pos2(r.right() - k, r.top())],
@@ -1765,7 +1812,12 @@ fn tick(m: &mut Motion, now: f64) -> (f32, f32) {
 
 impl Home {
     /// Shows the ink start screen in 2D or 3D.
-    pub fn show_ink(&mut self, ui: &mut egui::Ui, look: StartScreen) -> Option<HomeAction> {
+    pub fn show_ink(
+        &mut self,
+        ui: &mut egui::Ui,
+        look: StartScreen,
+        dark: bool,
+    ) -> Option<HomeAction> {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let mut action = None;
@@ -1803,7 +1855,7 @@ impl Home {
                 let top = ui.max_rect().top();
                 let p = ui.painter().clone();
                 let mut y = top;
-                y = self.nav(ui, &p, pos2(left, y), width, look, &mut action);
+                y = self.nav(ui, &p, pos2(left, y), width, look, dark, &mut action);
                 y = if three {
                     self.page_3d(ui, &p, pos2(left, y), width, view, t, dt, &mut action)
                 } else {
@@ -1824,6 +1876,7 @@ impl Home {
         action
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn nav(
         &mut self,
         ui: &egui::Ui,
@@ -1831,6 +1884,7 @@ impl Home {
         at: Pos2,
         width: f32,
         look: StartScreen,
+        dark: bool,
         action: &mut Option<HomeAction>,
     ) -> f32 {
         let h = 56.0;
@@ -1844,8 +1898,8 @@ impl Home {
                 Color32::WHITE,
             );
         }
-        let g = p.layout_no_wrap("MarkitPDF".into(), serif(18.0), INK2);
-        p.galley(pos2(at.x + 39.0, mid - g.size().y / 2.0), g, INK2);
+        let g = p.layout_no_wrap("MarkitPDF".into(), serif(18.0), ink2_c());
+        p.galley(pos2(at.x + 39.0, mid - g.size().y / 2.0), g, ink2_c());
         p.line_segment(
             [pos2(at.x, at.y + h), pos2(at.x + width, at.y + h)],
             Stroke::new(1.0, rule()),
@@ -1853,7 +1907,7 @@ impl Home {
         // Right side: the 2D and 3D tabs.
         let mut x = at.x + width;
         for (label, which) in [("3D", StartScreen::Ink3D), ("2D", StartScreen::Ink2D)] {
-            let g = p.layout_no_wrap(label.into(), sans_sb(13.0), INK);
+            let g = p.layout_no_wrap(label.into(), sans_sb(13.0), ink_c());
             let w = g.size().x + 26.0;
             let r = Rect::from_center_size(pos2(x - w / 2.0, mid), vec2(w, 30.0));
             let resp = ui
@@ -1865,18 +1919,48 @@ impl Home {
                 });
             hover_cursor(ui, &resp);
             if look == which {
-                p.rect_filled(r, 15.0, SHEET);
-                p.rect_stroke(r, 15.0, Stroke::new(1.0, INK), StrokeKind::Inside);
+                p.rect_filled(r, 15.0, sheet_c());
+                p.rect_stroke(r, 15.0, Stroke::new(1.0, ink_c()), StrokeKind::Inside);
             } else if resp.hovered() {
-                p.rect_filled(r, 15.0, fade(INK, 0.06));
+                p.rect_filled(r, 15.0, fade(ink_c(), 0.06));
             }
-            p.galley(r.center() - g.size() / 2.0, g, INK);
+            p.galley(r.center() - g.size() / 2.0, g, ink_c());
             if resp.clicked() && look != which {
                 *action = Some(HomeAction::Look(which));
                 self.ink.replay();
             }
             x -= w + 8.0;
         }
+        // The light and dark slider.
+        let track = Rect::from_center_size(pos2(x - 12.0 - 27.0, mid), vec2(54.0, 28.0));
+        let resp = ui.interact(track, Id::unique("ink-night"), Sense::click());
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::CheckBox, true, dark, "Dark start screen")
+        });
+        hover_cursor(ui, &resp);
+        let k = night();
+        let line = if resp.hovered() || resp.has_focus() {
+            1.6
+        } else {
+            1.0
+        };
+        p.rect_filled(track, 14.0, sheet_c());
+        p.rect_stroke(track, 14.0, Stroke::new(line, ink_c()), StrokeKind::Inside);
+        let knob = pos2(track.left() + 14.0 + 26.0 * k, mid);
+        for (svg, side) in [(icons::SUN, 14.0), (icons::MOON, 40.0)] {
+            let here = 1.0 - ((knob.x - track.left() - side).abs() / 26.0).min(1.0);
+            if here < 1.0 {
+                let c = fade(ink_c(), 0.55 * (1.0 - here));
+                icons::paint(p, svg, pos2(track.left() + side, mid), 14.0, c);
+            }
+        }
+        p.circle_filled(knob, 11.0, ink_c());
+        let svg = if k < 0.5 { icons::SUN } else { icons::MOON };
+        icons::paint(p, svg, knob, 14.0, paper_c());
+        if resp.clicked() {
+            *action = Some(HomeAction::Dark(!dark));
+        }
+        resp.on_hover_text(if dark { "Light" } else { "Dark" });
         at.y + h
     }
 
@@ -1901,7 +1985,7 @@ impl Home {
             )
             .into(),
         );
-        let g = p.layout_no_wrap(hints.join("      "), sans(12.0), SOFT);
+        let g = p.layout_no_wrap(hints.join("      "), sans(12.0), soft_c());
         let (a, dy) = rise(t, 0.6);
         let pp = faded(p, a);
         let r = Rect::from_center_size(
@@ -1909,9 +1993,9 @@ impl Home {
             g.size() + vec2(32.0, 8.0),
         );
         if three {
-            pp.rect_filled(r, 14.0, Color32::from_rgba_unmultiplied(249, 242, 227, 230));
+            pp.rect_filled(r, 14.0, see_through(paper_c(), 230));
         }
-        pp.galley(r.center() - g.size() / 2.0, g, SOFT);
+        pp.galley(r.center() - g.size() / 2.0, g, soft_c());
         at.y + 32.0
     }
 
@@ -1929,7 +2013,7 @@ impl Home {
         dt: f32,
         action: &mut Option<HomeAction>,
     ) -> f32 {
-        let card_fill = Color32::from_rgba_unmultiplied(253, 248, 236, 214);
+        let card_fill = see_through(sheet_c(), 214);
         let mut y = at.y + 14.0;
         // The big card: the book of dots, then the words.
         // On an upright phone everything goes one under the other.
@@ -2021,7 +2105,7 @@ impl Home {
                     lead,
                     TextFormat {
                         font_id: serif(16.0),
-                        color: INK2,
+                        color: ink2_c(),
                         line_height: Some(24.0),
                         ..Default::default()
                     },
@@ -2046,7 +2130,7 @@ impl Home {
                         p,
                         &src,
                         sans(12.0),
-                        SOFT,
+                        soft_c(),
                         right_w - 2.0 * pad - 28.0,
                         1,
                         None,
@@ -2100,7 +2184,7 @@ impl Home {
         hover_cursor(ui, &resp);
         let pt = faded(p, e);
         if resp.hovered() {
-            pt.rect_filled(tile, 6.0, fade(INK, 0.05));
+            pt.rect_filled(tile, 6.0, fade(ink_c(), 0.05));
         }
         dashed(&pt, tile, 6.0);
         icons::paint(
@@ -2108,19 +2192,19 @@ impl Home {
             icons::DROP,
             pos2(tile.center().x, tile.center().y - 24.0),
             26.0,
-            INK,
+            ink_c(),
         );
         let g = text(
             &pt,
             phone::say("Drop a PDF here or click to choose", "Tap to choose a PDF"),
             sans(11.5),
-            INK,
+            ink_c(),
             col_w - 16.0,
             4,
             None,
         );
         let gx = tile.center().x - g.size().x / 2.0;
-        pt.galley(pos2(gx, tile.center().y - 4.0), g, INK);
+        pt.galley(pos2(gx, tile.center().y - 4.0), g, ink_c());
         if resp.clicked() {
             *action = Some(HomeAction::Pick);
         }
@@ -2146,12 +2230,12 @@ impl Home {
                 &pc,
                 "Highlight something and your notes show up here.",
                 sans(13.0),
-                SOFT,
+                soft_c(),
                 right_w - 2.0 * pad,
                 3,
                 None,
             );
-            pc.galley(pos2(rr.left() + pad, ny + dy), g, SOFT);
+            pc.galley(pos2(rr.left() + pad, ny + dy), g, soft_c());
         }
         for (i, (g, src, ink)) in note_cards.into_iter().enumerate() {
             let ch = g.size().y + 6.0 + src.size().y + 18.0;
@@ -2166,7 +2250,7 @@ impl Home {
                 .animate_bool_with_time(id.with("h"), resp.hovered(), 0.35);
             let r = r.translate(vec2(4.0 * hv, -26.0 * (1.0 - e)));
             let pn = faded(p, e);
-            pn.rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(255, 252, 243, 184));
+            pn.rect_filled(r, 6.0, see_through(shade(0xfffcf3, 0x202024), 184));
             pn.rect_stroke(r, 6.0, Stroke::new(1.0, rule()), StrokeKind::Inside);
             let tx = r.left() + 14.0;
             let ty = r.top() + 10.0;
@@ -2184,8 +2268,8 @@ impl Home {
                 pn.circle_filled(pos2(tx + 5.0, ty + 12.0), 5.0, ink_colour(ink));
             }
             let gh = g.size().y;
-            pn.galley(pos2(tx, ty), g, INK2);
-            pn.galley(pos2(tx, ty + gh + 6.0), src, SOFT);
+            pn.galley(pos2(tx, ty), g, ink2_c());
+            pn.galley(pos2(tx, ty + gh + 6.0), src, soft_c());
             if resp.clicked()
                 && let Some(n) = notes.get(i)
                 && let Some(d) = self.docs.get(n.doc)
@@ -2229,8 +2313,8 @@ impl Home {
         let cover = Rect::from_min_size(pos2(at.x, at.y + drop), vec2(w, h));
         // Shadow, then the pages showing as it swings, then the cover.
         pv.rect_filled(cover.translate(vec2(4.0, 5.0)), 4.0, rule());
-        pv.rect_filled(cover.translate(vec2(3.0, 4.0)), 4.0, PAPER2);
-        let soft = Color32::from_rgba_unmultiplied(20, 32, 94, (30.0 + 40.0 * hv) as u8);
+        pv.rect_filled(cover.translate(vec2(3.0, 4.0)), 4.0, paper2_c());
+        let soft = see_through(shade(0x14205e, 0x000000), (30.0 + 40.0 * hv) as u8);
         pv.rect_filled(
             cover
                 .translate(vec2(6.0 + 8.0 * hv, 10.0 + 4.0 * hv))
@@ -2239,7 +2323,7 @@ impl Home {
             soft,
         );
         if hv > 0.01 {
-            pv.rect_filled(cover.shrink2(vec2(0.0, 2.0)), 3.0, SHEET);
+            pv.rect_filled(cover.shrink2(vec2(0.0, 2.0)), 3.0, sheet_c());
             for k in 0..5 {
                 let x = cover.right() - 3.0 - k as f32 * 3.0;
                 pv.line_segment(
@@ -2259,13 +2343,13 @@ impl Home {
                 Color32::WHITE,
             ),
             None => {
-                pv.rect_filled(cover, 4.0, INK);
+                pv.rect_filled(cover, 4.0, ink_c());
             }
         }
         let mut y = at.y + h + 7.0 + drop.min(0.0) * 0.0;
-        let tg = text(&pv, &d.recent.title, sans_sb(12.0), INK2, w, 1, None);
+        let tg = text(&pv, &d.recent.title, sans_sb(12.0), ink2_c(), w, 1, None);
         let th = tg.size().y;
-        pv.galley(pos2(at.x, y), tg, INK2);
+        pv.galley(pos2(at.x, y), tg, ink2_c());
         y += th + 6.0;
         if let Some(f) = doc_frac(d) {
             progress(
@@ -2276,9 +2360,9 @@ impl Home {
             );
         }
         y += 9.0;
-        let mg = text(&pv, &doc_meta(d), sans(11.0), SOFT, w, 2, None);
+        let mg = text(&pv, &doc_meta(d), sans(11.0), soft_c(), w, 2, None);
         let mh = mg.size().y;
-        pv.galley(pos2(at.x, y), mg, SOFT);
+        pv.galley(pos2(at.x, y), mg, soft_c());
         y += mh + 5.0;
         // Fit as many P labels as there's room for.
         let mut x = at.x;
@@ -2409,9 +2493,9 @@ impl Home {
         let tex = textures(ui.ctx());
         let mut dots = Dots::new(&tex.dot, sky.dots.len());
         let ink = [
-            INK.r() as f32 * 0.6 + INK2.r() as f32 * 0.4,
-            INK.g() as f32 * 0.6 + INK2.g() as f32 * 0.4,
-            INK.b() as f32 * 0.6 + INK2.b() as f32 * 0.4,
+            ink_c().r() as f32 * 0.6 + ink2_c().r() as f32 * 0.4,
+            ink_c().g() as f32 * 0.6 + ink2_c().g() as f32 * 0.4,
+            ink_c().b() as f32 * 0.6 + ink2_c().b() as f32 * 0.4,
         ];
         let bottom = view.bottom();
         let page_a = smooth(2.5, 4.0, t) * 0.55;
@@ -2486,7 +2570,7 @@ impl Home {
         };
         let card = Rect::from_min_size(pos2(at.x, y), vec2(width, h));
         let (a, dy) = rise(t, 0.0);
-        sheet_card(&faded(p, a), card.translate(vec2(0.0, dy)), SHEET);
+        sheet_card(&faded(p, a), card.translate(vec2(0.0, dy)), sheet_c());
         let page_at = if narrow {
             pos2(at.x + (width - page.x) / 2.0, y + 22.0)
         } else {
@@ -2534,8 +2618,8 @@ impl Home {
                     n.page + 1
                 );
                 (
-                    text(p, &n.text, serif(17.0), INK2, note_w, 2, Some(23.0)),
-                    text(p, &src, sans(12.0), SOFT, note_w, 1, None),
+                    text(p, &n.text, serif(17.0), ink2_c(), note_w, 2, Some(23.0)),
+                    text(p, &src, sans(12.0), soft_c(), note_w, 1, None),
                     n.ink,
                 )
             })
@@ -2556,7 +2640,7 @@ impl Home {
         let (a, dy) = rise(t, 0.42);
         let pc = faded(p, a);
         let lr_d = lr.translate(vec2(0.0, dy));
-        sheet_card(&pc, lr_d, SHEET);
+        sheet_card(&pc, lr_d, sheet_c());
         heading(
             &pc,
             pos2(lr_d.left() + pad, lr_d.top() + 20.0),
@@ -2569,12 +2653,12 @@ impl Home {
                 &pc,
                 "PDFs you open show up here.",
                 sans(13.0),
-                SOFT,
+                soft_c(),
                 col - 2.0 * pad,
                 2,
                 None,
             );
-            pc.galley(pos2(lr_d.left() + pad + 8.0, ry + 8.0), g, SOFT);
+            pc.galley(pos2(lr_d.left() + pad + 8.0, ry + 8.0), g, soft_c());
             ry += 64.0;
         }
         for &i in &others {
@@ -2591,17 +2675,27 @@ impl Home {
         let resp = ui.interact(dr, Id::unique("ink-drop2"), Sense::click());
         hover_cursor(ui, &resp);
         if resp.hovered() {
-            pc.rect_filled(dr, 10.0, fade(INK, 0.05));
+            pc.rect_filled(dr, 10.0, fade(ink_c(), 0.05));
         }
         dashed(&pc, dr, 10.0);
         let g = pc.layout_no_wrap(
             phone::say("Drop a PDF anywhere on this window", "Tap to choose a PDF").into(),
             sans(13.0),
-            INK,
+            ink_c(),
         );
         let gx = dr.center().x - (g.size().x + 28.0) / 2.0;
-        icons::paint(&pc, icons::DROP, pos2(gx + 10.0, dr.center().y), 20.0, INK);
-        pc.galley(pos2(gx + 28.0, dr.center().y - g.size().y / 2.0), g, INK);
+        icons::paint(
+            &pc,
+            icons::DROP,
+            pos2(gx + 10.0, dr.center().y),
+            20.0,
+            ink_c(),
+        );
+        pc.galley(
+            pos2(gx + 28.0, dr.center().y - g.size().y / 2.0),
+            g,
+            ink_c(),
+        );
         if resp.clicked() {
             *action = Some(HomeAction::Pick);
         }
@@ -2615,7 +2709,7 @@ impl Home {
         let (a, dy) = rise(t, 0.48);
         let pc = faded(p, a);
         let rr = rr.translate(vec2(0.0, dy));
-        sheet_card(&pc, rr, SHEET);
+        sheet_card(&pc, rr, sheet_c());
         heading(
             &pc,
             pos2(rr.left() + pad, rr.top() + 20.0),
@@ -2628,12 +2722,12 @@ impl Home {
                 &pc,
                 "Highlight something and your notes show up here.",
                 sans(13.0),
-                SOFT,
+                soft_c(),
                 col - 2.0 * pad,
                 3,
                 None,
             );
-            pc.galley(pos2(rr.left() + pad + 8.0, ny + 8.0), g, SOFT);
+            pc.galley(pos2(rr.left() + pad + 8.0, ny + 8.0), g, soft_c());
         }
         for (i, (g, src, ink)) in note_rows.into_iter().enumerate() {
             let rh = g.size().y + 4.0 + src.size().y + 18.0;
@@ -2641,7 +2735,7 @@ impl Home {
             let resp = ui.interact(r, Id::unique(("ink-note2", i)), Sense::click());
             hover_cursor(ui, &resp);
             if resp.hovered() {
-                pc.rect_filled(r, 10.0, PAPER);
+                pc.rect_filled(r, 10.0, paper_c());
             }
             let tx = r.left() + 8.0 + 44.0;
             let ty = r.top() + 9.0;
@@ -2669,8 +2763,8 @@ impl Home {
                 );
             }
             let gh = g.size().y;
-            pc.galley(pos2(tx, ty), g, INK2);
-            pc.galley(pos2(tx, ty + gh + 4.0), src, SOFT);
+            pc.galley(pos2(tx, ty), g, ink2_c());
+            pc.galley(pos2(tx, ty + gh + 4.0), src, soft_c());
             if resp.clicked()
                 && let Some(n) = notes.get(i)
                 && let Some(d) = self.docs.get(n.doc)
@@ -2693,7 +2787,7 @@ impl Home {
             .ctx()
             .animate_bool_with_time(id.with("h"), resp.hovered(), 0.45);
         if resp.hovered() {
-            p.rect_filled(r, 10.0, PAPER);
+            p.rect_filled(r, 10.0, paper_c());
         }
         let mini = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 24.0), vec2(36.0, 48.0));
         p.rect_filled(mini.translate(vec2(2.0, 2.0)), 3.0, rule());
@@ -2708,16 +2802,16 @@ impl Home {
                 Color32::WHITE,
             ),
             None => {
-                p.rect_filled(mini, 3.0, INK);
+                p.rect_filled(mini, 3.0, ink_c());
             }
         }
         let cw = chips_width(p, d, 10.0);
         let tx = mini.right() + 14.0;
         let tw = r.right() - 8.0 - cw - 10.0 - tx;
-        let g = text(p, &d.recent.title, sans_sb(15.0), INK2, tw, 1, None);
+        let g = text(p, &d.recent.title, sans_sb(15.0), ink2_c(), tw, 1, None);
         let gh = g.size().y;
         let ty = r.top() + 7.0;
-        p.galley(pos2(tx, ty), g, INK2);
+        p.galley(pos2(tx, ty), g, ink2_c());
         if let Some(f) = doc_frac(d) {
             progress(
                 p,
@@ -2726,8 +2820,8 @@ impl Home {
                 out((t - 0.6) / 1.2),
             );
         }
-        let mg = text(p, &doc_meta(d), sans(12.0), SOFT, tw, 1, None);
-        p.galley(pos2(tx, ty + gh + 12.0), mg, SOFT);
+        let mg = text(p, &doc_meta(d), sans(12.0), soft_c(), tw, 1, None);
+        p.galley(pos2(tx, ty + gh + 12.0), mg, soft_c());
         chips(p, pos2(r.right() - 8.0 - cw, r.center().y - 8.0), d, 10.0);
         resp.clicked()
     }
@@ -2772,20 +2866,24 @@ impl Home {
         ];
         // Shadow, offset like a print.
         let shadow: Vec<Pos2> = outline.iter().map(|&(x, y)| tf(x + 5.0, y + 6.0)).collect();
-        pp.add(Shape::convex_polygon(shadow, fade(INK, 0.12), Stroke::NONE));
+        pp.add(Shape::convex_polygon(
+            shadow,
+            fade(ink_c(), 0.12),
+            Stroke::NONE,
+        ));
         pp.add(Shape::convex_polygon(
             poly(&outline),
-            Color32::from_rgb(0xff, 0xfd, 0xf6),
+            shade(0xfffdf6, 0x1d1d21),
             Stroke::NONE,
         ));
         pp.add(Shape::closed_line(
             poly(&outline),
-            Stroke::new(1.6 * k, INK),
+            Stroke::new(1.6 * k, ink_c()),
         ));
         pp.add(Shape::convex_polygon(
             poly(&[(196.0, 6.0), (224.0, 34.0), (197.0, 33.0)]),
-            Color32::from_rgb(0xef, 0xe9, 0xd8),
-            Stroke::new(1.4 * k, INK),
+            shade(0xefe9d8, 0x2a2a30),
+            Stroke::new(1.4 * k, ink_c()),
         ));
         // The heading line.
         pp.add(Shape::line(
@@ -2795,7 +2893,7 @@ impl Home {
                     tf(26.0 + 110.0 * f, 38.0 - 0.5 * (f * PI).sin())
                 })
                 .collect(),
-            Stroke::new(5.0 * k, fade(INK2, 0.85)),
+            Stroke::new(5.0 * k, fade(ink2_c(), 0.85)),
         ));
         const W: [f32; 19] = [
             92.0, 86.0, 95.0, 88.0, 54.0, 90.0, 97.0, 84.0, 62.0, 93.0, 87.0, 96.0, 89.0, 58.0,
@@ -2843,7 +2941,7 @@ impl Home {
                     tf(x + len * f, y + wob)
                 })
                 .collect();
-            pp.add(Shape::line(pts, Stroke::new(1.6 * k, fade(INK2, 0.55))));
+            pp.add(Shape::line(pts, Stroke::new(1.6 * k, fade(ink2_c(), 0.55))));
         }
         // A pen squiggle in the corner, like a signature.
         let sq: Vec<Pos2> = (0..=16)
@@ -2855,14 +2953,14 @@ impl Home {
                 )
             })
             .collect();
-        pp.add(Shape::line(sq, Stroke::new(1.3 * k, INK)));
+        pp.add(Shape::line(sq, Stroke::new(1.3 * k, ink_c())));
         resp.clicked()
     }
 
     /// Pen doodles round the edges of the window, drawn in by hand, then
     /// bobbing gently.
     fn paint_doodles(&self, p: &Painter, view: Rect, t: f32) {
-        let stroke_col = fade(INK, 0.42);
+        let stroke_col = fade(ink_c(), 0.42);
         for (i, d) in self.ink.doodles.iter().enumerate() {
             let draw = {
                 let k = ((t - (0.3 + i as f32 * 0.16)) / 1.8).clamp(0.0, 1.0);

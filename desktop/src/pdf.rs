@@ -92,6 +92,110 @@ pub struct PdfDoc {
     links: HashMap<usize, Vec<(PageRect, LinkTo)>>,
 }
 
+/// How many quarter turns clockwise a page is shown turned.
+pub fn quarter_turns(page: &PdfPage<'_>) -> u8 {
+    match page.rotation() {
+        Ok(PdfPageRenderRotation::Degrees90) => 1,
+        Ok(PdfPageRenderRotation::Degrees180) => 2,
+        Ok(PdfPageRenderRotation::Degrees270) => 3,
+        _ => 0,
+    }
+}
+
+/// Between a page as it is shown (points from its top left corner) and the
+/// PDF's own coordinates, which start at the bottom left, leave out the
+/// page's turn, and count from the corner of a larger sheet if it is cropped.
+#[derive(Clone, Copy, Debug)]
+pub struct PageMap {
+    turn: u8,
+    left: f32,
+    bottom: f32,
+    /// Size before turning.
+    w: f32,
+    h: f32,
+}
+
+impl PageMap {
+    pub fn of(page: &PdfPage<'_>) -> PageMap {
+        let turn = quarter_turns(page);
+        let (w, h) = (page.width().value, page.height().value);
+        let (w, h) = if turn % 2 == 1 { (h, w) } else { (w, h) };
+        let corner = page
+            .boundaries()
+            .bounding()
+            .map(|b| (b.bounds.left().value, b.bounds.bottom().value));
+        let (left, bottom) = corner.unwrap_or((0.0, 0.0));
+        PageMap {
+            turn,
+            left,
+            bottom,
+            w,
+            h,
+        }
+    }
+
+    /// From the PDF's coordinates to the page as shown.
+    pub fn shown(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let (u, v) = (x - self.left, y - self.bottom);
+        match self.turn {
+            0 => [u, self.h - v],
+            1 => [v, u],
+            2 => [self.w - u, v],
+            _ => [self.h - v, self.w - u],
+        }
+    }
+
+    /// From the page as shown to the PDF's coordinates.
+    pub fn inside(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let (u, v) = match self.turn {
+            0 => (x, self.h - y),
+            1 => (y, x),
+            2 => (self.w - x, y),
+            _ => (self.w - y, self.h - x),
+        };
+        [u + self.left, v + self.bottom]
+    }
+
+    pub fn shown_rect(&self, r: &PdfRect) -> PageRect {
+        let a = self.shown([r.left().value, r.top().value]);
+        let b = self.shown([r.right().value, r.bottom().value]);
+        PageRect {
+            x: a[0].min(b[0]),
+            y: a[1].min(b[1]),
+            w: (a[0] - b[0]).abs(),
+            h: (a[1] - b[1]).abs(),
+        }
+    }
+
+    pub fn inside_rect(&self, r: &PageRect) -> PdfRect {
+        let a = self.inside([r.x, r.y]);
+        let b = self.inside([r.x + r.w, r.y + r.h]);
+        PdfRect::new_from_values(
+            a[1].min(b[1]),
+            a[0].min(b[0]),
+            a[1].max(b[1]),
+            a[0].max(b[0]),
+        )
+    }
+
+    /// Turns something made upright, from the page's bottom left corner as
+    /// shown, into its place in the PDF.
+    pub fn upright(&self) -> PdfMatrix {
+        let tall = if self.turn % 2 == 1 { self.w } else { self.h };
+        let o = self.inside([0.0, tall]);
+        let x = self.inside([1.0, tall]);
+        let y = self.inside([0.0, tall - 1.0]);
+        PdfMatrix::new(
+            x[0] - o[0],
+            x[1] - o[1],
+            y[0] - o[0],
+            y[1] - o[1],
+            o[0],
+            o[1],
+        )
+    }
+}
+
 /// Where a link in a PDF goes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkTo {
@@ -216,16 +320,11 @@ impl PdfDoc {
             .pages()
             .get(page as PdfPageIndex)
             .map_err(|e| anyhow!("{e}"))?;
-        let page_h = p.height().value;
+        let map = PageMap::of(&p);
         let mut out = Vec::new();
         for l in p.links().iter().take(2000) {
             let Ok(r) = l.rect() else { continue };
-            let rect = PageRect {
-                x: r.left().value,
-                y: page_h - r.top().value,
-                w: r.width().value,
-                h: r.height().value,
-            };
+            let rect = map.shown_rect(&r);
             let action = l.action();
             let uri = action
                 .as_ref()
@@ -287,7 +386,7 @@ impl PdfDoc {
             .pages()
             .get(page as PdfPageIndex)
             .map_err(|e| anyhow!("{e}"))?;
-        let page_h = p.height().value;
+        let map = PageMap::of(&p);
         let text = p.text().map_err(|e| anyhow!("{e}"))?;
         let out = text
             .chars()
@@ -295,14 +394,7 @@ impl PdfDoc {
             .map(|c| {
                 let ch = c.unicode_char().unwrap_or('\u{fffd}');
                 let rect = c.loose_bounds().ok().and_then(|r| {
-                    let w = r.width().value;
-                    let h = r.height().value;
-                    (w > 0.0 && h > 0.0).then(|| PageRect {
-                        x: r.left().value,
-                        y: page_h - r.top().value,
-                        w,
-                        h,
-                    })
+                    (r.width().value > 0.0 && r.height().value > 0.0).then(|| map.shown_rect(&r))
                 });
                 CharBox { ch, rect }
             })

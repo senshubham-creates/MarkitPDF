@@ -381,11 +381,21 @@ fn line_under(ui: &egui::Ui, rect: Rect) {
 
 fn contents(ui: &mut egui::Ui, doc: &mut OpenDoc, side: &mut Side) -> Option<NotesRequest> {
     let part = side.part;
+    let mut arrange = false;
     heading(ui, "Contents", None, |ui| {
         if part == Part::Sections && !doc.outline.is_empty() {
             ui.weak("From this PDF");
         }
+        if part == Part::Pages {
+            arrange = ui
+                .button("Arrange")
+                .on_hover_text("Reorder, rotate, delete or split pages, or add another PDF")
+                .clicked();
+        }
     });
+    if arrange {
+        return Some(NotesRequest::Arrange);
+    }
     if words_bar(
         ui,
         &mut side.part,
@@ -483,34 +493,39 @@ const THUMB_PX: u32 = 360;
 /// Most page pictures kept at once.
 const MAX_THUMBS: usize = 90;
 
-impl OpenDoc {
-    /// A small picture of a page. Draws at most one new one a frame.
-    fn thumb(
-        &mut self,
-        ctx: &egui::Context,
-        page: usize,
-        drawn: &mut bool,
-    ) -> Option<TextureHandle> {
-        if let Some(t) = self.thumbs.get(&page) {
-            return t.clone();
-        }
-        if std::mem::replace(drawn, true) {
-            ctx.request_repaint();
-            return None;
-        }
-        if self.thumbs.len() >= MAX_THUMBS
-            && let Some(far) = self.thumbs.keys().copied().max_by_key(|p| p.abs_diff(page))
-        {
-            self.thumbs.remove(&far);
-        }
-        let tex = self.pdf.render(page, THUMB_PX).ok().map(|(w, h, rgba)| {
-            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-            ctx.load_texture(format!("thumb-{page}"), img, TextureOptions::LINEAR)
-        });
-        self.thumbs.insert(page, tex.clone());
-        tex
-    }
+/// Small page pictures (`None` if one couldn't be drawn).
+pub(super) type Thumbs = HashMap<usize, Option<TextureHandle>>;
 
+/// A small picture of a page. Draws at most one new one a frame.
+pub(super) fn page_picture(
+    thumbs: &mut Thumbs,
+    pdf: &crate::pdf::PdfDoc,
+    ctx: &egui::Context,
+    page: usize,
+    name: usize,
+    drawn: &mut bool,
+) -> Option<TextureHandle> {
+    if let Some(t) = thumbs.get(&page) {
+        return t.clone();
+    }
+    if std::mem::replace(drawn, true) {
+        ctx.request_repaint();
+        return None;
+    }
+    if thumbs.len() >= MAX_THUMBS
+        && let Some(far) = thumbs.keys().copied().max_by_key(|p| p.abs_diff(page))
+    {
+        thumbs.remove(&far);
+    }
+    let tex = pdf.render(page, THUMB_PX).ok().map(|(w, h, rgba)| {
+        let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+        ctx.load_texture(format!("thumb-{name}-{page}"), img, TextureOptions::LINEAR)
+    });
+    thumbs.insert(page, tex.clone());
+    tex
+}
+
+impl OpenDoc {
     /// Scrolls the pages to a spot, `down` of the way down the window.
     pub(super) fn go_to(&mut self, page: usize, y: Option<f32>, down: f32) {
         self.scroll_to_page = Some(page);
@@ -562,7 +577,9 @@ fn page_pictures(ui: &mut egui::Ui, doc: &mut OpenDoc, show_current: bool) {
                     });
                     let p = ui.painter();
                     p.rect_filled(cell, 3.0, Color32::WHITE);
-                    if let Some(t) = doc.thumb(ui.ctx(), page, &mut drawn) {
+                    if let Some(t) =
+                        page_picture(&mut doc.thumbs, &doc.pdf, ui.ctx(), page, 0, &mut drawn)
+                    {
                         p.image(
                             t.id(),
                             cell,
@@ -661,7 +678,9 @@ fn figures(ui: &mut egui::Ui, doc: &mut OpenDoc) {
                     let pic =
                         Rect::from_min_size(rect.min + Vec2::splat(10.0), Vec2::new(inner, h));
                     p.rect_filled(pic, 6.0, Color32::WHITE);
-                    if let Some(t) = doc.thumb(ui.ctx(), f.page, &mut drawn) {
+                    if let Some(t) =
+                        page_picture(&mut doc.thumbs, &doc.pdf, ui.ctx(), f.page, 0, &mut drawn)
+                    {
                         // The part of the page with the figure, whole.
                         let k = (pic.width() / f.area.w).min(pic.height() / f.area.h);
                         let shown = Rect::from_center_size(
