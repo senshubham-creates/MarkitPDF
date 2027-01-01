@@ -75,6 +75,8 @@ struct SearchUi {
     focus: bool,
     /// Scroll the list to the chosen match.
     reveal: bool,
+    /// A note was picked: go to it.
+    to_note: bool,
     /// Notes in other PDFs, read when they are first searched.
     others: Option<Vec<OtherDoc>>,
 }
@@ -107,7 +109,12 @@ impl Side {
         }
         let tree = Tree::new(&doc.outline, &doc.state);
         *self = Side {
-            tab: self.tab,
+            // Opened at a note: show it.
+            tab: if doc.scroll_notes_to_active {
+                Tab::Notes
+            } else {
+                self.tab
+            },
             part: self.part,
             doc_id: doc.doc_id.clone(),
             show_page: true,
@@ -127,8 +134,11 @@ pub(super) fn show(
     notes: NotesCtx<'_>,
 ) -> Option<NotesRequest> {
     side.start(doc);
-    // A mark was made or clicked on the page: show its note.
-    if doc.scroll_notes_to_active {
+    // A mark was made or clicked on the page: show its note. (Not in the
+    // middle of a search: the note is there when you go back to them.)
+    if std::mem::take(&mut side.search.to_note)
+        || (doc.scroll_notes_to_active && side.tab != Tab::Search)
+    {
         side.tab = Tab::Notes;
     }
     ui.add_space(6.0);
@@ -174,9 +184,7 @@ fn bar_frame(ui: &egui::Ui) -> egui::Frame {
 /// One choice in a bar: lit when chosen.
 fn choice(ui: &mut egui::Ui, size: Vec2, on: bool, label: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
     let v = ui.visuals();
     let r = CornerRadius::same(glass::card_radius().min(9));
     let p = ui.painter();
@@ -521,7 +529,8 @@ fn page_pictures(ui: &mut egui::Ui, doc: &mut OpenDoc, show_current: bool) {
                     if !ui.is_rect_visible(cell) {
                         continue;
                     }
-                    let resp = ui.interact(cell, ui.scope_id().with(("page", page)), Sense::click());
+                    let resp =
+                        ui.interact(cell, ui.scope_id().with(("page", page)), Sense::click());
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::Role::Button,
@@ -907,12 +916,7 @@ fn bookmark_row(ui: &mut egui::Ui, row: &Row, b: &mut BookmarksUi) -> Option<Mar
             .interact(ribbon, ui.scope_id().with(("fold", &salt)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::Role::DisclosureTriangle,
-                true,
-                !row.closed,
-                &row.name,
-            )
+            egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, true, !row.closed, &row.name)
         });
         if resp.hovered() || resp.has_focus() {
             ui.painter().rect_filled(
@@ -960,7 +964,11 @@ fn bookmark_row(ui: &mut egui::Ui, row: &Row, b: &mut BookmarksUi) -> Option<Mar
 
     let side_w = if b.editing { 62.0 } else { 40.0 };
     let name_rect = Rect::from_min_max(body.min, Pos2::new(body.right() - side_w, body.bottom()));
-    let resp = ui.interact(name_rect, ui.scope_id().with(("name", &salt)), Sense::click());
+    let resp = ui.interact(
+        name_rect,
+        ui.scope_id().with(("name", &salt)),
+        Sense::click(),
+    );
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, row.page.is_some(), &row.name)
     });
@@ -1329,6 +1337,7 @@ fn search_notes(
         });
     if let Some((id, page)) = mine {
         doc.show_note(&id, page);
+        s.to_note = true;
     }
     request
 }

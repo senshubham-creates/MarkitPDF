@@ -1,6 +1,7 @@
 //! The MarkitPDF window: the PDF pages, the notes panel, and a round tool
 //! wheel floating over them.
 
+mod selbar;
 mod side;
 
 use std::collections::HashMap;
@@ -159,7 +160,11 @@ struct OpenDoc {
     textures: HashMap<usize, PageTexture>,
     selection: Option<Selection>,
     /// The highlight popup is open for the current selection, at this point.
-    popup_at: Option<Pos2>,
+    popup_at: Option<selbar::BarAt>,
+    /// Where the pages are in the window this frame, and the window's part
+    /// that shows them.
+    page_rects: Vec<(usize, Rect)>,
+    view: Rect,
     /// The excerpt selected in the notes panel (also where merged highlights go).
     active: Option<String>,
     /// Newest excerpt, used as the merge target when nothing is selected.
@@ -392,6 +397,7 @@ pub struct MarkitApp {
     /// … with this note chosen.
     pending_note: Option<String>,
     side: side::Side,
+    bar: selbar::SelBar,
     /// The wheel folds to its dot on the start screen, out of the way; it
     /// opens again with the next PDF if it was open.
     wheel_was_open: bool,
@@ -748,6 +754,7 @@ impl MarkitApp {
             pending_page: None,
             pending_note: None,
             side: Default::default(),
+            bar: Default::default(),
             wheel_was_open: false,
             wheel_rest: None,
             doc: None,
@@ -863,6 +870,8 @@ impl MarkitApp {
             textures: HashMap::new(),
             selection: None,
             popup_at: None,
+            page_rects: Vec::new(),
+            view: Rect::NOTHING,
             active: note.clone(),
             last_created: None,
             scroll_to_page: Some(start),
@@ -1243,6 +1252,19 @@ impl MarkitApp {
 
     fn set_tool(&mut self, tool: Tool) {
         let was = self.settings.tool;
+        if self.no_wheel() && is_text_tool(tool) {
+            // Selecting text is all there is: the keys mark what is
+            // selected, and nothing stays in hand.
+            self.settings.tool = Tool::Cursor;
+            if let Some(doc) = &mut self.doc {
+                doc.finish_editing();
+                if tool != Tool::Cursor && doc.selection.is_some() {
+                    add_highlight(doc, self.settings.ink, text_style(tool), false);
+                }
+            }
+            self.save_settings();
+            return;
+        }
         self.settings.tool = tool;
         if let Some(doc) = &mut self.doc {
             doc.finish_editing();
@@ -2144,51 +2166,57 @@ impl MarkitApp {
                 }
             }
             Some(Action::StickerLibrary) => self.tray.open = !self.tray.open,
-            Some(Action::Button(b)) => match b {
-                Button::Undo => self.undo(),
-                Button::Redo => self.redo(),
-                Button::Copy => self.copy(ui.ctx()),
-                Button::Paste => self.paste_from_clipboard(),
-                Button::Google => {
-                    self.search_request = Some(crate::web::query(&self.selected_text()));
-                }
-                Button::Claude => {
-                    let q = crate::web::query(&self.selected_text());
-                    self.status = Some(match crate::web::ask_claude(&q) {
-                        Ok(at) if q.is_empty() => (format!("Opened Claude in {at}"), false),
-                        Ok(at) => (format!("Asking Claude in {at}"), false),
-                        Err(e) => (format!("Couldn't open Claude: {e:#}"), true),
-                    });
-                }
-                Button::Screenshot => self.start_screenshot(),
-                Button::Merge => {
-                    self.settings.merge = !self.settings.merge;
-                    save = true;
-                    self.status = Some((
-                        if self.settings.merge {
-                            "Merge highlights is on: new marks join the selected note".into()
-                        } else {
-                            "Merge highlights is off".into()
-                        },
-                        false,
-                    ));
-                }
-                // The wheel opens its sticker rings itself.
-                Button::Stickers => {}
-                Button::Menu => {
-                    self.menu_at = if self.menu_at.is_some() {
-                        None
-                    } else {
-                        Some(out.menu_anchor)
-                    };
-                }
-            },
+            // The wheel opens its sticker rings itself.
+            Some(Action::Button(Button::Stickers)) => {}
+            Some(Action::Button(Button::Menu)) => {
+                self.menu_at = if self.menu_at.is_some() {
+                    None
+                } else {
+                    Some(out.menu_anchor)
+                };
+            }
+            Some(Action::Button(b)) => self.press_button(ui.ctx(), b),
         }
         if save {
             self.save_settings();
         }
         if !hidden {
             self.wheel_menu(ui.ctx(), out.center);
+        }
+    }
+
+    /// The buttons that do something at once, on the wheel or the bar.
+    fn press_button(&mut self, ctx: &egui::Context, b: Button) {
+        match b {
+            Button::Undo => self.undo(),
+            Button::Redo => self.redo(),
+            Button::Copy => self.copy(ctx),
+            Button::Paste => self.paste_from_clipboard(),
+            Button::Google => {
+                self.search_request = Some(crate::web::query(&self.selected_text()));
+            }
+            Button::Claude => {
+                let q = crate::web::query(&self.selected_text());
+                self.status = Some(match crate::web::ask_claude(&q) {
+                    Ok(at) if q.is_empty() => (format!("Opened Claude in {at}"), false),
+                    Ok(at) => (format!("Asking Claude in {at}"), false),
+                    Err(e) => (format!("Couldn't open Claude: {e:#}"), true),
+                });
+            }
+            Button::Screenshot => self.start_screenshot(),
+            Button::Merge => {
+                self.settings.merge = !self.settings.merge;
+                self.save_settings();
+                self.status = Some((
+                    if self.settings.merge {
+                        "Merge highlights is on: new marks join the selected note".into()
+                    } else {
+                        "Merge highlights is off".into()
+                    },
+                    false,
+                ));
+            }
+            Button::Stickers | Button::Menu => {}
         }
     }
 
@@ -2210,6 +2238,12 @@ impl MarkitApp {
                 Align2::RIGHT_CENTER,
                 Pos2::new(anchor.x - wheel::BUTTON_R - 8.0, anchor.y),
             )
+        };
+        let no_wheel = self.no_wheel();
+        let (pivot, pos) = if no_wheel {
+            (Align2::CENTER_CENTER, anchor)
+        } else {
+            (pivot, pos)
         };
         // On a phone, in the middle: there is no room beside the wheel.
         let phone = phone::is_phone();
@@ -2303,17 +2337,56 @@ impl MarkitApp {
                             }
                         }
                     });
+                    if glass::tinted(self.settings.theme, ui.visuals().dark_mode) {
+                        options_row(ui, |ui| {
+                            ui.label("Glass colours");
+                            settings_changed |= tint_choices(ui, &mut self.settings.tint);
+                        });
+                    }
                     options_row(ui, |ui| {
                         ui.label("Wheel style");
                         for l in store::WheelStyle::ALL {
                             if ui
                                 .selectable_value(&mut self.settings.wheel_style, l, l.label())
+                                .on_hover_text(match l {
+                                    store::WheelStyle::None => {
+                                        "Select text and the tools open above it. Right-click \
+                                         for the tools that need no text."
+                                    }
+                                    _ => "How the folded wheel looks",
+                                })
                                 .changed()
                             {
+                                if l == store::WheelStyle::None {
+                                    if is_text_tool(self.settings.tool) {
+                                        self.settings.tool = Tool::Cursor;
+                                    }
+                                    self.status = Some((
+                                        "Select some text, or right-click the page".into(),
+                                        false,
+                                    ));
+                                } else {
+                                    if self.settings.tool == Tool::Cursor {
+                                        self.settings.tool = Tool::Highlight;
+                                    }
+                                    if let Some(doc) = &mut self.doc {
+                                        doc.popup_at = None;
+                                    }
+                                }
                                 settings_changed = true;
                             }
                         }
                     });
+                    if self.settings.wheel_style == store::WheelStyle::None {
+                        options_row(ui, |ui| {
+                            ui.label("Bar on selected text");
+                            for b in store::BarStyle::ALL {
+                                settings_changed |= ui
+                                    .selectable_value(&mut self.settings.bar, b, b.label())
+                                    .changed();
+                            }
+                        });
+                    }
                     options_row(ui, |ui| {
                         ui.label("Start screen");
                         for l in store::StartScreen::ALL {
@@ -2378,7 +2451,8 @@ impl MarkitApp {
         }
         // A press on the wheel is left to the wheel (its menu button toggles
         // the menu); a press anywhere else closes it.
-        let on_wheel = |p: Pos2| !phone && p.distance(wheel_center) <= wheel::reach(true, false);
+        let on_wheel =
+            |p: Pos2| !phone && !no_wheel && p.distance(wheel_center) <= wheel::reach(true, false);
         let clicked_outside = ctx.input(|i| {
             i.pointer.any_pressed()
                 && i.pointer
@@ -2563,6 +2637,7 @@ impl MarkitApp {
         // Everything floats on a soft wash of colour, as panes of glass.
         let dark = ctx.global_style().visuals.dark_mode;
         glass::set_current(self.settings.theme, dark);
+        glass::set_tint(self.settings.tint);
         // The ink start screen is always cream paper, whatever the theme.
         let ink_home = self.doc.is_none()
             && self.fatal.is_none()
@@ -2711,6 +2786,7 @@ impl MarkitApp {
             ink: self.settings.ink,
             tool: self.settings.tool,
             hide_overlays: !matches!(self.shot, Shot::Idle),
+            bar: self.no_wheel(),
         };
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::NONE.inner_margin(Margin {
@@ -2743,7 +2819,11 @@ impl MarkitApp {
         }
 
         // On top of everything else, and movable; only once a PDF is open.
-        if self.doc.is_some() && !full_screen {
+        if self.doc.is_some() && !full_screen && self.no_wheel() {
+            self.selection_bar(ui.ctx());
+            let at = self.menu_at.unwrap_or_default();
+            self.wheel_menu(ui.ctx(), at);
+        } else if self.doc.is_some() && !full_screen {
             self.tool_wheel(ui);
         } else {
             self.menu_at = None;
@@ -2773,7 +2853,17 @@ impl MarkitApp {
         let held = self
             .long_press(&ctx)
             .filter(|p| !notes_rect.is_some_and(|r| r.contains(*p)) && !ctx.text_edit_focused());
-        if let Some(at) = right.or(double).or(held)
+        if self.no_wheel() {
+            if let Some(at) = right.or(held)
+                && !notes_rect.is_some_and(|r| r.contains(at))
+                && self.doc.is_some()
+                && !full_screen
+                && !egui::Popup::is_any_open(&ctx)
+                && matches!(self.shot, Shot::Idle)
+            {
+                self.open_bar(at);
+            }
+        } else if let Some(at) = right.or(double).or(held)
             && !full_screen
             && !egui::Popup::is_any_open(&ctx)
             && matches!(self.shot, Shot::Idle)
@@ -2887,6 +2977,52 @@ struct PageTools {
     tool: Tool,
     /// A screenshot is being taken: draw no selection boxes or editors.
     hide_overlays: bool,
+    /// No wheel: selecting text opens the bar.
+    bar: bool,
+}
+
+/// The light glass colours to choose from: a small picture and a name.
+fn tint_choices(ui: &mut egui::Ui, now: &mut glass::Tint) -> bool {
+    let mut changed = false;
+    for t in glass::Tint::ALL {
+        let text = ui.painter().layout_no_wrap(
+            t.label().into(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            ui.visuals().text_color(),
+        );
+        let size = Vec2::new(text.size().x + 42.0, ui.spacing().interact_size.y.max(24.0));
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let on = *now == t;
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, t.label())
+        });
+        if on || resp.hovered() || resp.has_focus() {
+            let fill = if on {
+                ui.visuals().selection.bg_fill
+            } else {
+                ui.visuals().widgets.hovered.weak_bg_fill
+            };
+            ui.painter().rect_filled(rect, 6.0, fill);
+        }
+        let pic = Rect::from_min_size(
+            rect.min + Vec2::new(5.0, 4.0),
+            Vec2::new(26.0, size.y - 8.0),
+        );
+        t.swatch(ui.painter(), pic);
+        ui.painter().rect_stroke(
+            pic,
+            0.0,
+            Stroke::new(1.0, ui.visuals().weak_text_color()),
+            egui::StrokeKind::Outside,
+        );
+        let at = Pos2::new(pic.right() + 6.0, rect.center().y - text.size().y / 2.0);
+        ui.painter().galley(at, text, ui.visuals().text_color());
+        if resp.clicked() && !on {
+            *now = t;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// A label and its choices in one line, or wrapped onto more on a phone.
@@ -3103,7 +3239,13 @@ fn pages_view(
     let zoom = *zoom;
     let scale = zoom * BASE_SCALE;
     let ppp = ctx.pixels_per_point();
-    let tool = tools.tool;
+    // Without the wheel text is only selected; the bar marks it.
+    let tool = if tools.bar && is_text_tool(tools.tool) {
+        Tool::Cursor
+    } else {
+        tools.tool
+    };
+    doc.page_rects.clear();
     let mut snipped = None;
 
     let PageStack {
@@ -3221,6 +3363,7 @@ fn pages_view(
                 continue;
             }
             let rect = local.translate(origin.to_vec2());
+            doc.page_rects.push((i, rect));
             let painter = ui.painter_at(rect.expand(8.0));
 
             // Shadow and white paper (a comic panel in Shōnen Burst: an
@@ -3877,7 +4020,9 @@ fn pages_view(
                     if resp.hovered() {
                         let icon = if hover_mark.as_ref().is_some_and(|(_, ink)| !ink) {
                             egui::CursorIcon::PointingHand
-                        } else if doc.pdf.chars(i).is_empty() || tool == Tool::Cursor {
+                        } else if doc.pdf.chars(i).is_empty()
+                            || (tool == Tool::Cursor && !tools.bar)
+                        {
                             // The Cursor tool keeps the arrow pointer.
                             egui::CursorIcon::Default
                         } else {
@@ -3917,7 +4062,6 @@ fn pages_view(
                     if resp.drag_stopped()
                         && let (Some(sel), Some(p)) = (doc.selection, resp.interact_pointer_pos())
                     {
-                        let _ = p;
                         let (mut s, mut e) = sel.range();
                         if phone {
                             // Fingers are blunt: take whole words.
@@ -3935,6 +4079,12 @@ fn pages_view(
                             // Just selected, ready to copy (or to mark by
                             // picking a highlight tool next).
                             doc.last_text = Some(text);
+                            if tools.bar {
+                                doc.popup_at = Some(selbar::BarAt {
+                                    page: Some(i),
+                                    at: to_page(p),
+                                });
+                            }
                         } else {
                             // Marked straight away in the wheel's colour and
                             // style; the text stays ready to copy.
@@ -3955,7 +4105,34 @@ fn pages_view(
                             doc.finish_editing();
                             let hit = doc.state.hit_test(i, pp[0], pp[1]).map(|e| e.id.clone());
                             doc.scroll_notes_to_active = hit.is_some();
-                            doc.active = hit;
+                            doc.active = hit.clone();
+                            if tools.bar
+                                && let Some(id) = hit
+                            {
+                                doc.open_bar_on(&id, i, pp);
+                            }
+                        }
+                        // A double-click selects a word.
+                        if tools.bar
+                            && resp.double_clicked()
+                            && let Some(c) =
+                                selection::hit_char(doc.pdf.chars(i), pp[0], pp[1], 6.0)
+                        {
+                            let chars = doc.pdf.chars(i);
+                            let (s, e) = selection::whole_words(chars, c, c + 1);
+                            let text = selection::text_for_range(chars, s, e);
+                            if e > s && !text.trim().is_empty() {
+                                doc.last_text = Some(text);
+                                doc.selection = Some(Selection {
+                                    page: i,
+                                    anchor: s,
+                                    head: e - 1,
+                                });
+                                doc.popup_at = Some(selbar::BarAt {
+                                    page: Some(i),
+                                    at: pp,
+                                });
+                            }
                         }
                     }
                 }
@@ -4102,25 +4279,7 @@ fn pages_view(
                             // A click outside just stops typing.
                             doc.finish_editing();
                         } else if want_sticky {
-                            doc.checkpoint();
-                            let id = model::new_id();
-                            let half = STICKY_SIZE / 2.0;
-                            doc.state.marks.push(Mark {
-                                id: id.clone(),
-                                page: i,
-                                colour: tools.ink.fill_rgb(),
-                                kind: MarkKind::Sticky {
-                                    x: pp[0] - half,
-                                    y: pp[1] - half,
-                                    text: String::new(),
-                                    font: Default::default(),
-                                    font_size: 14.0,
-                                },
-                                created_at: model::now_string(),
-                            });
-                            doc.mark_dirty();
-                            doc.editing = Some(id);
-                            doc.focus_editor = true;
+                            doc.add_sticky(i, pp, tools.ink);
                         } else {
                             doc.checkpoint();
                             let at = [pp[0], pp[1] - TEXT_SIZE * 0.7];
@@ -4185,6 +4344,8 @@ fn pages_view(
         ctx.request_repaint();
     }
 
+    doc.view = out.inner_rect;
+
     // Drop textures far away from the view to save memory.
     let view = out.state.clamped_offset().y..out.state.clamped_offset().y + out.inner_rect.height();
     doc.textures.retain(|i, _| {
@@ -4197,7 +4358,6 @@ fn pages_view(
         if let Some((id, at)) = sticky_editor {
             sticky_note_editor(&ctx, doc, &id, at);
         }
-        selection_popup(&ctx, doc, tools);
     }
     snipped
 }
@@ -4349,65 +4509,6 @@ fn sticky_note_editor(ctx: &egui::Context, doc: &mut OpenDoc, id: &str, at: Pos2
         doc.mark_dirty();
     } else if done {
         doc.finish_editing();
-    }
-}
-
-fn selection_popup(ctx: &egui::Context, doc: &mut OpenDoc, tools: &PageTools) {
-    let (Some(pos), Some(sel)) = (doc.popup_at, doc.selection) else {
-        return;
-    };
-    let style = text_style(tools.tool);
-    let mut chosen: Option<Ink> = None;
-    let mut copy = false;
-    egui::Area::new(Id::unique("selection-popup"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .constrain(true)
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.weak(style.label());
-                    let mut inks: Vec<Ink> = Priority::ALL.into_iter().map(Ink::from).collect();
-                    if matches!(tools.ink, Ink::Custom(_)) {
-                        inks.push(tools.ink);
-                    }
-                    for (n, ink) in inks.into_iter().enumerate() {
-                        // The wheel's colour is outlined: Enter picks it.
-                        let b = egui::Button::new(
-                            RichText::new(ink.short()).color(Color32::BLACK).strong(),
-                        )
-                        .fill(rgb(ink.fill_rgb()))
-                        .stroke(if ink == tools.ink {
-                            Stroke::new(2.0, rgb(ink.accent_rgb()))
-                        } else {
-                            Stroke::NONE
-                        });
-                        let mut hint = ink.label();
-                        if n < 4 {
-                            hint.push_str(&format!(" (key {})", n + 1));
-                        }
-                        if ink == tools.ink {
-                            hint.push_str(" (Enter)");
-                        }
-                        if ui.add(b).on_hover_text(hint).clicked() {
-                            chosen = Some(ink);
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Copy").clicked() {
-                        copy = true;
-                    }
-                });
-            });
-        });
-    if copy {
-        let (s, e) = sel.range();
-        let text = selection::text_for_range(doc.pdf.chars(sel.page), s, e);
-        ctx.copy_text(text);
-        doc.popup_at = None;
-    }
-    if let Some(ink) = chosen {
-        add_highlight(doc, ink, style, tools.merge);
     }
 }
 

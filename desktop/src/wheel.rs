@@ -1512,7 +1512,7 @@ fn paint(
             // A dotted cube in the last highlight colour that builds itself
             // layer by layer while it turns; opening, it grows and fades.
             // Drawn with its grid (paint_grid).
-            WheelStyle::Cube => {}
+            WheelStyle::Cube | WheelStyle::None => {}
             // The reactor disc: it opens like an iris.
             WheelStyle::IronMan => {
                 paint_reactor(

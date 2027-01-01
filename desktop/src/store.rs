@@ -66,6 +66,12 @@ pub struct Settings {
     pub start_screen: StartScreen,
     /// How the folded tool wheel looks.
     pub wheel_style: WheelStyle,
+    /// The bar over selected text, used with "No wheel".
+    pub bar: BarStyle,
+    /// The tools in your own bar, in order.
+    pub bar_tools: Vec<BarTool>,
+    /// The colours behind the Glass themes in light mode.
+    pub tint: crate::glass::Tint,
 }
 
 /// The folded tool wheel: a dotted cube that builds itself, the Iron Man
@@ -76,18 +82,108 @@ pub enum WheelStyle {
     Cube,
     IronMan,
     DotCircle,
+    /// No wheel: select text and the tools open above it.
+    None,
 }
 
 impl WheelStyle {
-    pub const ALL: [WheelStyle; 3] = [WheelStyle::Cube, WheelStyle::IronMan, WheelStyle::DotCircle];
+    pub const ALL: [WheelStyle; 4] = [
+        WheelStyle::Cube,
+        WheelStyle::IronMan,
+        WheelStyle::DotCircle,
+        WheelStyle::None,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             WheelStyle::Cube => "Cube",
             WheelStyle::IronMan => "Iron Man",
             WheelStyle::DotCircle => "Dot circle",
+            WheelStyle::None => "No wheel",
         }
     }
+}
+
+/// The bar that opens over selected text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BarStyle {
+    /// Your own tools, and the rest behind an arrow.
+    #[default]
+    Mine,
+    /// Every tool in one row.
+    All,
+}
+
+impl BarStyle {
+    pub const ALL: [BarStyle; 2] = [BarStyle::Mine, BarStyle::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BarStyle::Mine => "My tools",
+            BarStyle::All => "All tools",
+        }
+    }
+}
+
+/// A tool on that bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BarTool {
+    /// P1 to P4 and more colours.
+    Colours,
+    Highlight,
+    Underline,
+    Wavy,
+    Merge,
+    Copy,
+    Google,
+    Claude,
+    Sticky,
+    Text,
+    Pen,
+    Eraser,
+    Stickers,
+    Screenshot,
+    Paste,
+    Undo,
+    Redo,
+    Menu,
+}
+
+impl BarTool {
+    /// Every tool, as grouped on the bar that shows them all.
+    pub const GROUPS: [&'static [BarTool]; 5] = [
+        &[BarTool::Colours],
+        &[
+            BarTool::Highlight,
+            BarTool::Underline,
+            BarTool::Wavy,
+            BarTool::Merge,
+        ],
+        &[BarTool::Copy, BarTool::Google, BarTool::Claude],
+        &[
+            BarTool::Sticky,
+            BarTool::Text,
+            BarTool::Pen,
+            BarTool::Eraser,
+            BarTool::Stickers,
+        ],
+        &[
+            BarTool::Screenshot,
+            BarTool::Paste,
+            BarTool::Undo,
+            BarTool::Redo,
+            BarTool::Menu,
+        ],
+    ];
+    /// What your own bar starts with.
+    pub const FIRST: [BarTool; 6] = [
+        BarTool::Colours,
+        BarTool::Highlight,
+        BarTool::Underline,
+        BarTool::Merge,
+        BarTool::Copy,
+        BarTool::Claude,
+    ];
 }
 
 /// How the start screen looks: ink and paper in 3D (dots that gather into
@@ -160,6 +256,9 @@ impl Default for Settings {
             custom_stamps: Vec::new(),
             start_screen: StartScreen::default(),
             wheel_style: WheelStyle::default(),
+            bar: BarStyle::default(),
+            bar_tools: BarTool::FIRST.to_vec(),
+            tint: Default::default(),
         }
     }
 }
