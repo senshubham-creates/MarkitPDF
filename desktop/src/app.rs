@@ -431,7 +431,7 @@ struct NotionSetup {
     link: String,
     pages: Vec<crate::notion::Target>,
     chosen: Option<crate::notion::Target>,
-    looking: Option<std::sync::mpsc::Receiver<anyhow::Result<Vec<crate::notion::Target>>>>,
+    looking: Option<std::sync::mpsc::Receiver<anyhow::Result<crate::notion::Connected>>>,
     error: Option<String>,
     /// Send as soon as it is set up.
     then_send: bool,
@@ -1032,11 +1032,21 @@ impl MarkitApp {
                 self.status = Some(("Sent to Notion".into(), false));
                 ctx.open_url(egui::OpenUrl::new_tab(url));
             }
-            Err(e) => self.status = Some((format!("{e:#}"), true)),
+            Err(e) => {
+                let e = format!("{e:#}");
+                if e.starts_with(crate::notion::BAD_TOKEN) {
+                    self.open_notion_setup(true);
+                    if let Some(setup) = &mut self.notion.setup {
+                        setup.token.clear();
+                        setup.error = Some(e.clone());
+                    }
+                }
+                self.status = Some((e, true));
+            }
         }
     }
 
-    /// The "Connect Notion" window: paste the secret once, pick a page.
+    /// The "Connect Notion" window: paste your own token once.
     fn notion_window(&mut self, ctx: &egui::Context) {
         let Some(setup) = &mut self.notion.setup else {
             return;
@@ -1046,24 +1056,17 @@ impl MarkitApp {
         {
             setup.looking = None;
             match r {
-                Ok(pages) if pages.is_empty() => {
-                    setup.error = Some(
-                        "No pages yet: share a page with the connection (step 3), then look again"
-                            .into(),
-                    )
-                }
-                Ok(pages) => {
-                    if setup.chosen.is_none() || pages.len() == 1 {
-                        setup.chosen = pages.first().cloned();
-                    }
-                    setup.pages = pages;
+                Ok(found) => {
+                    setup.chosen = found.home;
+                    setup.pages = found.pages;
                     setup.error = None;
                 }
                 Err(e) => setup.error = Some(format!("{e:#}")),
             }
         }
+        let connected = !self.notion.config.token.is_empty();
         let mut open = true;
-        let mut save = false;
+        let (mut save, mut disconnect) = (false, false);
         egui::Window::new("Connect Notion")
             .open(&mut open)
             .collapsible(false)
@@ -1072,100 +1075,96 @@ impl MarkitApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(
-                    "Notes go into a Notion page of yours, with their formatting, \
+                    "Notes go into your own Notion, with their formatting, \
                      pictures and marked pages. Set this up once.",
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.strong("1.");
-                    ui.label("In Notion, make a connection called MarkitPDF:");
+                    ui.label("Make a token in Notion and copy it:");
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(18.0);
-                    if ui.button("Open Notion connections ↗").clicked() {
-                        ctx.open_url(egui::OpenUrl::new_tab(crate::notion::CONNECTIONS_URL));
+                    if ui.button("Open Notion tokens ↗").clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(crate::notion::TOKENS_URL));
                     }
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    ui.weak("New connection → Internal → Save → copy the secret.");
+                    ui.weak("New token → Notion API → Create token");
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.strong("2.");
-                    ui.label("Paste the secret here:");
+                    ui.label("Paste it here, then press Connect:");
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(18.0);
-                    ui.add(
+                    let edit = ui.add(
                         egui::TextEdit::singleline(&mut setup.token)
                             .password(true)
                             .hint_text("ntn_…")
-                            .desired_width(330.0),
+                            .desired_width(250.0),
                     );
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.strong("3.");
-                    ui.label(
-                        "Open the Notion page for your notes → ••• → Connections → MarkitPDF.",
-                    );
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.strong("4.");
-                    ui.label("Pick that page:");
+                    if edit.changed() {
+                        // Another token may be another person's Notion.
+                        setup.chosen = None;
+                        setup.pages.clear();
+                        setup.looking = None;
+                    }
                     let can = !setup.token.trim().is_empty() && setup.looking.is_none();
                     let label = if setup.looking.is_some() {
-                        "Looking…"
+                        "Connecting…"
                     } else {
-                        "Find my pages"
+                        "Connect"
                     };
                     if ui.add_enabled(can, egui::Button::new(label)).clicked() {
                         let (tx, rx) = std::sync::mpsc::channel();
-                        let token = setup.token.clone();
-                        let link = setup.link.trim().to_string();
+                        let (token, link) = (setup.token.clone(), setup.link.clone());
                         let ctx = ctx.clone();
                         std::thread::spawn(move || {
-                            let api = crate::notion::Api::new(&token);
-                            let r = match crate::notion::page_id_from(&link) {
-                                Some(id) if !link.is_empty() => api.page(&id).map(|p| vec![p]),
-                                _ => api.pages(),
-                            };
-                            let _ = tx.send(r);
+                            let _ = tx.send(crate::notion::Api::new(&token).connect(&link));
                             ctx.request_repaint();
                         });
+                        setup.error = None;
                         setup.looking = Some(rx);
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    let shown = setup
-                        .chosen
-                        .as_ref()
-                        .map_or("Find your pages first".to_string(), |t| {
-                            truncate(&t.title, 40)
-                        });
-                    egui::ComboBox::from_id_salt("notion-page")
-                        .width(330.0)
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            for t in &setup.pages {
-                                let on = setup.chosen.as_ref().is_some_and(|c| c.id == t.id);
-                                if ui.selectable_label(on, truncate(&t.title, 50)).clicked() {
-                                    setup.chosen = Some(t.clone());
+                ui.add_space(6.0);
+                if !setup.pages.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.strong("✓");
+                        ui.label("Connected. Notes go into this page:");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        let shown = setup
+                            .chosen
+                            .as_ref()
+                            .map_or("Pick a page".to_string(), |t| truncate(&t.title, 40));
+                        egui::ComboBox::from_id_salt("notion-page")
+                            .width(330.0)
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                for t in &setup.pages {
+                                    let on = setup.chosen.as_ref().is_some_and(|c| c.id == t.id);
+                                    if ui.selectable_label(on, truncate(&t.title, 50)).clicked() {
+                                        setup.chosen = Some(t.clone());
+                                    }
                                 }
-                            }
-                        });
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut setup.link)
-                            .hint_text("…or paste the page's link, then Find")
-                            .desired_width(330.0),
-                    );
-                });
+                            });
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut setup.link)
+                                .hint_text("Optional: link to the page to use")
+                                .desired_width(330.0),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        ui.weak("Without a link, it makes a private page, \"MarkitPDF notes\".");
+                    });
+                }
                 if let Some(e) = &setup.error {
                     ui.add_space(4.0);
                     ui.colored_label(Color32::from_rgb(220, 70, 60), e);
@@ -1184,7 +1183,12 @@ impl MarkitApp {
                     {
                         save = true;
                     }
+                    if connected && ui.button("Disconnect").clicked() {
+                        disconnect = true;
+                    }
                 });
+                ui.add_space(4.0);
+                ui.weak("The token stays on this device. Everyone connects their own Notion.");
             });
         if save {
             let setup = self.notion.setup.take().unwrap_or_default();
@@ -1196,6 +1200,11 @@ impl MarkitApp {
             } else {
                 self.status = Some(("Notion is set up".into(), false));
             }
+        } else if disconnect {
+            self.notion.setup = None;
+            self.notion.config = Default::default();
+            self.save_notion_config();
+            self.status = Some(("Notion is disconnected on this device".into(), false));
         } else if !open {
             self.notion.setup = None;
         }
@@ -2335,7 +2344,7 @@ impl MarkitApp {
         if settings_changed {
             self.save_settings();
         }
-        if do_open || do_save || do_export {
+        if do_open || do_save || do_export || do_notion || do_notion_setup {
             close = true;
         }
         // A press on the wheel is left to the wheel (its menu button toggles
