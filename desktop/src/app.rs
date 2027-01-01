@@ -2713,6 +2713,10 @@ impl MarkitApp {
                     Margin::symmetric(14, 0),
                 ))
                 .show(ui, |ui| self.footer(ui));
+        } else {
+            // The boxes after it stay the same ones to egui: else the one
+            // being typed in would lose the keyboard as it opens.
+            ui.skip_ahead_auto_ids(1);
         }
 
         let mut notes_request = None;
@@ -4850,6 +4854,9 @@ fn notes_panel(
     let typing = touch::keyboard_up(ui.ctx());
     if !typing {
         banner::show(ui, banner::Banner::Notes, &line);
+    } else {
+        // (As for the footer.)
+        ui.skip_ahead_auto_ids(1);
     }
     if doc.state.excerpts.is_empty() {
         ui.add_space(12.0);
@@ -4927,6 +4934,8 @@ fn notes_panel(
                     cards(ui, &mut request);
                 });
             });
+    } else {
+        ui.skip_ahead_auto_ids(1);
     }
 
     let mut delete: Option<String> = None;

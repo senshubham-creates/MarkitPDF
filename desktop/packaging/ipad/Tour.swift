@@ -48,7 +48,11 @@ final class Tour: XCTestCase {
         // On the page, above the keyboard: puts it away.
         at(700, 380).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        at(500, 420).press(forDuration: 1.2)
+        // The first time folds the wheel up, the second opens it here.
+        for _ in 1...2 {
+            at(500, 420).press(forDuration: 1.2)
+            Thread.sleep(forTimeInterval: 2)
+        }
         shot("5-wheel")
         // The Google panel, beside the page.
         at(800, 602).tap()
@@ -67,6 +71,7 @@ final class Tour: XCTestCase {
         open()
         // Opening Search is enough to type in it.
         at(1143, 67).tap()
+        shot("7-search-opens")
         type("line")
         shot("7-search")
     }
@@ -75,7 +80,7 @@ final class Tour: XCTestCase {
         app.launch()
         Thread.sleep(forTimeInterval: 4)
         at(521, 331).tap()
-        Thread.sleep(forTimeInterval: 10)
+        Thread.sleep(forTimeInterval: 30)
         shot("8-picker")
         XCTAssertEqual(app.state, .runningForeground)
     }
