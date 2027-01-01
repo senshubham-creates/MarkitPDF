@@ -41,6 +41,15 @@ mod system {
             .pick_file()
     }
 
+    /// Pictures for a note.
+    pub fn pick_note_pictures() -> Vec<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("Add pictures to the note")
+            .add_filter("Pictures", &crate::clip::PICTURES)
+            .pick_files()
+            .unwrap_or_default()
+    }
+
     pub fn pick_folder(title: &str) -> Option<PathBuf> {
         rfd::FileDialog::new().set_title(title).pick_folder()
     }
@@ -103,6 +112,11 @@ mod system {
     pub fn pick_picture() -> Option<PathBuf> {
         android::command("pick", &["background", "image/*"]);
         None
+    }
+
+    pub fn pick_note_pictures() -> Vec<PathBuf> {
+        android::command("pick", &["notePicture", "image/*"]);
+        Vec::new()
     }
 
     /// Android's folders can't be used as files, so there is none to pick.

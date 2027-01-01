@@ -178,16 +178,30 @@ pub struct Search {
     panel: WebPanel,
     /// What the box at the top of the panel says.
     pub query: String,
+    /// What its pages send (see `clip.js`), and the key that proves it is
+    /// our script talking.
+    #[cfg(not(target_os = "android"))]
+    sent: std::sync::mpsc::Receiver<String>,
+    #[cfg(not(target_os = "android"))]
+    key: String,
+    /// Where the page is in the window.
+    at: eframe::egui::Pos2,
 }
 
 impl Search {
     /// Android: one of the system's web views, laid over the app.
     #[cfg(target_os = "android")]
-    pub fn open<W>(_window: &W, _data_dir: &Path, q: &str) -> Result<Self> {
+    pub fn open<W>(
+        _window: &W,
+        _data_dir: &Path,
+        q: &str,
+        _repaint: eframe::egui::Context,
+    ) -> Result<Self> {
         Ok(Search {
             // Its own browser name already is a phone's.
             panel: WebPanel::open("search", &google_url(q), "", "", false),
             query: q.to_string(),
+            at: Default::default(),
         })
     }
 
@@ -196,15 +210,24 @@ impl Search {
         window: &impl wry::raw_window_handle::HasWindowHandle,
         data_dir: &Path,
         q: &str,
+        repaint: eframe::egui::Context,
     ) -> Result<Self> {
         crate::webpanel::check_window(window)?;
         crate::webpanel::platform_init()?;
         let mut context = wry::WebContext::new(Some(data_dir.to_path_buf()));
+        let (script, key) = crate::clip::script();
+        let (tx, sent) = std::sync::mpsc::channel::<String>();
         let webview = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_url(google_url(q))
             // A phone's browser name, so Google lays its page out to fit
             // the narrow panel instead of a full desktop width.
             .with_user_agent(MOBILE_UA)
+            // "Add to note" on text and pictures.
+            .with_initialization_script_for_main_only(script, true)
+            .with_ipc_handler(move |req| {
+                let _ = tx.send(req.into_body());
+                repaint.request_repaint();
+            })
             // Links that want a new window go to the browser.
             .with_new_window_req_handler(|url, _features| {
                 let _ = open_in_browser(&url);
@@ -218,6 +241,9 @@ impl Search {
         Ok(Search {
             panel: WebPanel::new(webview, context),
             query: q.to_string(),
+            sent,
+            key,
+            at: Default::default(),
         })
     }
 
@@ -225,6 +251,18 @@ impl Search {
     pub fn search(&mut self, q: &str) {
         self.query = q.to_string();
         self.panel.load_url(&google_url(q));
+    }
+
+    /// What the page sent since the last time, each with the place its
+    /// positions count from.
+    pub fn messages(&self) -> Vec<(crate::clip::Message, eframe::egui::Pos2)> {
+        #[cfg(target_os = "android")]
+        return Vec::new();
+        #[cfg(not(target_os = "android"))]
+        self.sent
+            .try_iter()
+            .filter_map(|raw| Some((crate::clip::message(&self.key, &raw)?, self.at)))
+            .collect()
     }
 
     /// The page shown now (to open it in the browser).
@@ -242,6 +280,9 @@ impl Search {
 
     /// Puts the view at `rect` (in egui points), or hides it.
     pub fn place(&mut self, rect: Option<eframe::egui::Rect>, pixels_per_point: f32) {
+        if let Some(r) = rect {
+            self.at = r.min;
+        }
         self.panel.place(rect, pixels_per_point, false);
     }
 

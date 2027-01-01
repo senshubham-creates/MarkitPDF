@@ -5,6 +5,7 @@ pub mod app;
 pub mod arrange;
 pub mod cards;
 pub mod cite;
+pub mod clip;
 pub mod composite;
 pub mod diagram;
 pub mod export_pdf;

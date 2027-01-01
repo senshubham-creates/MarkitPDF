@@ -2,6 +2,7 @@
 //! wheel floating over them.
 
 mod banner;
+mod clips;
 mod extras;
 mod pages;
 mod selbar;
@@ -124,14 +125,10 @@ struct Snip {
     target: Option<String>,
 }
 
-/// Something pasted with Ctrl/Cmd+V.
-enum Pasted {
-    Text(String),
-    Picture(Arc<egui::ColorImage>),
-}
-
 /// What the notes panel asks for this frame.
 enum NotesRequest {
+    /// Add something to this note.
+    Insert(String, clips::Insert),
     /// Take a screenshot for this note.
     Screenshot(String),
     /// Save this picture (file name) somewhere.
@@ -183,6 +180,8 @@ struct OpenDoc {
     /// Where the pages are in the window this frame, and the window's part
     /// that shows them.
     page_rects: Vec<(usize, Rect)>,
+    /// Where the notes are in the panel now, as far as they show.
+    card_rects: Vec<(String, Rect)>,
     view: Rect,
     /// The sentence being read aloud: page and characters.
     reading: Option<(usize, usize, usize)>,
@@ -465,6 +464,7 @@ pub struct MarkitApp {
     diagram_changed: bool,
     /// Google, open in the search panel.
     search: Option<crate::web::Search>,
+    clips: clips::Clips,
     /// Text to look up on Google on the next frame.
     search_request: Option<String>,
     notion: NotionState,
@@ -825,6 +825,7 @@ impl MarkitApp {
             diagram_next: None,
             diagram_changed: false,
             search: None,
+            clips: Default::default(),
             search_request: None,
             sync: Default::default(),
             update: Default::default(),
@@ -933,6 +934,7 @@ impl MarkitApp {
             selection: None,
             popup_at: None,
             page_rects: Vec::new(),
+            card_rects: Vec::new(),
             view: Rect::NOTHING,
             reading: None,
             references: None,
@@ -1413,7 +1415,7 @@ impl MarkitApp {
     }
 
     /// Searches Google in the search panel, opening it if need be.
-    fn open_search(&mut self, window: &eframe::EmbeddedViews, q: String) {
+    fn open_search(&mut self, ctx: &egui::Context, window: &eframe::EmbeddedViews, q: String) {
         if let Some(search) = &mut self.search {
             search.search(&q);
             return;
@@ -1423,7 +1425,7 @@ impl MarkitApp {
             .as_ref()
             .map(|s| s.webview_dir().join("search"))
             .unwrap_or_else(|| std::env::temp_dir().join("markitpdf-search"));
-        match crate::web::Search::open(window, &data_dir, &q) {
+        match crate::web::Search::open(window, &data_dir, &q, ctx.clone()) {
             Ok(s) => self.search = Some(s),
             Err(e) => self.status = Some((format!("Google can't open here: {e:#}"), true)),
         }
@@ -1530,7 +1532,7 @@ impl MarkitApp {
             return;
         }
         match files::clipboard_picture() {
-            Some(p) => self.paste_picture(&p.rgba, p.width, p.height),
+            Some(p) => self.paste_picture(p.rgba, p.width, p.height),
             None => {
                 self.status = Some((
                     "Nothing to paste: copy some text or a picture first".into(),
@@ -1541,8 +1543,8 @@ impl MarkitApp {
     }
 
     /// Puts a copied picture into the selected note.
-    fn paste_picture(&mut self, rgba: &[u8], w: usize, h: usize) {
-        let Some(doc) = &mut self.doc else {
+    fn paste_picture(&mut self, rgba: Vec<u8>, w: usize, h: usize) {
+        let Some(doc) = &self.doc else {
             return;
         };
         let Some(id) = doc.active.clone() else {
@@ -1552,24 +1554,12 @@ impl MarkitApp {
             ));
             return;
         };
-        let Some(store) = &self.store else {
-            return;
+        let picture = Picture {
+            rgba,
+            width: w,
+            height: h,
         };
-        match store.save_image(&doc.doc_id, rgba, w as u32, h as u32) {
-            Ok(name) => {
-                let before = doc.state.clone();
-                if let Some(ex) = doc.state.find_mut(&id) {
-                    ex.images.push(name);
-                    ex.updated_at = model::now_string();
-                    push_undo(&mut doc.undo, &mut doc.redo, before);
-                    doc.scroll_notes_to_active = true;
-                    doc.mark_dirty();
-                    self.settings.notes_visible = true;
-                    self.status = Some(("Picture added to the note".into(), false));
-                }
-            }
-            Err(e) => self.status = Some((format!("{e:#}"), true)),
-        }
+        self.add_picture(&id, &picture);
     }
 
     fn start_screenshot(&mut self) {
@@ -1980,6 +1970,14 @@ impl MarkitApp {
                 self.use_background(&path);
                 self.save_settings();
             }
+            Event::NotePicture(path) => {
+                if let Some(id) = self.doc.as_ref().and_then(|d| d.active.clone()) {
+                    match crate::clip::picture_file(&path) {
+                        Ok(p) => self.add_picture(&id, &p),
+                        Err(e) => self.status = Some((format!("{e:#}"), true)),
+                    }
+                }
+            }
             Event::Saved(name) => self.status = Some((format!("Saved {name}"), false)),
             Event::Failed(why) => self.status = Some((why, true)),
             Event::Back => {
@@ -2069,6 +2067,30 @@ impl MarkitApp {
         if let Some(p) = dropped {
             self.pending_open = Some(p);
         }
+        // Picture files go in the chosen note, and so does a copied picture
+        // while typing in it (text pastes by itself).
+        let (pictures, pasted) = ctx.input(|i| {
+            let files: Vec<PathBuf> = i
+                .raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| crate::clip::is_picture(p))
+                .collect();
+            let pasted = i.events.iter().find_map(|e| match e {
+                egui::Event::PasteImage(img) => Some(img.clone()),
+                _ => None,
+            });
+            (files, pasted)
+        });
+        if !pictures.is_empty() && self.doc.is_some() {
+            match self.doc.as_ref().and_then(|d| d.active.clone()) {
+                Some(id) => self.add_picture_files(ctx, &id, pictures),
+                None => {
+                    self.status = Some(("Click a note first, then drop the picture".into(), false));
+                }
+            }
+        }
 
         let typing = ctx.text_edit_focused();
         let (open, zoom_in, zoom_out, zoom_reset, pinch) = ctx.input_mut(|i| {
@@ -2102,6 +2124,18 @@ impl MarkitApp {
             self.side.start_search();
             self.settings.notes_visible = true;
         }
+        if let Some(img) = pasted
+            && self.doc.is_some()
+            && !self.covered()
+        {
+            let [w, h] = img.resolution();
+            let rgba: Vec<u8> = img
+                .pixels()
+                .iter()
+                .flat_map(|c| c.to_srgba_unmultiplied())
+                .collect();
+            self.paste_picture(rgba, w, h);
+        }
         if typing || self.doc.is_none() || self.covered() {
             return;
         }
@@ -2112,8 +2146,7 @@ impl MarkitApp {
                 || i.consume_key(egui::Modifiers::COMMAND, Key::Y);
             let undo = i.consume_key(egui::Modifiers::COMMAND, Key::Z);
             let paste = i.events.iter().find_map(|e| match e {
-                egui::Event::Paste(t) => Some(Pasted::Text(t.clone())),
-                egui::Event::PasteImage(img) => Some(Pasted::Picture(img.clone())),
+                egui::Event::Paste(t) => Some(t.clone()),
                 _ => None,
             });
             let tool = Tool::ALL
@@ -2127,18 +2160,8 @@ impl MarkitApp {
         if redo {
             self.redo();
         }
-        match paste {
-            Some(Pasted::Text(t)) => self.paste_text(t),
-            Some(Pasted::Picture(img)) => {
-                let [w, h] = img.resolution();
-                let rgba: Vec<u8> = img
-                    .pixels()
-                    .iter()
-                    .flat_map(|c| c.to_srgba_unmultiplied())
-                    .collect();
-                self.paste_picture(&rgba, w, h);
-            }
-            None => {}
+        if let Some(t) = paste {
+            self.paste_text(t);
         }
         if let Some(t) = tool {
             self.set_tool(t);
@@ -2740,7 +2763,7 @@ impl MarkitApp {
             self.open_diagram(&ctx, frame.embedded_views(), next);
         }
         if let Some(q) = self.search_request.take() {
-            self.open_search(frame.embedded_views(), q);
+            self.open_search(&ctx, frame.embedded_views(), q);
         }
         self.press_other_pane(&ctx);
         self.handle_input(&ctx);
@@ -2793,6 +2816,9 @@ impl MarkitApp {
 
         let mut notes_request = None;
         let mut notes_rect = None;
+        if let Some(doc) = &mut self.doc {
+            doc.card_rects.clear();
+        }
         let mut settings_dirty = false;
         let diagram_note = self.diagram.as_ref().map(|e| e.note_id.clone());
         // On a phone, draw.io and Google take the whole screen, and the
@@ -2867,6 +2893,7 @@ impl MarkitApp {
         }
         match notes_request {
             Some(NotesRequest::Screenshot(id)) => self.start_screenshot_for(Some(id)),
+            Some(NotesRequest::Insert(id, what)) => self.insert(&ctx, &id, what),
             Some(NotesRequest::SavePicture(name)) => self.save_picture_as(&name),
             Some(NotesRequest::Diagram(id)) => {
                 self.open_diagram(&ctx, frame.embedded_views(), id);
@@ -2891,6 +2918,8 @@ impl MarkitApp {
             None => {}
         }
 
+        self.clips_step(&ctx);
+        self.paint_carried(&ctx);
         self.diagram_panel(ui);
         self.notion_window(&ctx);
         self.sync_step(&ctx);
@@ -5413,6 +5442,9 @@ fn notes_panel(
                             if side::clip_button(ui, ex.links.len(), open).clicked() {
                                 clip = Some((id.clone(), !ex.links.is_empty()));
                             }
+                            if let Some(what) = clips::insert_button(ui) {
+                                request = Some(NotesRequest::Insert(id.clone(), what));
+                            }
                         });
                         if links.is_open(&id) {
                             match side::links_box(ui, &ex.links, links) {
@@ -5437,6 +5469,10 @@ fn notes_panel(
                 // Accent bar just inside the card's left edge, kept clear of
                 // its rounded corners.
                 let r = card.response.rect;
+                let shows = r.intersect(ui.clip_rect());
+                if shows.is_positive() {
+                    doc.card_rects.push((id.clone(), shows));
+                }
                 ui.painter().rect_filled(
                     Rect::from_min_max(
                         Pos2::new(r.min.x + 5.0, r.min.y + 14.0),
@@ -5446,7 +5482,10 @@ fn notes_panel(
                     accent,
                 );
                 if is_active && scroll_to_active {
-                    card.response.scroll_to_me(Some(Align::Center));
+                    // (A tall one to its end, where new things go.)
+                    let tall = r.height() > ui.clip_rect().height();
+                    let align = if tall { Align::Max } else { Align::Center };
+                    card.response.scroll_to_me(Some(align));
                 }
                 ui.add_space(6.0);
             }

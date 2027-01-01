@@ -67,6 +67,14 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   search), Notes, and Search (this PDF or all your notes, Ctrl/Cmd+F). Each
   note has a paperclip for links. Code: `src/app/side.rs`. Each part has a
   banner with its own pen drawing: `src/app/banner.rs`, `assets/banners/`.
+- **Into a note**: the plus on a note adds pictures from files or what you
+  copied; picture files can be dropped on the window, and pictures pasted
+  while typing. In the Google panel, "Add to note" shows on pictures and
+  selected text, and both can be dragged onto a note (not on Android, where
+  you copy and paste). The panel's pages aren't trusted: the app takes only
+  messages with its own script's secret key, and only http, https and inline
+  pictures up to 25 MB. Code: `src/clip.rs`, `src/clip.js`,
+  `src/app/clips.rs`.
 - **Sections for any PDF**: when a PDF has no list of sections, they are
   worked out from its larger, bold and numbered lines, on your computer.
   Code: `src/headings.rs`.
