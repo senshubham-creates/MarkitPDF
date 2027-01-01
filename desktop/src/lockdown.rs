@@ -158,10 +158,9 @@ mod system {
                 allow(path, sid.0);
                 if let Some(dir) = path.parent() {
                     allow(&dir.join("pdfium.dll"), sid.0);
-                    allow(&dir.join("pdfium").join("bin").join("pdfium.dll"), sid.0);
                 }
-                if let Ok(dir) = std::env::var("MARKITPDF_PDFIUM_DIR") {
-                    allow(&Path::new(&dir).join("pdfium.dll"), sid.0);
+                for dir in crate::pdf::candidate_dirs() {
+                    allow(&dir.join("pdfium.dll"), sid.0);
                 }
                 spawn(path, arg, Some(sid.0))
             })
