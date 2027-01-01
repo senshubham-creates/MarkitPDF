@@ -107,10 +107,11 @@ jobs:
       - name: Download the reading voice
         run: scripts/fetch-voice.sh ${{ matrix.engine }}
 
-      # The cache keeps that this crate was built, but not the libraries it
-      # unpacked into `target`, so linking would fail. It has to unpack again.
+      # The cache keeps the folder this crate unpacked its libraries into, but
+      # not the files, so linking would fail. It has to unpack them again.
       - name: Unpack the voice engine afresh
         run: |
+          rm -rf target/sherpa-onnx-prebuilt
           cargo clean -p sherpa-onnx-sys --target ${{ matrix.target }}
           cargo clean -p sherpa-onnx-sys --target ${{ matrix.target }} --release
 
