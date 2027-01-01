@@ -79,7 +79,7 @@ fn family_name(key: &str, bold: bool) -> String {
 /// Text sizes for notes.
 pub const SIZES: [(&str, f32); 4] = [
     ("Small", 12.5),
-    ("Medium", 14.0),
+    ("Medium", 15.0),
     ("Large", 16.5),
     ("Huge", 19.0),
 ];
@@ -265,6 +265,9 @@ const SYSTEM: [(&str, &[&str]); 21] = [
     ),
 ];
 
+/// The family for the app's own headings.
+pub const SEMIBOLD: &str = "ui-semibold";
+
 /// The app's own text: San Francisco on a Mac, Segoe UI on Windows, the
 /// bundled Inter elsewhere.
 const UI_FONTS: [&str; 2] = [
@@ -390,6 +393,16 @@ pub fn install_fonts(ctx: &egui::Context) {
             FontData::from_static(bytes).tweak(weight(w)),
         );
     }
+    // The app's own headings: San Francisco at a heavier weight on a Mac,
+    // Segoe UI Semibold on Windows, else Inter.
+    let heavy = if let Some(b) = read_static(UI_FONTS[0]) {
+        FontData::from_static(b).tweak(weight(600.0))
+    } else if let Some(b) = read_static("C:\\Windows\\Fonts\\seguisb.ttf") {
+        FontData::from_static(b)
+    } else {
+        FontData::from_static(INTER).tweak(weight(600.0))
+    };
+    add(&mut fonts, SEMIBOLD.to_string(), heavy);
     // The app's own text.
     let ui = UI_FONTS
         .iter()

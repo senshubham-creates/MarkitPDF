@@ -19,6 +19,7 @@
 
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, LayerId, Order, Painter, Pos2,
@@ -259,11 +260,70 @@ pub fn tool_angle(i: usize) -> f32 {
 }
 
 /// Centre of a small button, relative to the wheel's centre. They sit in an
-/// arc on the left of the wheel.
+/// arc on the right of the wheel, or on its left near the window's right
+/// edge.
 pub fn button_offset(i: usize) -> Vec2 {
     let step = 11.0_f32.to_radians();
-    let a = PI + (i as f32 - (Button::ALL.len() as f32 - 1.0) / 2.0) * step;
-    Vec2::angled(a) * BUTTON_ORBIT
+    let a = ((Button::ALL.len() as f32 - 1.0) / 2.0 - i as f32) * step;
+    let v = Vec2::angled(a) * BUTTON_ORBIT;
+    if BUTTONS_LEFT.load(Ordering::Relaxed) {
+        Vec2::new(-v.x, v.y)
+    } else {
+        v
+    }
+}
+
+/// The side buttons are on the left this frame.
+static BUTTONS_LEFT: AtomicBool = AtomicBool::new(false);
+
+/// How far the open wheel reaches up and down, and to the side without the
+/// buttons.
+const TALL: f32 = 162.0;
+const PLAIN_SIDE: f32 = RING_R + 4.0;
+
+/// Where to put the wheel so that it opens about a centimetre from `at`,
+/// below it and to the right. `page` is the space over the pages: near its
+/// right edge the wheel slides left, still below the pointer, so that its
+/// buttons stay on the right; near the bottom it goes above instead.
+pub fn beside(at: Pos2, page: Rect, grid: bool) -> Pos2 {
+    // (The grid has the zoom strip on top, so it goes a little lower.)
+    let (dx, dy) = if grid { (115.0, 165.0) } else { (90.0, 142.0) };
+    let wide = reach(true, false) + EDGE;
+    let x = (at.x + dx)
+        .min(page.right() - wide)
+        .max(page.left() + PLAIN_SIDE);
+    // (Slid left, the top button must not land on the pointer.)
+    let dy = if x < at.x { 170.0 } else { dy };
+    let y = if at.y + dy + TALL - 12.0 <= page.bottom() {
+        at.y + dy
+    } else {
+        at.y - TALL - 6.0
+    };
+    Pos2::new(x, y)
+}
+
+/// Keeps the open wheel inside `bounds`. Returns its centre and whether its
+/// buttons go on the left.
+fn keep_open_in(c: Pos2, bounds: Rect) -> (Pos2, bool) {
+    let wide = reach(true, false) + EDGE;
+    let left = c.x + wide > bounds.right() && bounds.width() > wide + PLAIN_SIDE;
+    let (l, r) = if left {
+        (wide, PLAIN_SIDE)
+    } else {
+        (PLAIN_SIDE, wide)
+    };
+    let within = |v: f32, lo: f32, hi: f32| {
+        if lo > hi {
+            (lo + hi) / 2.0
+        } else {
+            v.clamp(lo, hi)
+        }
+    };
+    let c = Pos2::new(
+        within(c.x, bounds.left() + l, bounds.right() - r),
+        within(c.y, bounds.top() + TALL, bounds.bottom() - TALL),
+    );
+    (c, left)
 }
 
 /// A quick colour chip, relative to the wheel's centre: P1–P4, then the
@@ -619,15 +679,15 @@ pub struct WheelState {
 }
 
 impl WheelState {
-    /// Right-click: open the wheel where the pointer is, or close it if it
-    /// is open.
-    pub fn summon_or_close(&mut self, at: Pos2) {
+    /// Right-click: open the wheel beside the pointer, clear of what it
+    /// points at, or close it if it is open.
+    pub fn summon_or_close(&mut self, at: Pos2, bounds: Rect, grid: bool) {
         self.palette_open = false;
         self.stickers_open = false;
         if self.open {
             self.open = false;
         } else {
-            self.center = Some(at);
+            self.center = Some(beside(at, bounds, grid));
             self.open = true;
         }
     }
@@ -788,13 +848,20 @@ pub fn show(
     let start = state
         .center
         .unwrap_or(bounds.min + Vec2::splat(reach(true, false) + 24.0));
-    // On a phone the open wheel is wider than the screen. Its buttons are all
-    // on the left, so it is the right side that may stick out.
+    let open = state.open;
     let keep_in = |at: Pos2| {
+        if open && !crate::phone::is_phone() {
+            let (c, left) = keep_open_in(at, bounds);
+            BUTTONS_LEFT.store(left, Ordering::Relaxed);
+            return c;
+        }
         let mut c = clamp_center(at, wheel_r, bounds);
+        // On a phone the open wheel is wider than the screen. Its buttons are
+        // all on the right, so it is the left side that may stick out.
         if crate::phone::is_phone() {
-            let left = bounds.min.x + wheel_r;
-            c.x = c.x.max(left.min(bounds.max.x - RING_R));
+            BUTTONS_LEFT.store(false, Ordering::Relaxed);
+            let right = bounds.max.x - wheel_r;
+            c.x = c.x.min(right.max(bounds.min.x + RING_R));
         }
         c
     };
@@ -1512,7 +1579,7 @@ fn paint(
             // A dotted cube in the last highlight colour that builds itself
             // layer by layer while it turns; opening, it grows and fades.
             // Drawn with its grid (paint_grid).
-            WheelStyle::Cube => {}
+            WheelStyle::Cube | WheelStyle::None => {}
             // The reactor disc: it opens like an iris.
             WheelStyle::IronMan => {
                 paint_reactor(
@@ -2892,6 +2959,30 @@ mod tests {
                 assert!(d > BUTTON_R + CHIP_W / 2.0, "chip {i} near button {b}");
             }
         }
+    }
+
+    #[test]
+    fn opens_beside_the_pointer_and_stays_in_the_window() {
+        let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 860.0));
+        for grid in [false, true] {
+            for at in [
+                Pos2::new(400.0, 300.0),
+                Pos2::new(1200.0, 300.0),
+                Pos2::new(400.0, 800.0),
+                Pos2::new(1250.0, 840.0),
+            ] {
+                let want = beside(at, window, grid);
+                let (c, left) = keep_open_in(want, window);
+                // Nothing of it under the pointer.
+                let v = at - c;
+                assert!(v.length() > RING_R + 15.0, "{at:?} {c:?}");
+                assert!(hit_styled(v, true, false, 0.0, grid).is_none(), "{at:?}");
+                // The buttons stay on the right.
+                assert!(!left, "{at:?} {c:?}");
+            }
+        }
+        let c = beside(Pos2::new(400.0, 300.0), window, true);
+        assert!(c.x > 400.0 && c.y > 300.0);
     }
 
     #[test]

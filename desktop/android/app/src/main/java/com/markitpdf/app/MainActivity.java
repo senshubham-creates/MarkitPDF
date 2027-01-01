@@ -54,6 +54,7 @@ public class MainActivity extends GameActivity {
 
     private static final int PICK_PDF = 1;
     private static final int PICK_BACKGROUND = 2;
+    private static final int PICK_NOTE_PICTURE = 4;
     private static final int SAVE = 3;
 
     /** File copying, one job at a time, off the main thread. */
@@ -142,7 +143,9 @@ public class MainActivity extends GameActivity {
         runOnUiThread(() -> {
             switch (name) {
                 case "pick":
-                    pick(args[0].equals("open") ? PICK_PDF : PICK_BACKGROUND, args[1]);
+                    pick(args[0].equals("open") ? PICK_PDF
+                            : args[0].equals("notePicture") ? PICK_NOTE_PICTURE
+                            : PICK_BACKGROUND, args[1]);
                     break;
                 case "save":
                     save(new File(args[0]), args[1], args[2]);
@@ -238,7 +241,12 @@ public class MainActivity extends GameActivity {
         });
     }
 
+    /** Opens a web page. Nothing else: addresses come from PDFs and notes. */
     void openUrl(String url) {
+        String scheme = Uri.parse(url).getScheme();
+        if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
+            return;
+        }
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
                     .addCategory(Intent.CATEGORY_BROWSABLE));
@@ -295,6 +303,9 @@ public class MainActivity extends GameActivity {
                 break;
             case PICK_BACKGROUND:
                 bringIn(uri, "background", "background.jpg");
+                break;
+            case PICK_NOTE_PICTURE:
+                bringIn(uri, "notePicture", "note-picture.jpg");
                 break;
             case SAVE:
                 sendOut(uri);

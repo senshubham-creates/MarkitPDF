@@ -153,10 +153,7 @@ final class WebPanels {
             if ("https".equals(scheme) || "http".equals(scheme)) {
                 return false;
             }
-            // Pages may not start other apps by themselves.
-            if (request.hasGesture() && !"intent".equals(scheme)) {
-                activity.openUrl(request.getUrl().toString());
-            }
+            // Pages may not start other apps.
             return true;
         }
 

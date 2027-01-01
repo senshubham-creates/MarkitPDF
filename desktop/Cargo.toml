@@ -1,6 +1,6 @@
 [package]
 name = "markitpdf"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
 description = "MarkitPDF: read PDFs, highlight by priority, and keep notes. Native desktop app for Windows and macOS."
@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 eframe = { version = "0.38", features = ["glow"] }
 pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_latest", "image_latest", "thread_safe"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -32,6 +32,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 arboard = { version = "3.7", features = ["image-data"] }
 rfd = "0.18"
 wry = "0.58"
+# Reading aloud: runs the Supertonic 3 voice (src/natural.rs). scripts/fetch-voice
+# gets sherpa-onnx's ready-made static libraries.
+sherpa-onnx = "2.0.4"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.38", features = ["glow", "android-game-activity"] }
@@ -41,7 +45,24 @@ jni = "0.21"
 android_logger = "0.15"
 log = "0.4"
 
+[target.'cfg(windows)'.dependencies]
+# The Notion token in Credential Manager (src/secret.rs).
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+# Shutting the PDF reader off from the rest of the computer (src/lockdown.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# The Notion token in the Keychain (src/secret.rs).
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
 # Trackpad taps (haptics) when the pointer moves onto a wheel part.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback"] }

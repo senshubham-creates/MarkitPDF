@@ -12,7 +12,7 @@ run on the repository's Actions tab and download the file for your computer:
 
 | Computer | Download | Then |
 | --- | --- | --- |
-| Windows 10/11 | `MarkitPDF-windows-x64` | Unzip, then double-click `MarkitPDF.exe`. Keep `pdfium.dll` and the `drawio` folder next to it. |
+| Windows 10/11 | `MarkitPDF-windows-x64` | Unzip, then double-click `MarkitPDF.exe`. Keep `pdfium.dll` and the `drawio` and `voice` folders next to it. |
 | Mac with Apple silicon (M1 and later) | `MarkitPDF-macos-apple-silicon` | Unzip, then drag `MarkitPDF.app` to Applications. |
 | Mac with Intel | `MarkitPDF-macos-intel` | Same as above. |
 | Android 9 or later | `MarkitPDF-android` | Unzip, open `MarkitPDF-android.apk` on the phone and allow your browser or file app to install unknown apps. |
@@ -52,12 +52,50 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   - **Double-click or right-click** anywhere (or tap with two fingers on a
     trackpad) to bring the wheel to the pointer and open it; do it again to
     fold it. (Not inside the notes panel or while typing.)
-  - Round buttons on the left, bottom to top: Undo, Redo, Copy, Paste,
+  - Round buttons on the right, bottom to top: Undo, Redo, Copy, Paste,
     Screenshot, Merge highlights (dark when on), Export notes, and the menu
     (Open, Save PDF with your marks, Export Markdown, Recent, Merge
     highlights, Show notes panel).
   - Where the wheel is, whether it is open, the tool, the colour, Merge and
     Notes are remembered the next time you open the app.
+- **No wheel** (menu → Wheel style): drag across text, or double-click a word,
+  and the tools open above it. "My tools" is a bar you customise, with the rest
+  behind the up arrow; "All tools" shows every one in a row. Right-click the
+  page for the tools that need no text. Code: `src/app/selbar.rs`.
+- **Side panel**: a bar on top switches between Contents (sections, page
+  pictures, figures), Bookmarks (the PDF's own plus yours; rename, delete,
+  search), Notes, and Search (this PDF or all your notes, Ctrl/Cmd+F). Each
+  note has a paperclip for links. Code: `src/app/side.rs`. Each part has a
+  banner with its own pen drawing: `src/app/banner.rs`, `assets/banners/`.
+- **Into a note**: the plus on a note adds pictures from files or what you
+  copied; picture files can be dropped on the window, and pictures pasted
+  while typing. In the Google panel, "Add to note" shows on pictures and
+  selected text, and both can be dragged onto a note (not on Android, where
+  you copy and paste). The panel's pages aren't trusted: the app takes only
+  messages with its own script's secret key, and only http, https and inline
+  pictures up to 25 MB. Code: `src/clip.rs`, `src/clip.js`,
+  `src/app/clips.rs`.
+- **Sections for any PDF**: when a PDF has no list of sections, they are
+  worked out from its larger, bold and numbered lines, on your computer.
+  Code: `src/headings.rs`.
+- **Two PDFs side by side** (the columns button in the footer, or the menu):
+  each scrolls and zooms on its own; press one to work on it. Code:
+  `src/app/split.rs`.
+- **Sync notes** (the cloud button, or the menu): pick the same Google Drive,
+  OneDrive, iCloud Drive or other folder on each computer. Each device writes
+  only its own files there; the newest change to each note, mark or bookmark
+  wins, and removed ones stay removed. "Copy the PDFs too" is optional.
+  Settings and the Notion connection never go there. Not on Android yet.
+  Code: `src/sync.rs`, `src/app/syncing.rs`.
+- **Arrange pages** (menu, or Contents → Pages): drag to reorder, rotate,
+  delete, split into several PDFs, or add another PDF. Saving makes a new file,
+  and your notes move with their pages. Code: `src/arrange.rs`,
+  `src/app/pages.rs`.
+- **Read aloud** with a natural voice that runs on your computer, without the
+  internet: five female and five male ones, chosen in the player. Code:
+  `src/speech.rs`, `src/natural.rs`, `src/words.rs`.
+- **Dark pages** and **flashcards** from your highlights (with Anki export).
+  Click a citation like [2] to see its reference. Code: `src/app/extras.rs`.
 - **Open a PDF** from the wheel's menu, Ctrl+O (Cmd+O on a Mac), by dropping a
   PDF on the window, or from Recent. On Windows you can also run
   `MarkitPDF.exe path\to\file.pdf`.
@@ -112,6 +150,8 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   Baskerville, Marker Felt and Noteworthy on a Mac, Georgia, Calibri,
   Cambria and Garamond on Windows (they are read from the system, not
   bundled).
+- **Matte black** is a black, flat interface round white pages. In light mode,
+  Glass and Frosted glass come in six colours (menu → Glass colours).
 - **Themes** (menu → Theme): **Glass** (the default: clear, see-through
   panels and wheel over a soft colour wash, bright rims), **Frosted glass**
   (milkier panels, a white wheel) and **Classic** (solid panels). Themes live
@@ -193,8 +233,9 @@ private page called "MarkitPDF notes", which the app makes, or into a page you
 link to. On a team workspace, its owner may have to allow tokens. An internal
 connection's token also works, with a page shared with that connection.
 
-Everyone who uses the app connects their own Notion. The token is kept only in
-`notion.json` in the app's data folder on that device, never in this repository
+Everyone who uses the app connects their own Notion. The token is kept in
+the computer's own password store (Keychain on a Mac, Credential Manager on
+Windows) or, on Android, in the app's private folder. It is never in this repository
 or in the downloads; CI fails if one is committed. **Disconnect** in the same
 window forgets it. Tokens run out after a year at most, and the app then asks
 for a new one.
@@ -232,11 +273,19 @@ Android System WebView, which Play Store updates.
    - Windows (PowerShell): `.\scripts\fetch-drawio.ps1`
    - macOS: `scripts/fetch-drawio.sh`
    Without it the app works, but diagrams can't open.
-4. Run it: `cargo run --release`
-5. Run the tests: `cargo test`
+4. Get the reading voice (about 130 MB):
+   - Windows (PowerShell): `.\scripts\fetch-voice.ps1`
+   - macOS: `scripts/fetch-voice.sh`
+   This also gets sherpa-onnx, which the build needs. Without the voice files,
+   the computer's own voice reads aloud.
 
-On Linux, also install `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` and
-`libxkbcommon-dev` first. Diagrams need X11 there (not Wayland).
+   The scripts check each download against `scripts/checksums.txt` (draw.io
+   against a fixed commit) and delete a file that doesn't match.
+5. Run it: `cargo run --release`
+6. Run the tests: `cargo test`
+
+On Linux, also install `libasound2-dev`, `libgtk-3-dev`,
+`libwebkit2gtk-4.1-dev` and `libxkbcommon-dev` first. Diagrams need X11 there (not Wayland).
 
 ### Android
 
@@ -265,6 +314,7 @@ To see the phone layout on a computer, run
 | Saving | JSON files in the app-data folder | No server or database needed. Files are written atomically, and an unreadable file is set aside rather than overwritten. |
 | File dialogs | `rfd` | Uses the system's own Open/Save dialogs. |
 | Diagrams | [draw.io](https://github.com/jgraph/drawio) (Apache License 2.0) in a [wry](https://github.com/tauri-apps/wry) web view | The full diagram editor, unchanged, in its official embed mode. The app serves its files from the `drawio` folder and talks to it with draw.io's JSON messages. |
+| Reading aloud | [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) (Open RAIL-M licence, in `packaging/voice/LICENSE`) through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache License 2.0) | A small, natural voice, quicker than speech on an ordinary processor. Its licence forbids some uses, such as impersonating someone. |
 
 Source layout:
 
@@ -277,6 +327,23 @@ Source layout:
 - `src/wheel.rs`: the round, movable tool wheel (drawing, animation and hit testing).
 - `src/export_pdf.rs`: saving a copy of the PDF with marks as annotations.
 - `src/diagram.rs` and `src/diagram_bridge.js`: the draw.io panel (web view, file serving, messages).
+
+- `src/apart.rs` and `src/lockdown.rs`: the PDF reader's own process, and what it may not do.
+- `src/secret.rs`: the Notion token in the computer's password store.
+- `src/update.rs`: looking for a newer version.
+
+## Keeping it safe
+
+- PDFium reads each PDF in a separate process that can't use the network,
+  write files or start programs (App Sandbox rules on a Mac, an AppContainer on
+  Windows). On Android it runs inside the app, which Android itself sandboxes.
+- Links open only if they are web pages.
+- The diagram panel can't reach the internet.
+- Once a day the app asks GitHub which version is the newest, and shows a small
+  notice if there is a newer one. It sends nothing about you or your PDFs.
+- Publishing a release needs a tag that matches the version in `Cargo.toml`
+  (`v0.2.0` for 0.2.0). Its downloads carry a build attestation, which
+  `gh attestation verify <file> --repo senshubham-creates/MarkitPDF` checks.
 
 draw.io is © JGraph Ltd and draw.io AG, licensed under the Apache License
 2.0 (a copy ships as `drawio/LICENSE`). MarkitPDF bundles it unmodified;

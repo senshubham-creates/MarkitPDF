@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK folder}"
-TAG="${PDFIUM_TAG:-chromium/8206}"
+TAG="${PDFIUM_TAG:-chromium/8218}"
 MIN_SDK=28
 NDK="$ANDROID_HOME/ndk/28.2.13676358"
 BIN=$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)
@@ -45,7 +45,10 @@ for abi in "$@"; do
   got="target/pdfium-$pdfium-${TAG//\//-}"
   if [[ ! -f "$got/lib/libpdfium.so" ]]; then
     mkdir -p "$got"
-    curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/${TAG//\//%2F}/pdfium-$pdfium.tgz" | tar xz -C "$got"
+    curl -fsSL --retry 3 -o "$got/pdfium.tgz" \
+      "https://github.com/bblanchon/pdfium-binaries/releases/download/${TAG//\//%2F}/pdfium-$pdfium.tgz"
+    scripts/verify.sh "$got/pdfium.tgz" "${TAG//\//-}/pdfium-$pdfium.tgz"
+    tar xzf "$got/pdfium.tgz" -C "$got"
   fi
   cp "$got/lib/libpdfium.so" "$LIBS/$abi/"
 done

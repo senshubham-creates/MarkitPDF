@@ -48,8 +48,13 @@ pub struct Target {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// This person's own token ("ntn_…").
+    /// This person's own token ("ntn_…"). Kept in the system's password store
+    /// (see [`crate::secret`]) and only here in the file where there is none.
+    /// Empty until [`Config::unlock`] has read it.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub token: String,
+    /// The token is in the password store.
+    pub stored: bool,
     /// The page notes go into.
     pub parent: Option<Target>,
     /// The Notion page made for each PDF (by document id), replaced when the
@@ -63,17 +68,58 @@ impl Config {
     }
 
     pub fn load(root: &Path) -> Config {
-        std::fs::read(Self::path(root))
+        let mut config: Config = std::fs::read(Self::path(root))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Earlier versions kept the token in the file: it moves now.
+        if !config.token.is_empty() && config.store_token() {
+            let _ = config.save(root);
+        }
+        config
     }
 
-    /// Saves the settings. The file holds the Notion secret, so only you
-    /// can read it (0600 on Mac and Linux; on Windows the app's data folder
-    /// is already private to your account).
+    /// Takes a new token.
+    pub fn set_token(&mut self, token: &str) {
+        self.token = token.to_string();
+        self.stored = false;
+        self.store_token();
+    }
+
+    /// Puts the token in the system's password store. Returns whether it is
+    /// there now.
+    fn store_token(&mut self) -> bool {
+        self.stored = crate::secret::set(&self.token).is_ok();
+        self.stored
+    }
+
+    /// Reads the token when it is needed, as the system may ask you first.
+    pub fn unlock(&mut self) -> Result<()> {
+        if self.token.is_empty() && self.stored {
+            self.token = crate::secret::get()
+                .map_err(|e| anyhow!("Your Notion token couldn't be read: {e:#}"))?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the connection, the stored token too.
+    pub fn disconnect(&mut self) -> Result<()> {
+        if self.stored {
+            crate::secret::remove()?;
+        }
+        *self = Config::default();
+        Ok(())
+    }
+
+    /// Saves the settings. The file may hold the token, so only you can read
+    /// it (0600 on Mac and Linux; on Windows the app's data folder is already
+    /// private to your account).
     pub fn save(&self, root: &Path) -> Result<()> {
         use std::io::Write as _;
+        let mut config = self.clone();
+        if config.stored {
+            config.token.clear();
+        }
         let path = Self::path(root);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -87,12 +133,17 @@ impl Config {
             }
         }
         let mut file = options.open(&path)?;
-        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.write_all(&serde_json::to_vec_pretty(&config)?)?;
         Ok(())
     }
 
     pub fn ready(&self) -> bool {
-        !self.token.trim().is_empty() && self.parent.is_some()
+        self.connected() && self.parent.is_some()
+    }
+
+    /// Whether there is a token, read yet or not.
+    pub fn connected(&self) -> bool {
+        self.stored || !self.token.trim().is_empty()
     }
 }
 
@@ -256,6 +307,15 @@ fn block(kind: &str, rich: Vec<Value>, color: &str) -> Value {
     })
 }
 
+/// A note's link, on a line of its own.
+fn link_line(l: &crate::model::Link) -> Value {
+    let mut rich = plain_text(l.label(), "default", false, false);
+    for part in &mut rich {
+        part["text"]["link"] = json!({ "url": l.url });
+    }
+    block("bulleted_list_item", rich, "default")
+}
+
 /// A small grey line, e.g. "Page 3".
 fn caption(text: &str) -> Value {
     block(
@@ -361,6 +421,7 @@ pub fn page_items(state: &DocState, image_dir: &Path, sent_on: &str) -> Vec<Item
                 });
             }
             items.extend(note_blocks(&e.note).into_iter().map(Item::Block));
+            items.extend(e.links.iter().map(|l| Item::Block(link_line(l))));
             items.push(Item::Block(
                 json!({"object": "block", "type": "divider", "divider": {}}),
             ));
@@ -440,28 +501,37 @@ pub struct Api {
     base: String,
 }
 
+/// For requests over HTTPS, each given up after `timeout`.
+pub fn https_agent(timeout: Duration) -> ureq::Agent {
+    // ring's provider is marked deprecated only for lacking post-quantum
+    // key exchange; it is fine here and needs no cmake/nasm on Windows.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(provider)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
+        .into()
+}
+
 impl Api {
     pub fn new(token: &str) -> Api {
-        // ring's provider is marked deprecated only for lacking post-quantum
-        // key exchange; it is fine here and needs no cmake/nasm on Windows.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(provider)
-            .build();
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(90)))
-            .build()
-            .into();
+        let agent = https_agent(Duration::from_secs(90));
         Api {
             agent,
             token: token.trim().to_string(),
-            // Lets tests talk to a stand-in server.
+            // Tests talk to a stand-in server; the app itself never sends
+            // the token anywhere else.
+            #[cfg(test)]
             base: std::env::var("MARKITPDF_NOTION_API")
                 .unwrap_or_else(|_| "https://api.notion.com".into()),
+            #[cfg(not(test))]
+            base: "https://api.notion.com".into(),
         }
     }
 

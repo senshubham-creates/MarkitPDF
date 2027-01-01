@@ -27,6 +27,8 @@ pub enum Event {
     Open(PathBuf),
     /// A background picture was picked (our copy).
     Background(PathBuf),
+    /// A picture was picked for the chosen note (our copy).
+    NotePicture(PathBuf),
     /// A file was saved, under this name.
     Saved(String),
     Failed(String),
@@ -363,6 +365,7 @@ fn on_event(name: &str, text: String) {
         with(|s| match name {
             "open" => s.events.push(Event::Open(text.into())),
             "background" => s.events.push(Event::Background(text.into())),
+            "notePicture" => s.events.push(Event::NotePicture(text.into())),
             "saved" => s.events.push(Event::Saved(text)),
             "failed" => s.events.push(Event::Failed(text)),
             "back" => s.events.push(Event::Back),

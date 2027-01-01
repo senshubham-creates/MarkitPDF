@@ -1,9 +1,11 @@
 # Downloads the draw.io diagram editor (Apache-2.0, https://github.com/jgraph/drawio)
 # into desktop\drawio\. MarkitPDF runs it offline from there for the "Diagram"
 # button on notes. Needs git.
-# Usage (PowerShell, from the desktop folder): .\scripts\fetch-drawio.ps1 [-Tag v33.0.3]
-param([string]$Tag = $(if ($env:DRAWIO_TAG) { $env:DRAWIO_TAG } else { "v33.0.3" }))
+# Usage (PowerShell, from the desktop folder): .\scripts\fetch-drawio.ps1
 $ErrorActionPreference = "Stop"
+$Tag = "v33.0.3"
+# What that version is: a tag can be moved, a commit can't change.
+$Commit = "a8eacfb7a481caaafceef5ab7dd7453d12bb1c50"
 Set-Location (Join-Path $PSScriptRoot "..")
 
 $Tmp = Join-Path $env:TEMP "markitpdf-drawio-$([guid]::NewGuid())"
@@ -11,6 +13,7 @@ Write-Host "Downloading draw.io $Tag"
 git -c advice.detachedHead=false clone --quiet --depth 1 --branch $Tag https://github.com/jgraph/drawio $Tmp
 if ($LASTEXITCODE -ne 0) { throw "git clone failed" }
 try {
+    if ((git -C $Tmp rev-parse HEAD) -ne $Commit) { throw "draw.io $Tag isn't the expected commit" }
     $Web = Join-Path $Tmp "src\main\webapp"
     # Left out: the server side, the unminified sources (only used with dev=1),
     # the cloud-storage pages, the offline web-app worker and source maps.

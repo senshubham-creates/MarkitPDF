@@ -19,9 +19,8 @@ fn colour(c: [u8; 3]) -> PdfColor {
     PdfColor::new(c[0], c[1], c[2], 255)
 }
 
-/// PDF rectangle (bottom-left origin) for a rectangle measured from the
-/// page's top-left corner.
-fn pdf_rect(r: &PageRect, page_h: f32) -> PdfRect {
+/// A rectangle measured from the bottom-left corner of a page `page_h` tall.
+fn from_below(r: &PageRect, page_h: f32) -> PdfRect {
     PdfRect::new_from_values(page_h - (r.y + r.h), r.x, page_h - r.y, r.x + r.w)
 }
 
@@ -48,6 +47,15 @@ fn e(err: PdfiumError) -> anyhow::Error {
 
 /// Returns the bytes of `original` with all of `state`'s marks added.
 pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
+    if crate::apart::is_on() {
+        crate::apart::with_marks(original, state)
+    } else {
+        with_marks_here(original, state)
+    }
+}
+
+/// The same, in this program.
+pub(crate) fn with_marks_here(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
     let pdfium = crate::pdf::pdfium()?;
     let mut doc = pdfium.load_pdf_from_byte_slice(original, None).map_err(e)?;
     let font = doc.fonts_mut().helvetica();
@@ -65,10 +73,12 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
         }
         let mut page = doc.pages().get(index).map_err(e)?;
         let page_h = page.height().value;
+        let map = crate::pdf::PageMap::of(&page);
 
         // Highlights, underlines and wavy underlines.
         for ex in &state.excerpts {
             let ink = ex.ink();
+            let note = ex.note_and_links();
             for (n, seg) in ex.segments.iter().enumerate().filter(|(_, s)| s.page == i) {
                 let Some(bounds) = union(&seg.rects) else {
                     continue;
@@ -77,11 +87,11 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                 if ex.style == Style::Area {
                     // A screenshot box: a rectangle annotation with the note.
                     let mut sq = annots.create_square_annotation().map_err(e)?;
-                    sq.set_bounds(pdf_rect(&bounds, page_h)).map_err(e)?;
+                    sq.set_bounds(map.inside_rect(&bounds)).map_err(e)?;
                     sq.set_stroke_color(colour(ink.accent_rgb())).map_err(e)?;
                     sq.set_creator("MarkitPDF").map_err(e)?;
-                    if n == 0 && !ex.note.trim().is_empty() {
-                        sq.set_contents(ex.note.trim()).map_err(e)?;
+                    if n == 0 && !note.is_empty() {
+                        sq.set_contents(&note).map_err(e)?;
                     }
                     continue;
                 }
@@ -113,20 +123,21 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                 };
                 for r in &seg.rects {
                     // PDF order: top-left, top-right, bottom-left, bottom-right.
-                    let (l, rr) = (r.x, r.x + r.w);
-                    let (t, b) = (page_h - r.y, page_h - (r.y + r.h));
+                    let at = |x: f32, y: f32| map.inside([x, y]);
+                    let (tl, tr) = (at(r.x, r.y), at(r.x + r.w, r.y));
+                    let (bl, br) = (at(r.x, r.y + r.h), at(r.x + r.w, r.y + r.h));
                     points
                         .create_attachment_point_at_end(PdfQuadPoints::new_from_values(
-                            l, t, rr, t, l, b, rr, b,
+                            tl[0], tl[1], tr[0], tr[1], bl[0], bl[1], br[0], br[1],
                         ))
                         .map_err(e)?;
                 }
-                annot.set_bounds(pdf_rect(&bounds, page_h)).map_err(e)?;
+                annot.set_bounds(map.inside_rect(&bounds)).map_err(e)?;
                 annot.set_stroke_color(colour(c)).map_err(e)?;
                 annot.set_creator("MarkitPDF").map_err(e)?;
                 // The note goes with the first part of the highlight.
-                if n == 0 && !ex.note.trim().is_empty() {
-                    annot.set_contents(ex.note.trim()).map_err(e)?;
+                if n == 0 && !note.is_empty() {
+                    annot.set_contents(&note).map_err(e)?;
                 }
             }
         }
@@ -137,8 +148,10 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                     if points.is_empty() {
                         continue;
                     }
-                    let to_pdf =
-                        |p: [f32; 2]| (PdfPoints::new(p[0]), PdfPoints::new(page_h - p[1]));
+                    let to_pdf = |p: [f32; 2]| {
+                        let [x, y] = map.inside(p);
+                        (PdfPoints::new(x), PdfPoints::new(y))
+                    };
                     let (x0, y0) = to_pdf(points[0]);
                     let mut path = PdfPagePathObject::new(
                         &doc,
@@ -174,7 +187,7 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                             + 2.0 * pad,
                     };
                     let mut annot = page.annotations_mut().create_ink_annotation().map_err(e)?;
-                    annot.set_bounds(pdf_rect(&bounds, page_h)).map_err(e)?;
+                    annot.set_bounds(map.inside_rect(&bounds)).map_err(e)?;
                     annot.set_stroke_color(colour(mark.colour)).map_err(e)?;
                     annot.set_creator("MarkitPDF").map_err(e)?;
                     annot.objects_mut().add_path_object(path).map_err(e)?;
@@ -190,7 +203,7 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                         w: crate::model::STICKY_SIZE,
                         h: crate::model::STICKY_SIZE,
                     };
-                    annot.set_bounds(pdf_rect(&r, page_h)).map_err(e)?;
+                    annot.set_bounds(map.inside_rect(&r)).map_err(e)?;
                     annot.set_stroke_color(colour(mark.colour)).map_err(e)?;
                     annot.set_creator("MarkitPDF").map_err(e)?;
                 }
@@ -209,14 +222,15 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                             w: rect.w + 6.0,
                             h: rect.h + 6.0,
                         };
-                        let obj = PdfPagePathObject::new_rect(
+                        let mut obj = PdfPagePathObject::new_rect(
                             &doc,
-                            pdf_rect(&bx, page_h),
+                            from_below(&bx, page_h),
                             border.then(|| colour(mark.colour)),
                             border.then(|| PdfPoints::new(1.0)),
                             fill.map(|[r, g, b, a]| PdfColor::new(r, g, b, a)),
                         )
                         .map_err(e)?;
+                        obj.apply_matrix(map.upright()).map_err(e)?;
                         page.objects_mut().add_path_object(obj).map_err(e)?;
                     }
                     // PDF text can't carry the formatting; the words go in plain.
@@ -239,6 +253,7 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                         obj.set_fill_color(colour(mark.colour)).map_err(e)?;
                         obj.translate(PdfPoints::new(rect.x), PdfPoints::new(page_h - baseline))
                             .map_err(e)?;
+                        obj.apply_matrix(map.upright()).map_err(e)?;
                         page.objects_mut().add_text_object(obj).map_err(e)?;
                     }
                 }
@@ -259,6 +274,7 @@ pub fn with_marks(original: &[u8], state: &DocState) -> Result<Vec<u8>> {
                             PdfPoints::new(page_h - (rect.y + rect.h)),
                         )
                         .map_err(e)?;
+                        obj.apply_matrix(map.upright()).map_err(e)?;
                         page.objects_mut().add_image_object(obj).map_err(e)?;
                     }
                 }

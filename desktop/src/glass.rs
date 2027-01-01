@@ -28,15 +28,18 @@ pub enum ThemeName {
     /// Ink and paper: cobalt pen ink on cream paper (always light), and a
     /// tool wheel made of ink-dot blots.
     Ink,
+    /// A black, matte interface (always dark) round white pages.
+    Matte,
 }
 
 impl ThemeName {
-    pub const ALL: [ThemeName; 5] = [
+    pub const ALL: [ThemeName; 6] = [
         ThemeName::Glass,
         ThemeName::Frosted,
         ThemeName::Classic,
         ThemeName::Shonen,
         ThemeName::Ink,
+        ThemeName::Matte,
     ];
 
     pub fn label(self) -> &'static str {
@@ -46,6 +49,7 @@ impl ThemeName {
             ThemeName::Classic => "Classic",
             ThemeName::Shonen => "Shōnen Burst",
             ThemeName::Ink => "Ink and paper",
+            ThemeName::Matte => "Matte black",
         }
     }
 
@@ -56,6 +60,202 @@ impl ThemeName {
     fn from_index(i: u8) -> Self {
         Self::ALL.get(i as usize).copied().unwrap_or_default()
     }
+}
+
+/// The colours behind Glass and Frosted glass in light mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tint {
+    #[default]
+    WhiteRed,
+    Rose,
+    Sunrise,
+    Ice,
+    Pearl,
+    /// The first one: blue, lilac, mint and peach.
+    Mixed,
+}
+
+/// A wash of colour: top and bottom, soft blobs on it (place and radius as
+/// fractions of the window, colour), the edge of panes, and the fill of the
+/// bar over selected text.
+struct Wash {
+    top: [u8; 3],
+    bottom: [u8; 3],
+    blobs: [([f32; 2], f32, [u8; 3]); 5],
+    rim: [u8; 4],
+    bar: [u8; 3],
+}
+
+impl Tint {
+    pub const ALL: [Tint; 6] = [
+        Tint::WhiteRed,
+        Tint::Rose,
+        Tint::Sunrise,
+        Tint::Ice,
+        Tint::Pearl,
+        Tint::Mixed,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tint::WhiteRed => "White and red",
+            Tint::Rose => "Rose",
+            Tint::Sunrise => "Sunrise",
+            Tint::Ice => "Ice blue",
+            Tint::Pearl => "Pearl",
+            Tint::Mixed => "Mixed",
+        }
+    }
+
+    fn wash(self) -> Wash {
+        match self {
+            Tint::WhiteRed => Wash {
+                top: [255, 255, 255],
+                bottom: [255, 241, 240],
+                blobs: [
+                    ([0.02, 0.90], 0.60, [255, 92, 98]),
+                    ([0.97, 0.06], 0.50, [255, 128, 128]),
+                    ([0.55, 0.50], 0.50, [255, 255, 255]),
+                    ([0.10, 0.10], 0.40, [255, 232, 230]),
+                    ([0.98, 0.85], 0.35, [255, 196, 192]),
+                ],
+                rim: [0xf0, 0xb4, 0xb4, 255],
+                bar: [0xff, 0xf0, 0xef],
+            },
+            Tint::Rose => Wash {
+                top: [255, 246, 248],
+                bottom: [253, 234, 241],
+                blobs: [
+                    ([0.05, 0.10], 0.55, [255, 176, 196]),
+                    ([0.90, 0.08], 0.50, [255, 214, 224]),
+                    ([0.55, 0.90], 0.60, [248, 170, 200]),
+                    ([0.02, 0.85], 0.45, [255, 206, 206]),
+                    ([0.95, 0.72], 0.45, [240, 186, 216]),
+                ],
+                rim: [0xec, 0xb5, 0xc8, 255],
+                bar: [0xff, 0xf0, 0xf5],
+            },
+            Tint::Sunrise => Wash {
+                top: [255, 250, 243],
+                bottom: [255, 240, 234],
+                blobs: [
+                    ([0.08, 0.10], 0.55, [255, 214, 160]),
+                    ([0.90, 0.06], 0.50, [255, 190, 170]),
+                    ([0.55, 0.92], 0.60, [255, 150, 140]),
+                    ([0.02, 0.85], 0.45, [255, 122, 120]),
+                    ([0.95, 0.70], 0.45, [255, 206, 170]),
+                ],
+                rim: [0xf0, 0xbd, 0xa6, 255],
+                bar: [0xff, 0xf3, 0xea],
+            },
+            Tint::Ice => Wash {
+                top: [250, 253, 255],
+                bottom: [234, 243, 255],
+                blobs: [
+                    ([0.08, 0.10], 0.55, [150, 196, 255]),
+                    ([0.90, 0.08], 0.50, [206, 228, 255]),
+                    ([0.55, 0.90], 0.60, [168, 210, 255]),
+                    ([0.02, 0.85], 0.45, [190, 216, 255]),
+                    ([0.95, 0.70], 0.45, [140, 188, 255]),
+                ],
+                rim: [0xaa, 0xc8, 0xee, 255],
+                bar: [0xef, 0xf6, 0xff],
+            },
+            Tint::Pearl => Wash {
+                top: [251, 251, 252],
+                bottom: [240, 239, 241],
+                blobs: [
+                    ([0.08, 0.10], 0.55, [222, 226, 234]),
+                    ([0.90, 0.08], 0.50, [246, 226, 226]),
+                    ([0.55, 0.90], 0.60, [214, 216, 224]),
+                    ([0.02, 0.85], 0.45, [238, 218, 216]),
+                    ([0.95, 0.70], 0.45, [226, 228, 236]),
+                ],
+                rim: [0xc9, 0xca, 0xd2, 255],
+                bar: [0xf6, 0xf5, 0xf7],
+            },
+            Tint::Mixed => Wash {
+                top: [232, 238, 250],
+                bottom: [244, 236, 246],
+                blobs: [
+                    ([0.10, 0.12], 0.55, [140, 180, 255]),
+                    ([0.88, 0.08], 0.50, [205, 170, 255]),
+                    ([0.55, 0.90], 0.60, [150, 225, 215]),
+                    ([0.02, 0.85], 0.45, [255, 195, 170]),
+                    ([0.95, 0.70], 0.45, [170, 200, 255]),
+                ],
+                rim: [255, 255, 255, 235],
+                bar: [0xfa, 0xfa, 0xfd],
+            },
+        }
+    }
+
+    /// A small picture of it, to choose by.
+    pub fn swatch(self, painter: &Painter, rect: Rect) {
+        let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        paint_wash(&p, rect, &self.wash(), 120);
+    }
+}
+
+static TINT: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_tint(tint: Tint) {
+    TINT.store(tint as u8, Ordering::Relaxed);
+}
+
+fn tint() -> Tint {
+    let i = TINT.load(Ordering::Relaxed) as usize;
+    Tint::ALL.get(i).copied().unwrap_or_default()
+}
+
+/// Whether the theme in use shows the chosen [`Tint`].
+pub fn tinted(theme: ThemeName, dark: bool) -> bool {
+    !dark && matches!(theme, ThemeName::Glass | ThemeName::Frosted)
+}
+
+/// The fill and edge of the bar over selected text.
+pub fn bar_colours(dark: bool) -> (Color32, Stroke) {
+    let (theme, _) = current();
+    if tinted(theme, dark) {
+        let w = tint().wash();
+        let [r, g, b] = w.bar;
+        // White edges don't show against a white page.
+        let edge = if tint() == Tint::Mixed {
+            Color32::from_rgb(0xcf, 0xd4, 0xe6)
+        } else {
+            rim(dark).color
+        };
+        return (Color32::from_rgb(r, g, b), Stroke::new(1.0, edge));
+    }
+    let look = look_for(theme, dark);
+    let fill = match (theme, dark) {
+        (ThemeName::Ink, _) => SHEET,
+        (ThemeName::Matte, _) => MATTE_CARD,
+        (ThemeName::Shonen, false) | (ThemeName::Classic, false) => Color32::WHITE,
+        (ThemeName::Shonen, true) => Color32::from_rgb(42, 34, 36),
+        _ => Color32::from_rgb(0x2b, 0x2e, 0x3a),
+    };
+    (fill, look.rim)
+}
+
+pub fn bar_frame(dark: bool, round: u8) -> egui::Frame {
+    let (fill, edge) = bar_colours(dark);
+    let shadow = match current().0 {
+        ThemeName::Ink => Shadow::NONE,
+        ThemeName::Shonen => hard_shadow(4, 4),
+        _ => Shadow {
+            offset: [0, 5],
+            blur: 20,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 120 } else { 45 }),
+        },
+    };
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(edge)
+        .shadow(shadow)
+        .corner_radius(CornerRadius::same(if comic() { 5 } else { round }))
+        .inner_margin(Margin::symmetric(7, 5))
 }
 
 /// The theme and light/dark mode in use this frame (the wheel reads it).
@@ -100,6 +300,11 @@ pub const PEN: Color32 = Color32::from_rgb(0x27, 0x43, 0xa8);
 pub const PEN2: Color32 = Color32::from_rgb(0x1b, 0x25, 0x50);
 pub const PAPER: Color32 = Color32::from_rgb(0xf9, 0xf2, 0xe3);
 pub const SHEET: Color32 = Color32::from_rgb(0xfd, 0xf8, 0xec);
+
+/// Matte black: panels, cards on them, and their edges.
+const MATTE: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0c);
+const MATTE_CARD: Color32 = Color32::from_rgb(0x15, 0x15, 0x14);
+const MATTE_LINE: Color32 = Color32::from_rgb(0x2e, 0x2d, 0x2b);
 
 /// Comic ink, red and yellow.
 pub const INK: Color32 = Color32::from_rgb(17, 17, 17);
@@ -165,6 +370,17 @@ pub fn look_for(theme: ThemeName, dark: bool) -> Look {
             inner: rgba(255, 252, 243, 235),
             inner_raised: Color32::from_rgb(0xff, 0xfd, 0xf6),
             rim: Stroke::new(1.5, PEN),
+            shadow: Shadow::NONE,
+            sheen: 0,
+        },
+        // True black, flat panels a shade up from it, no gloss or shadow.
+        (ThemeName::Matte, _) => Look {
+            dark: true,
+            backdrop: false,
+            fill: MATTE,
+            inner: MATTE_CARD,
+            inner_raised: Color32::from_rgb(0x1f, 0x1f, 0x1e),
+            rim: Stroke::new(1.0, MATTE_LINE),
             shadow: Shadow::NONE,
             sheen: 0,
         },
@@ -295,6 +511,21 @@ pub fn wheel() -> WheelColours {
     };
     match (t, dark) {
         (ThemeName::Classic, _) => solid,
+        (ThemeName::Matte, _) => WheelColours {
+            ring: MATTE_CARD,
+            layer: MATTE_CARD,
+            inner: Color32::from_rgb(0x1f, 0x1f, 0x1e),
+            band: Color32::BLACK,
+            line: MATTE_LINE,
+            ink: Color32::from_rgb(0xee, 0xec, 0xe7),
+            muted: Color32::from_rgb(0xb5, 0xb2, 0xab),
+            disabled: Color32::from_rgb(0x6d, 0x6b, 0x67),
+            hover: Color32::from_rgb(0x2c, 0x2c, 0x2a),
+            active_bg: accent(true),
+            rim: Color32::from_rgb(0x45, 0x43, 0x40),
+            shadow: 0,
+            ..solid
+        },
         // The blots are drawn by the wheel itself; these are the paper and
         // pen lines round them.
         (ThemeName::Ink, _) => WheelColours {
@@ -394,11 +625,23 @@ pub fn inner_fill(dark: bool, raised: bool) -> Color32 {
 }
 
 pub fn rim(dark: bool) -> Stroke {
-    look_for(current().0, dark).rim
+    let rim = look_for(current().0, dark).rim;
+    if !tinted(current().0, dark) {
+        return rim;
+    }
+    let [r, g, b, a] = tint().wash().rim;
+    Stroke::new(rim.width, rgba(r, g, b, a))
 }
 
 pub fn shadow(dark: bool) -> Shadow {
-    look_for(current().0, dark).shadow
+    let mut shadow = look_for(current().0, dark).shadow;
+    if tinted(current().0, dark) && tint() != Tint::Mixed {
+        // In the glass's own colour: panes are see-through, and a grey
+        // shadow behind them would make them muddy.
+        let [r, g, b, _] = tint().wash().rim;
+        shadow.color = rgba(r, g, b, 50);
+    }
+    shadow
 }
 
 pub const RADIUS: u8 = 18;
@@ -439,7 +682,23 @@ pub fn title(text: &str, size: f32) -> egui::RichText {
             .family(egui::FontFamily::Name("ink-serif-medium".into()))
             .size(size * 1.25)
     } else {
-        egui::RichText::new(text).strong().size(size)
+        egui::RichText::new(text).strong().font(semibold(size))
+    }
+}
+
+/// The app's heavier lettering, for headings and names.
+pub fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(crate::rich::SEMIBOLD.into()))
+}
+
+/// The name on a banner: the largest text in a panel.
+pub fn heading(text: &str) -> egui::RichText {
+    if ink() || current().0 == ThemeName::Matte {
+        egui::RichText::new(text)
+            .family(egui::FontFamily::Name("ink-serif-medium".into()))
+            .size(23.0)
+    } else {
+        title(text, 19.0)
     }
 }
 /// Space between a floating panel and the window edge.
@@ -460,6 +719,10 @@ pub fn panel_frame(dark: bool, outer: Margin, inner: Margin) -> egui::Frame {
 /// the pane's fill (it is faint enough to sit over text).
 pub fn sheen(painter: &Painter, rect: Rect, radius: f32, dark: bool) {
     let h = (rect.height() * 0.35).min(70.0);
+    if current().0 == ThemeName::Matte {
+        crate::inkhome::matte_grain(painter, rect.shrink(1.0));
+        return;
+    }
     let top = look_for(current().0, dark).sheen;
     if top == 0 {
         return;
@@ -491,52 +754,51 @@ pub fn backdrop(painter: &Painter, rect: Rect, dark: bool) {
         sunburst(painter, rect, dark);
         return;
     }
+    if current().0 == ThemeName::Matte {
+        painter.rect_filled(rect, 0.0, Color32::BLACK);
+        return;
+    }
     if !look_for(current().0, dark).backdrop {
         painter.rect_filled(rect, 0.0, Color32::from_gray(if dark { 40 } else { 228 }));
         return;
     }
-    let (top, bottom) = if dark {
-        (Color32::from_rgb(16, 19, 30), Color32::from_rgb(24, 20, 40))
-    } else {
-        (
-            Color32::from_rgb(232, 238, 250),
-            Color32::from_rgb(244, 236, 246),
-        )
-    };
-    let mut mesh = Mesh::default();
-    for (p, c) in [
-        (rect.left_top(), top),
-        (rect.right_top(), top),
-        (rect.left_bottom(), bottom),
-        (rect.right_bottom(), bottom),
-    ] {
-        mesh.colored_vertex(p, c);
+    if !dark {
+        paint_wash(painter, rect, &tint().wash(), 120);
+        return;
     }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 2, 3);
-    painter.add(Shape::mesh(mesh));
-
-    // Soft blobs of colour, placed by fractions of the window.
-    let blobs: [([f32; 2], f32, [u8; 3]); 5] = if dark {
-        [
+    let night = Wash {
+        top: [16, 19, 30],
+        bottom: [24, 20, 40],
+        blobs: [
             ([0.12, 0.15], 0.55, [40, 90, 210]),
             ([0.85, 0.10], 0.50, [130, 60, 190]),
             ([0.55, 0.85], 0.60, [20, 120, 150]),
             ([0.05, 0.90], 0.45, [170, 50, 120]),
             ([0.95, 0.75], 0.40, [60, 70, 200]),
-        ]
-    } else {
-        [
-            ([0.10, 0.12], 0.55, [140, 180, 255]),
-            ([0.88, 0.08], 0.50, [205, 170, 255]),
-            ([0.55, 0.90], 0.60, [150, 225, 215]),
-            ([0.02, 0.85], 0.45, [255, 195, 170]),
-            ([0.95, 0.70], 0.45, [170, 200, 255]),
-        ]
+        ],
+        rim: [0; 4],
+        bar: [0; 3],
     };
-    let alpha = if dark { 95 } else { 120 };
+    paint_wash(painter, rect, &night, 95);
+}
+
+fn paint_wash(painter: &Painter, rect: Rect, w: &Wash, alpha: u8) {
+    let solid = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+    let mut mesh = Mesh::default();
+    for (p, c) in [
+        (rect.left_top(), w.top),
+        (rect.right_top(), w.top),
+        (rect.left_bottom(), w.bottom),
+        (rect.right_bottom(), w.bottom),
+    ] {
+        mesh.colored_vertex(p, solid(c));
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    painter.add(Shape::mesh(mesh));
+    // Soft blobs of colour, placed by fractions of the window.
     let size = rect.size().max_elem();
-    for ([fx, fy], fr, [r, g, b]) in blobs {
+    for ([fx, fy], fr, [r, g, b]) in w.blobs {
         let c = rect.min + Vec2::new(fx * rect.width(), fy * rect.height());
         radial(painter, c, fr * size, rgba(r, g, b, alpha));
     }
@@ -643,7 +905,8 @@ pub fn install(ctx: &egui::Context, name: ThemeName) {
     let (_, dark_now) = current();
     set_current(name, dark_now);
     for theme in [Theme::Dark, Theme::Light] {
-        let dark = theme == Theme::Dark;
+        // (Matte black is dark in both modes.)
+        let dark = theme == Theme::Dark || name == ThemeName::Matte;
         ctx.style_mut_of(theme, |s| {
             *s = egui::Style {
                 visuals: if dark {
@@ -761,8 +1024,35 @@ pub fn install(ctx: &egui::Context, name: ThemeName) {
             s.spacing.menu_margin = Margin::same(8);
             s.spacing.window_margin = Margin::same(12);
             s.spacing.combo_height = 420.0;
+            if name == ThemeName::Matte {
+                matte_visuals(&mut s.visuals);
+            }
         });
     }
+}
+
+/// Matte black: flat greys in place of see-through white.
+fn matte_visuals(v: &mut egui::Visuals) {
+    let grey = Color32::from_gray;
+    v.window_fill = MATTE_CARD;
+    v.window_stroke = Stroke::new(1.0, Color32::from_rgb(0x3a, 0x39, 0x36));
+    v.window_shadow = Shadow::NONE;
+    v.popup_shadow = Shadow::NONE;
+    v.extreme_bg_color = grey(0x06);
+    v.faint_bg_color = MATTE_CARD;
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke.color = MATTE_LINE;
+    w.noninteractive.fg_stroke.color = Color32::from_rgb(0xb9, 0xb6, 0xb0);
+    w.inactive.weak_bg_fill = Color32::from_rgb(0x1f, 0x1f, 0x1e);
+    w.inactive.bg_fill = w.inactive.weak_bg_fill;
+    w.inactive.bg_stroke.color = Color32::from_rgb(0x3e, 0x3d, 0x3a);
+    w.inactive.fg_stroke.color = Color32::from_rgb(0xd2, 0xcf, 0xc9);
+    w.hovered.weak_bg_fill = Color32::from_rgb(0x2c, 0x2c, 0x2a);
+    w.hovered.bg_fill = w.hovered.weak_bg_fill;
+    w.hovered.fg_stroke.color = Color32::from_rgb(0xf3, 0xf1, 0xec);
+    w.active.fg_stroke.color = Color32::from_rgb(0xf3, 0xf1, 0xec);
+    w.open.weak_bg_fill = w.hovered.weak_bg_fill;
+    w.open.bg_fill = w.hovered.weak_bg_fill;
 }
 
 /// Widgets in Ink and paper: cream boxes with pen outlines, cobalt when

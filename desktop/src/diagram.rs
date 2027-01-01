@@ -35,6 +35,35 @@ pub fn view_id() -> eframe::egui::Id {
 /// The URL scheme the draw.io files are served under.
 const SCHEME: &str = "drawio";
 
+/// What the page may load: its own files and pictures made in it. A diagram
+/// can't fetch anything from the internet, nor send anything there. (draw.io
+/// needs inline and evaluated scripts.)
+#[cfg(not(target_os = "android"))]
+const POLICY: &str = "default-src 'self' drawio: http://drawio.localhost \
+    'unsafe-inline' 'unsafe-eval' data: blob:; object-src 'none'; form-action 'none'";
+
+/// Whether `url` is one of the draw.io files the app serves.
+#[cfg(not(target_os = "android"))]
+fn is_ours(url: &str) -> bool {
+    [
+        format!("{SCHEME}://localhost"),
+        format!("http://{SCHEME}.localhost"),
+    ]
+    .iter()
+    .filter_map(|base| url.strip_prefix(base.as_str()))
+    // (The name ends here: not "drawio.localhost.example.com".)
+    .any(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+}
+
+/// Whether the panel may go to `url`.
+#[cfg(not(target_os = "android"))]
+fn stays_inside(url: &str) -> bool {
+    is_ours(url)
+        || ["about:", "data:", "blob:"]
+            .iter()
+            .any(|s| url.starts_with(s))
+}
+
 /// Where the draw.io files are, if they are anywhere.
 pub fn drawio_dir() -> Option<PathBuf> {
     candidate_dirs()
@@ -229,7 +258,7 @@ pub fn mime_for(path: &Path) -> &'static str {
 fn respond(root: &Path, path: &str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
     use std::borrow::Cow;
     let found = resolve(root, path).and_then(|f| std::fs::read(&f).ok().map(|b| (f, b)));
-    let builder = wry::http::Response::builder().header("Access-Control-Allow-Origin", "*");
+    let builder = wry::http::Response::builder().header("Content-Security-Policy", POLICY);
     let res = match found {
         Some((file, bytes)) => builder
             .status(200)
@@ -298,17 +327,14 @@ impl Editor {
                 std::thread::spawn(move || responder.respond(respond(&root, &path)));
             })
             .with_ipc_handler(move |req| {
+                if !is_ours(&req.uri().to_string()) {
+                    return;
+                }
                 let _ = tx.send(req.into_body());
                 repaint.request_repaint();
             })
             // Links (Help, the draw.io site) don't take over the panel.
-            .with_navigation_handler(|url| {
-                url.starts_with(&format!("{SCHEME}:"))
-                    || url.starts_with(&format!("http://{SCHEME}.localhost"))
-                    || url.starts_with("about:")
-                    || url.starts_with("data:")
-                    || url.starts_with("blob:")
-            })
+            .with_navigation_handler(|url| stays_inside(&url))
             .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
             .with_background_color(bg)
             .with_visible(false)
@@ -516,6 +542,23 @@ mod tests {
         let res = respond(root, "/index.html");
         assert_eq!(res.status(), 200);
         assert_eq!(respond(root, "/nope").status(), 404);
+    }
+
+    #[test]
+    fn the_panel_stays_on_drawio() {
+        assert!(stays_inside(&editor_url(true)) && stays_inside("about:blank"));
+        assert!(stays_inside("http://drawio.localhost/index.html"));
+        for bad in [
+            "http://drawio.localhost.example.com/",
+            "http://drawio.localhost:80@example.com/",
+            "drawio://localhost.example.com/",
+            "drawio:x",
+            "https://example.com/",
+        ] {
+            assert!(!stays_inside(bad), "{bad}");
+        }
+        // A page inside a data: address gets no say in the note.
+        assert!(!is_ours("data:text/html,x"));
     }
 
     #[test]
