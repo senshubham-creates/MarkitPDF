@@ -286,7 +286,7 @@ pub struct Store {
     root: PathBuf,
 }
 
-const MAX_RECENT: usize = 12;
+pub(crate) const MAX_RECENT: usize = 12;
 
 impl Store {
     /// Store in the platform's app-data folder.

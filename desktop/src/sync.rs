@@ -141,7 +141,12 @@ pub fn run(store: &Store, folder: &Path, known: &[RecentDoc], copy_pdfs: bool) -
         if let (true, None, Some(r)) = (copy_pdfs, &file.pdf, known_doc) {
             file.pdf = copy_pdf(r, &pdf_dir)?;
         }
-        if let (None, Some(name)) = (known_doc, &file.pdf) {
+        // (There is only room for so many. Each is read whole, to see that it
+        // is the PDF it is said to be.)
+        let room = known.len() + pdfs.len() < crate::store::MAX_RECENT;
+        if let (None, Some(name), true) = (known_doc, &file.pdf, room)
+            && fs::read(pdf_dir.join(name)).is_ok_and(|b| crate::store::doc_id_for(&b) == id)
+        {
             pdfs.push(RecentDoc {
                 doc_id: id.clone(),
                 title: file.title.clone(),
@@ -292,9 +297,15 @@ fn usual(key: &str, value: &Value) -> Option<Value> {
     }
     let (kind, id) = key.split_once(':')?;
     match kind {
-        "x" => same::<Excerpt>(value, |x| {
-            x.id == id && x.pictures().all(|p| is_plain_name(p, "png"))
-        }),
+        "x" => {
+            let mut x: Excerpt = serde_json::from_value(value.clone()).ok()?;
+            if x.id != id || !x.pictures().all(|p| is_plain_name(p, "png")) {
+                return None;
+            }
+            // Only web pages, as when a link is typed.
+            x.links.retain(|l| crate::web::is_web(&l.url));
+            serde_json::to_value(&x).ok()
+        }
         "m" => same::<Mark>(value, |m| m.id == id),
         "b" => same::<Bookmark>(value, |b| b.id == id),
         "o" => same::<[Option<String>; 1]>(value, |_| true),
@@ -807,6 +818,49 @@ mod tests {
                 all.extend(names(&p).iter().map(|n| p.join(n)));
             }
         }
+    }
+
+    #[test]
+    fn what_others_put_in_the_folder_is_checked() {
+        let cloud = tempfile::tempdir().unwrap();
+        let (a, b) = (Computer::new(), Computer::new());
+        a.change(|s| {
+            let id = note(s, "one");
+            let link = |url: &str| model::Link {
+                url: url.into(),
+                name: "Paper".into(),
+            };
+            s.find_mut(&id).unwrap().links =
+                vec![link("file://server/share/x.exe"), link("https://a.org/p")];
+        });
+        a.sync(cloud.path());
+        let got = b.sync(cloud.path());
+        let urls: Vec<&str> = got.excerpts[0].links.iter().map(|l| &*l.url).collect();
+        assert_eq!(urls, ["https://a.org/p"]);
+        // It settles: nothing is sent back and forth.
+        assert!(
+            run(&b.store, cloud.path(), &[], false)
+                .unwrap()
+                .updates
+                .is_empty()
+        );
+
+        // Another PDF under this one's name isn't offered.
+        let base = cloud.path().join("MarkitPDF");
+        fs::create_dir_all(base.join("PDFs")).unwrap();
+        fs::write(base.join("PDFs/x.pdf"), b"%PDF-1.4 other").unwrap();
+        let file = NotesFile {
+            title: "x".into(),
+            pdf: Some("x.pdf".into()),
+            ..Default::default()
+        };
+        write_json(&base.join("notes").join(DOC).join("other.json"), &file).unwrap();
+        assert!(
+            run(&b.store, cloud.path(), &[], false)
+                .unwrap()
+                .pdfs
+                .is_empty()
+        );
     }
 
     #[test]
