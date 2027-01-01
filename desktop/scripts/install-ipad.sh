@@ -24,6 +24,12 @@ agent="$HOME/Library/LaunchAgents/$label.plist"
 kept="$HOME/Library/Application Support/MarkitPDF iPad"
 every_days=3
 
+# Xcode's own tools, also where the Mac is still set to the smaller set.
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app ]] \
+    && ! xcode-select -p 2>/dev/null | grep -q '\.app/'; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+
 say() { echo "$*"; }
 tell_user() {
   osascript -e 'on run a' -e 'display notification (item 1 of a) with title "MarkitPDF on your iPad"' -e 'end run' "$1" || true
@@ -60,7 +66,8 @@ for d in json.load(open(sys.argv[1]))["result"]["devices"]:
   rm -f "$out"
 }
 
-# Signs the kept app anew and installs it.
+# Signs the kept app anew and installs it. (Each step that matters says what
+# to do if it fails: `set -e` is off while this is part of an `if`.)
 sign_and_install() {
   local team ipad
   team="$(cat "$kept/team")"
@@ -80,9 +87,10 @@ sign_and_install() {
     -configuration Release -destination generic/platform=iOS -derivedDataPath "$kept/signed" \
     -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
     DEVELOPMENT_TEAM="$team" PRODUCT_BUNDLE_IDENTIFIER="$id" \
-    MARKETING_VERSION="$(cat "$kept/version")" CURRENT_PROJECT_VERSION="$(date +%Y%m%d%H%M)" MARKITPDF_BUILT="$kept/MarkitPDF.app" build
+    MARKETING_VERSION="$(cat "$kept/version")" CURRENT_PROJECT_VERSION="$(date +%Y%m%d%H%M)" MARKITPDF_BUILT="$kept/MarkitPDF.app" build \
+    || return 1
   xcrun devicectl device install app --device "$ipad" \
-    "$kept/signed/Build/Products/Release-iphoneos/MarkitPDF.app"
+    "$kept/signed/Build/Products/Release-iphoneos/MarkitPDF.app" || return 1
   rm -rf "$kept/signed"
   date +%s > "$kept/installed"
 }
