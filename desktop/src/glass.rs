@@ -28,15 +28,18 @@ pub enum ThemeName {
     /// Ink and paper: cobalt pen ink on cream paper (always light), and a
     /// tool wheel made of ink-dot blots.
     Ink,
+    /// A black, matte interface (always dark) round white pages.
+    Matte,
 }
 
 impl ThemeName {
-    pub const ALL: [ThemeName; 5] = [
+    pub const ALL: [ThemeName; 6] = [
         ThemeName::Glass,
         ThemeName::Frosted,
         ThemeName::Classic,
         ThemeName::Shonen,
         ThemeName::Ink,
+        ThemeName::Matte,
     ];
 
     pub fn label(self) -> &'static str {
@@ -46,6 +49,7 @@ impl ThemeName {
             ThemeName::Classic => "Classic",
             ThemeName::Shonen => "Shōnen Burst",
             ThemeName::Ink => "Ink and paper",
+            ThemeName::Matte => "Matte black",
         }
     }
 
@@ -226,6 +230,7 @@ pub fn bar_colours(dark: bool) -> (Color32, Stroke) {
     let look = look_for(theme, dark);
     let fill = match (theme, dark) {
         (ThemeName::Ink, _) => SHEET,
+        (ThemeName::Matte, _) => MATTE_CARD,
         (ThemeName::Shonen, false) | (ThemeName::Classic, false) => Color32::WHITE,
         (ThemeName::Shonen, true) => Color32::from_rgb(42, 34, 36),
         _ => Color32::from_rgb(0x2b, 0x2e, 0x3a),
@@ -296,6 +301,11 @@ pub const PEN2: Color32 = Color32::from_rgb(0x1b, 0x25, 0x50);
 pub const PAPER: Color32 = Color32::from_rgb(0xf9, 0xf2, 0xe3);
 pub const SHEET: Color32 = Color32::from_rgb(0xfd, 0xf8, 0xec);
 
+/// Matte black: panels, cards on them, and their edges.
+const MATTE: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0c);
+const MATTE_CARD: Color32 = Color32::from_rgb(0x15, 0x15, 0x14);
+const MATTE_LINE: Color32 = Color32::from_rgb(0x2e, 0x2d, 0x2b);
+
 /// Comic ink, red and yellow.
 pub const INK: Color32 = Color32::from_rgb(17, 17, 17);
 pub const COMIC_RED: Color32 = Color32::from_rgb(226, 32, 32);
@@ -360,6 +370,17 @@ pub fn look_for(theme: ThemeName, dark: bool) -> Look {
             inner: rgba(255, 252, 243, 235),
             inner_raised: Color32::from_rgb(0xff, 0xfd, 0xf6),
             rim: Stroke::new(1.5, PEN),
+            shadow: Shadow::NONE,
+            sheen: 0,
+        },
+        // True black, flat panels a shade up from it, no gloss or shadow.
+        (ThemeName::Matte, _) => Look {
+            dark: true,
+            backdrop: false,
+            fill: MATTE,
+            inner: MATTE_CARD,
+            inner_raised: Color32::from_rgb(0x1f, 0x1f, 0x1e),
+            rim: Stroke::new(1.0, MATTE_LINE),
             shadow: Shadow::NONE,
             sheen: 0,
         },
@@ -490,6 +511,21 @@ pub fn wheel() -> WheelColours {
     };
     match (t, dark) {
         (ThemeName::Classic, _) => solid,
+        (ThemeName::Matte, _) => WheelColours {
+            ring: MATTE_CARD,
+            layer: MATTE_CARD,
+            inner: Color32::from_rgb(0x1f, 0x1f, 0x1e),
+            band: Color32::BLACK,
+            line: MATTE_LINE,
+            ink: Color32::from_rgb(0xee, 0xec, 0xe7),
+            muted: Color32::from_rgb(0xb5, 0xb2, 0xab),
+            disabled: Color32::from_rgb(0x6d, 0x6b, 0x67),
+            hover: Color32::from_rgb(0x2c, 0x2c, 0x2a),
+            active_bg: accent(true),
+            rim: Color32::from_rgb(0x45, 0x43, 0x40),
+            shadow: 0,
+            ..solid
+        },
         // The blots are drawn by the wheel itself; these are the paper and
         // pen lines round them.
         (ThemeName::Ink, _) => WheelColours {
@@ -598,7 +634,14 @@ pub fn rim(dark: bool) -> Stroke {
 }
 
 pub fn shadow(dark: bool) -> Shadow {
-    look_for(current().0, dark).shadow
+    let mut shadow = look_for(current().0, dark).shadow;
+    if tinted(current().0, dark) && tint() != Tint::Mixed {
+        // In the glass's own colour: panes are see-through, and a grey
+        // shadow behind them would make them muddy.
+        let [r, g, b, _] = tint().wash().rim;
+        shadow.color = rgba(r, g, b, 50);
+    }
+    shadow
 }
 
 pub const RADIUS: u8 = 18;
@@ -660,6 +703,10 @@ pub fn panel_frame(dark: bool, outer: Margin, inner: Margin) -> egui::Frame {
 /// the pane's fill (it is faint enough to sit over text).
 pub fn sheen(painter: &Painter, rect: Rect, radius: f32, dark: bool) {
     let h = (rect.height() * 0.35).min(70.0);
+    if current().0 == ThemeName::Matte {
+        crate::inkhome::matte_grain(painter, rect.shrink(1.0));
+        return;
+    }
     let top = look_for(current().0, dark).sheen;
     if top == 0 {
         return;
@@ -689,6 +736,10 @@ pub fn backdrop(painter: &Painter, rect: Rect, dark: bool) {
     }
     if comic() {
         sunburst(painter, rect, dark);
+        return;
+    }
+    if current().0 == ThemeName::Matte {
+        painter.rect_filled(rect, 0.0, Color32::BLACK);
         return;
     }
     if !look_for(current().0, dark).backdrop {
@@ -838,7 +889,8 @@ pub fn install(ctx: &egui::Context, name: ThemeName) {
     let (_, dark_now) = current();
     set_current(name, dark_now);
     for theme in [Theme::Dark, Theme::Light] {
-        let dark = theme == Theme::Dark;
+        // (Matte black is dark in both modes.)
+        let dark = theme == Theme::Dark || name == ThemeName::Matte;
         ctx.style_mut_of(theme, |s| {
             *s = egui::Style {
                 visuals: if dark {
@@ -956,8 +1008,35 @@ pub fn install(ctx: &egui::Context, name: ThemeName) {
             s.spacing.menu_margin = Margin::same(8);
             s.spacing.window_margin = Margin::same(12);
             s.spacing.combo_height = 420.0;
+            if name == ThemeName::Matte {
+                matte_visuals(&mut s.visuals);
+            }
         });
     }
+}
+
+/// Matte black: flat greys in place of see-through white.
+fn matte_visuals(v: &mut egui::Visuals) {
+    let grey = Color32::from_gray;
+    v.window_fill = MATTE_CARD;
+    v.window_stroke = Stroke::new(1.0, Color32::from_rgb(0x3a, 0x39, 0x36));
+    v.window_shadow = Shadow::NONE;
+    v.popup_shadow = Shadow::NONE;
+    v.extreme_bg_color = grey(0x06);
+    v.faint_bg_color = MATTE_CARD;
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke.color = MATTE_LINE;
+    w.noninteractive.fg_stroke.color = Color32::from_rgb(0xb9, 0xb6, 0xb0);
+    w.inactive.weak_bg_fill = Color32::from_rgb(0x1f, 0x1f, 0x1e);
+    w.inactive.bg_fill = w.inactive.weak_bg_fill;
+    w.inactive.bg_stroke.color = Color32::from_rgb(0x3e, 0x3d, 0x3a);
+    w.inactive.fg_stroke.color = Color32::from_rgb(0xd2, 0xcf, 0xc9);
+    w.hovered.weak_bg_fill = Color32::from_rgb(0x2c, 0x2c, 0x2a);
+    w.hovered.bg_fill = w.hovered.weak_bg_fill;
+    w.hovered.fg_stroke.color = Color32::from_rgb(0xf3, 0xf1, 0xec);
+    w.active.fg_stroke.color = Color32::from_rgb(0xf3, 0xf1, 0xec);
+    w.open.weak_bg_fill = w.hovered.weak_bg_fill;
+    w.open.bg_fill = w.hovered.weak_bg_fill;
 }
 
 /// Widgets in Ink and paper: cream boxes with pen outlines, cobalt when

@@ -148,6 +148,7 @@ fn faded(p: &Painter, a: f32) -> Painter {
 struct Textures {
     dot: TextureHandle,
     grain: TextureHandle,
+    matte: TextureHandle,
     logo: Option<TextureHandle>,
 }
 
@@ -190,9 +191,30 @@ fn textures(ctx: &egui::Context) -> &'static Textures {
                 ..egui::TextureOptions::LINEAR
             },
         );
+        // The same in pale grey, for the matte black theme's panels.
+        let matte_px = (0..g * g)
+            .map(|_| {
+                let v = rng.next();
+                let a = (v * v * v * 15.0) as u8;
+                Color32::from_rgba_unmultiplied(215, 212, 205, a)
+            })
+            .collect();
+        let matte = ctx.load_texture(
+            "matte-grain",
+            egui::ColorImage::new([g, g], matte_px),
+            egui::TextureOptions {
+                wrap_mode: egui::TextureWrapMode::Repeat,
+                ..egui::TextureOptions::LINEAR
+            },
+        );
         let logo = icons::rasterize(LOGO, Color32::BLACK, 96)
             .map(|img| ctx.load_texture("ink-logo", img, egui::TextureOptions::LINEAR));
-        Textures { dot, grain, logo }
+        Textures {
+            dot,
+            grain,
+            matte,
+            logo,
+        }
     })
 }
 
@@ -221,6 +243,17 @@ pub fn paper_backdrop(p: &Painter, rect: Rect) {
     let tile = 192.0;
     p.image(
         tex.grain.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, pos2(rect.width() / tile, rect.height() / tile)),
+        Color32::WHITE,
+    );
+}
+
+/// A very fine grain over a panel, so that flat black looks matte.
+pub fn matte_grain(p: &Painter, rect: Rect) {
+    let tile = 192.0;
+    p.image(
+        textures(p.ctx()).matte.id(),
         rect,
         Rect::from_min_max(Pos2::ZERO, pos2(rect.width() / tile, rect.height() / tile)),
         Color32::WHITE,

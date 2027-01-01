@@ -943,7 +943,7 @@ fn flavour() -> (f32, f32, bool) {
         ThemeName::Frosted => (0.85, 0.8, false),
         ThemeName::Classic => (0.6, 1.35, false),
         ThemeName::Shonen => (1.35, 1.1, true),
-        ThemeName::Ink => (1.0, 1.0, false),
+        ThemeName::Ink | ThemeName::Matte => (1.0, 1.0, false),
     }
 }
 

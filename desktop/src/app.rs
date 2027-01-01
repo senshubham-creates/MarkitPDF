@@ -64,6 +64,16 @@ fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// A note's colour for its name and strip: the strong one on light panels,
+/// the light one on dark panels, where the strong one is hard to read.
+fn label_colour(ink: Ink, dark: bool) -> Color32 {
+    rgb(if dark {
+        ink.fill_rgb()
+    } else {
+        ink.accent_rgb()
+    })
+}
+
 /// Highlighter colour. The selected note's highlight is a little deeper,
 /// without changing its hue.
 fn highlight_rgb(ink: Ink, strong: bool) -> [u8; 3] {
@@ -2532,8 +2542,10 @@ impl MarkitApp {
                     }
                 ));
                 ui.separator();
-                ui.weak(self.settings.tool.label());
-                ui.separator();
+                if !self.no_wheel() || !is_text_tool(self.settings.tool) {
+                    ui.weak(self.settings.tool.label());
+                    ui.separator();
+                }
             }
             let saving = self.doc.as_ref().is_some_and(|d| d.dirty_since.is_some());
             match &self.status {
@@ -2829,9 +2841,10 @@ impl MarkitApp {
 
         // On top of everything else, and movable; only once a PDF is open.
         if self.doc.is_some() && !full_screen && self.no_wheel() {
-            self.selection_bar(ui.ctx());
+            // (The menu first: the click that opens it is not one outside it.)
             let at = self.menu_at.unwrap_or_default();
             self.wheel_menu(ui.ctx(), at);
+            self.selection_bar(ui.ctx());
         } else if self.doc.is_some() && !full_screen {
             self.tool_wheel(ui);
         } else {
@@ -4363,10 +4376,10 @@ fn pages_view(
         bottom > view.start - 3000.0 && top < view.end + 3000.0
     });
 
-    if !tools.hide_overlays {
-        if let Some((id, at)) = sticky_editor {
-            sticky_note_editor(&ctx, doc, &id, at);
-        }
+    if !tools.hide_overlays
+        && let Some((id, at)) = sticky_editor
+    {
+        sticky_note_editor(&ctx, doc, &id, at);
     }
     snipped
 }
@@ -4819,7 +4832,7 @@ fn notes_panel(
                     continue;
                 };
                 let ink = ex.ink();
-                let accent = rgb(ink.accent_rgb());
+                let accent = label_colour(ink, ui.visuals().dark_mode);
                 let frame = egui::Frame::NONE
                     .fill(glass::inner_fill(dark, is_active))
                     .corner_radius(CornerRadius::same(glass::card_radius()))
@@ -4852,7 +4865,7 @@ fn notes_panel(
                                         &mut choice,
                                         Some(opt),
                                         RichText::new(opt.short())
-                                            .color(rgb(opt.accent_rgb()))
+                                            .color(label_colour(opt.into(), ui.visuals().dark_mode))
                                             .strong(),
                                     );
                                 }

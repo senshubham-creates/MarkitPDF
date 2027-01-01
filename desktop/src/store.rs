@@ -414,6 +414,22 @@ mod tests {
     use crate::model::{PageRect, Priority, Segment, Style};
 
     #[test]
+    fn the_full_bar_has_every_tool_once() {
+        let all: Vec<BarTool> = BarTool::GROUPS.concat();
+        let once: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!((all.len(), once.len()), (18, 18));
+        assert!(BarTool::FIRST.iter().all(|t| all.contains(t)));
+    }
+
+    #[test]
+    fn old_settings_keep_the_wheel_and_get_the_new_choices() {
+        let s: Settings = serde_json::from_str(r#"{"wheel_style":"IronMan"}"#).unwrap();
+        assert_eq!(s.wheel_style, WheelStyle::IronMan);
+        assert_eq!(s.bar_tools, BarTool::FIRST);
+        assert_eq!(s.tint, crate::glass::Tint::WhiteRed);
+    }
+
+    #[test]
     fn notes_round_trip_per_document() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path()).unwrap();

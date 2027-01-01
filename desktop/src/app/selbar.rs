@@ -25,6 +25,10 @@ pub(super) struct SelBar {
     colours: bool,
     /// Its size last frame, to tell whether it fits above the text.
     size: Vec2,
+    /// How wide the row was; the upper part is as wide.
+    row: f32,
+    /// It was under the text last frame.
+    below: bool,
 }
 
 impl BarTool {
@@ -356,8 +360,11 @@ impl MarkitApp {
         let bar = &mut self.bar;
         // Above the text, or under it where there is no room above.
         let gap = 12.0;
-        let below = top - gap - bar.size.y < view.top()
+        // (It stays put while tools are moved about.)
+        let fits_below = top - gap - bar.size.y < view.top()
             && view.bottom() - bottom > view.top().max(top) - view.top();
+        let below = if bar.editing { bar.below } else { fits_below };
+        bar.below = below;
         let (pivot, pos) = if below {
             (Align2::CENTER_TOP, Pos2::new(x, bottom + gap))
         } else {
@@ -389,8 +396,9 @@ impl MarkitApp {
                     for part in parts {
                         match part {
                             0 => {
-                                glass::bar_frame(dark, 14)
-                                    .show(ui, |ui| upper(ui, &tools, &look, max_w, &mut press));
+                                glass::bar_frame(dark, 14).show(ui, |ui| {
+                                    upper(ui, &tools, &look, (max_w, bar.row), &mut press)
+                                });
                             }
                             1 => {
                                 glass::bar_frame(dark, 12)
@@ -418,6 +426,7 @@ impl MarkitApp {
                     }
                 });
             });
+        bar.row = row_rect.width();
         bar.size = area.response.rect.size();
         // The little point towards the text.
         let edge = if below {
@@ -587,6 +596,7 @@ impl MarkitApp {
             .show(ctx, |ui| {
                 glass::bar_frame(dark, 15).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.set_min_height(B);
                         ui.add_space(6.0);
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
                         let c = icons::colour(1, dark);
@@ -740,7 +750,9 @@ fn paint_icon(p: &egui::Painter, t: BarTool, c: Pos2, size: f32, dark: bool, fad
         return;
     }
     let (svg, colour) = t.icon(dark);
-    icons::paint(p, svg, c, size, colour.gamma_multiply(fade));
+    let mut p = p.clone();
+    p.multiply_opacity(fade);
+    icons::paint(&p, svg, c, size, colour);
 }
 
 /// One tool: an icon, with its name under it in the upper part. While
@@ -950,15 +962,23 @@ fn row(
 }
 
 /// The upper part: every tool that is not in the bar, with its name.
-fn upper(ui: &mut egui::Ui, mine: &[BarTool], look: &Look, max_w: f32, press: &mut Option<Press>) {
+fn upper(
+    ui: &mut egui::Ui,
+    mine: &[BarTool],
+    look: &Look,
+    (max_w, row_w): (f32, f32),
+    press: &mut Option<Press>,
+) {
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let rest: Vec<BarTool> = BarTool::GROUPS
         .iter()
         .flat_map(|g| g.iter().copied())
         .filter(|t| !mine.contains(t))
         .collect();
-    let cols = (((max_w - 16.0) / 72.0).floor() as usize).clamp(3, 6);
-    let width = cols as f32 * 72.0;
+    // As wide as the bar, when that gives the names room.
+    let width = row_w.max(426.0).min(max_w) - 16.0;
+    let cols = ((width / 68.0).floor() as usize).clamp(3, 7);
+    let cell = width / cols as f32;
     ui.set_width(width);
     if rest.is_empty() {
         ui.add_space(8.0);
@@ -968,7 +988,7 @@ fn upper(ui: &mut egui::Ui, mine: &[BarTool], look: &Look, max_w: f32, press: &m
     for line in rest.chunks(cols) {
         ui.horizontal(|ui| {
             for t in line {
-                tool_button(ui, *t, Vec2::new(72.0, 62.0), true, look, press);
+                tool_button(ui, *t, Vec2::new(cell, 62.0), true, look, press);
             }
         });
     }
