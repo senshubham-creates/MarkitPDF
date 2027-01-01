@@ -5,6 +5,7 @@ mod extras;
 mod pages;
 mod selbar;
 mod side;
+mod split;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -426,6 +427,8 @@ pub struct MarkitApp {
     study: Option<extras::Study>,
     /// The page arranger, also shown in place of the pages.
     arrange: Option<pages::Arrange>,
+    /// The other PDF, with two side by side.
+    pane: Option<split::Pane>,
     /// The wheel folds to its dot on the start screen, out of the way; it
     /// opens again with the next PDF if it was open.
     wheel_was_open: bool,
@@ -786,6 +789,7 @@ impl MarkitApp {
             reader: None,
             study: None,
             arrange: None,
+            pane: None,
             wheel_was_open: false,
             wheel_rest: None,
             doc: None,
@@ -830,8 +834,19 @@ impl MarkitApp {
         self.save_now();
         self.home = None;
         match self.try_open(path) {
-            Ok(doc) => {
+            Ok(mut doc) => {
                 self.status = None;
+                // One that is open on the other side is brought to hand.
+                let other = self.pane.as_ref().and_then(|p| p.doc.as_ref());
+                if other.is_some_and(|d| d.doc_id == doc.doc_id) {
+                    self.swap_panes();
+                    if let (Some(d), true) = (&mut self.doc, doc.active.is_some()) {
+                        d.scroll_to_page = doc.scroll_to_page.take();
+                        d.active = doc.active.take();
+                        d.scroll_notes_to_active = true;
+                    }
+                    return;
+                }
                 self.doc = Some(doc);
                 self.fitted = None;
                 // On a phone the open wheel would cover the page.
@@ -2295,7 +2310,8 @@ impl MarkitApp {
         let mut close = false;
         let (mut do_open, mut do_save, mut do_export) = (false, false, false);
         let (mut do_notion, mut do_notion_setup) = (false, false);
-        let (mut do_read, mut do_cards, mut do_arrange) = (false, false, false);
+        let (mut do_read, mut do_cards) = (false, false);
+        let (mut do_arrange, mut do_split) = (false, false);
         let mut settings_changed = false;
         let area = egui::Area::new(Id::unique("wheel-menu"))
             .order(egui::Order::Foreground)
@@ -2343,6 +2359,12 @@ impl MarkitApp {
                             }
                             if ui.button("Arrange pages…").clicked() {
                                 do_arrange = true;
+                            }
+                            let text = "Two PDFs side by side";
+                            if !phone::is_phone()
+                                && ui.selectable_label(self.pane.is_some(), text).clicked()
+                            {
+                                do_split = true;
                             }
                         });
                     });
@@ -2501,7 +2523,7 @@ impl MarkitApp {
         if do_open || do_save || do_export || do_notion || do_notion_setup {
             close = true;
         }
-        if do_read || do_cards || do_arrange {
+        if do_read || do_cards || do_arrange || do_split {
             close = true;
         }
         // A press on the wheel is left to the wheel (its menu button toggles
@@ -2517,6 +2539,9 @@ impl MarkitApp {
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if close || esc || clicked_outside {
             self.menu_at = None;
+        }
+        if do_split {
+            self.toggle_split();
         }
         if do_arrange {
             self.start_arranging();
@@ -2687,6 +2712,7 @@ impl MarkitApp {
         if let Some(q) = self.search_request.take() {
             self.open_search(frame.embedded_views(), q);
         }
+        self.press_other_pane(&ctx);
         self.handle_input(&ctx);
 
         let title = match &self.doc {
@@ -2856,6 +2882,8 @@ impl MarkitApp {
             hide_overlays: !matches!(self.shot, Shot::Idle),
             bar: self.no_wheel(),
             dark: self.settings.dark_pages,
+            right: false,
+            in_hand: true,
         };
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::NONE.inner_margin(Margin {
@@ -2865,6 +2893,8 @@ impl MarkitApp {
             .show(ui, |ui| {
                 if self.study_view(ui) || self.arrange_view(ui) {
                     // (These cover the pages.)
+                } else if self.pane.is_some() && self.doc.is_some() {
+                    snipped = self.two_panes(ui, &tools);
                 } else if let Some(doc) = &mut self.doc {
                     if phone::is_phone() && ui.available_width() > 50.0 {
                         // Fill the width, and again when the phone is
@@ -3057,6 +3087,7 @@ impl eframe::App for MarkitApp {
 // ----- pages ---------------------------------------------------------------
 
 /// What the pages need to know about the wheel.
+#[derive(Clone, Copy)]
 struct PageTools {
     merge: bool,
     ink: Ink,
@@ -3067,6 +3098,10 @@ struct PageTools {
     bar: bool,
     /// Dark pages with light text.
     dark: bool,
+    /// The right one of two PDFs.
+    right: bool,
+    /// The PDF in hand, which gets the keys (the other only shows).
+    in_hand: bool,
 }
 
 /// The light glass colours to choose from: a small picture and a name.
@@ -3339,7 +3374,9 @@ fn pages_view(
         height: content_h,
     } = PageStack::new(&doc.pdf.page_sizes, scale, ui.available_width());
 
-    let mut area = ScrollArea::both().id_salt("pages").auto_shrink(false);
+    let mut area = ScrollArea::both()
+        .id_salt(("pages", tools.right))
+        .auto_shrink(false);
     if phone {
         // One finger marks or scrolls: that is decided here, not by egui.
         area = area.scroll_source(egui::containers::scroll_area::ScrollSource {
@@ -3362,6 +3399,9 @@ fn pages_view(
 
     // Keyboard shortcuts that act on the selection.
     let (copy, escape, number, enter) = ctx.input_mut(|i| {
+        if !tools.in_hand {
+            return (false, false, None, false);
+        }
         let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
         let esc = i.key_pressed(Key::Escape);
         let num = [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
@@ -3888,7 +3928,11 @@ fn pages_view(
             }
 
             // Pointer input on the page.
-            let resp = ui.interact(rect, Id::unique(("page", i)), Sense::click_and_drag());
+            let resp = ui.interact(
+                rect,
+                Id::unique(("page", tools.right, i)),
+                Sense::click_and_drag(),
+            );
             let to_page = |p: Pos2| {
                 let v = (p - rect.min) / scale;
                 [v.x, v.y]

@@ -704,6 +704,13 @@ impl MarkitApp {
                 self.settings.dark_pages = !on;
                 self.save_settings();
             }
+            if !phone::is_phone() {
+                let on = self.pane.is_some();
+                let tip = "Two PDFs side by side";
+                if small_button(ui, icons::COLUMNS, 19.0, on, tip).clicked() {
+                    self.toggle_split();
+                }
+            }
             if speech::AVAILABLE {
                 let on = self.reader.is_some();
                 if small_button(ui, icons::SPEAKER, 19.0, on, "Read aloud").clicked() {
