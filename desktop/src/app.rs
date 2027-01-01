@@ -2652,7 +2652,8 @@ impl MarkitApp {
             glass::backdrop(&backdrop, screen, dark);
         }
         let inset = glass::INSET;
-        if !ink_home || self.status.is_some() {
+        // (Typing on an iPad: its keyboard leaves little room.)
+        if (!ink_home || self.status.is_some()) && !touch::keyboard_up(&ctx) {
             egui::Panel::bottom("footer")
                 .show_separator_line(false)
                 .exact_size(32.0 + inset as f32)
@@ -4778,7 +4779,10 @@ fn notes_panel(
         0 => "None yet".to_string(),
         n => format!("{n} so far"),
     };
-    banner::show(ui, banner::Banner::Notes, &line);
+    let typing = touch::keyboard_up(ui.ctx());
+    if !typing {
+        banner::show(ui, banner::Banner::Notes, &line);
+    }
     if doc.state.excerpts.is_empty() {
         ui.add_space(12.0);
         ui.weak(
@@ -4791,67 +4795,71 @@ fn notes_panel(
     let mut request = None;
     let image_dir = doc.image_dir.clone();
     // Export, always in reach at the bottom of the notes.
-    egui::Panel::bottom("notes-export")
-        .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
-        .show_separator_line(false)
-        .show(ui, |ui| {
-            if let Some(f) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button) {
-                f.size = 12.0;
-            }
-            let files = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
-                if ui
-                    .button("⬆ Export notes")
-                    .on_hover_text("Save all notes as a Markdown file")
-                    .clicked()
-                {
-                    *request = Some(NotesRequest::ExportMarkdown);
+    if !typing {
+        egui::Panel::bottom("notes-export")
+            .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                if let Some(f) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button) {
+                    f.size = 12.0;
                 }
-                if ui
-                    .button("Save PDF with marks")
-                    .on_hover_text("Save a copy of the PDF with your highlights and notes in it")
-                    .clicked()
-                {
-                    *request = Some(NotesRequest::SavePdf);
-                }
-            };
-            let to_notion = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
-                let label = if notion.sending {
-                    "Sending to Notion…"
-                } else {
-                    "Send to Notion"
+                let files = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
+                    if ui
+                        .button("⬆ Export notes")
+                        .on_hover_text("Save all notes as a Markdown file")
+                        .clicked()
+                    {
+                        *request = Some(NotesRequest::ExportMarkdown);
+                    }
+                    if ui
+                        .button("Save PDF with marks")
+                        .on_hover_text(
+                            "Save a copy of the PDF with your highlights and notes in it",
+                        )
+                        .clicked()
+                    {
+                        *request = Some(NotesRequest::SavePdf);
+                    }
                 };
-                let send = ui.add_enabled(
-                    !notion.sending,
-                    egui::Button::new(egui::RichText::new(format!("N  {label}")).strong()),
-                );
-                if send
-                    .on_hover_text(
-                        "Make a Notion page with every highlight, note, picture and \
+                let to_notion = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
+                    let label = if notion.sending {
+                        "Sending to Notion…"
+                    } else {
+                        "Send to Notion"
+                    };
+                    let send = ui.add_enabled(
+                        !notion.sending,
+                        egui::Button::new(egui::RichText::new(format!("N  {label}")).strong()),
+                    );
+                    if send
+                        .on_hover_text(
+                            "Make a Notion page with every highlight, note, picture and \
                          marked page, formatted. Sending again replaces it.",
-                    )
-                    .clicked()
-                {
-                    *request = Some(NotesRequest::SendToNotion);
-                }
-                if notion.has_page && ui.button("Open in Notion ↗").clicked() {
-                    *request = Some(NotesRequest::OpenInNotion);
-                }
-            };
-            let cards = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
-                if ui
-                    .button("Flashcards")
-                    .on_hover_text("Go through your highlights with the key words hidden")
-                    .clicked()
-                {
-                    *request = Some(NotesRequest::Flashcards);
-                }
-            };
-            ui.horizontal_wrapped(|ui| files(ui, &mut request));
-            ui.horizontal_wrapped(|ui| {
-                to_notion(ui, &mut request);
-                cards(ui, &mut request);
+                        )
+                        .clicked()
+                    {
+                        *request = Some(NotesRequest::SendToNotion);
+                    }
+                    if notion.has_page && ui.button("Open in Notion ↗").clicked() {
+                        *request = Some(NotesRequest::OpenInNotion);
+                    }
+                };
+                let cards = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
+                    if ui
+                        .button("Flashcards")
+                        .on_hover_text("Go through your highlights with the key words hidden")
+                        .clicked()
+                    {
+                        *request = Some(NotesRequest::Flashcards);
+                    }
+                };
+                ui.horizontal_wrapped(|ui| files(ui, &mut request));
+                ui.horizontal_wrapped(|ui| {
+                    to_notion(ui, &mut request);
+                    cards(ui, &mut request);
+                });
             });
-        });
+    }
 
     let mut delete: Option<String> = None;
     let mut goto: Option<(String, usize)> = None;

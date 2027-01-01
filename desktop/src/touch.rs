@@ -6,7 +6,7 @@
 
 use std::sync::OnceLock;
 
-use eframe::egui::{Event, Pos2, Rect, Vec2};
+use eframe::egui::{Context, Event, Pos2, Rect, Vec2};
 
 /// Size from `MARKITPDF_IPAD`, to try the iPad version on a computer.
 pub fn preview() -> Option<Vec2> {
@@ -29,6 +29,11 @@ pub fn clear_area(mut window: Rect) -> Rect {
         window.max.y -= 20.0;
     }
     window
+}
+
+/// Whether the iPad's own keyboard covers much of the screen.
+pub fn keyboard_up(ctx: &Context) -> bool {
+    is_touch() && clear_area(ctx.content_rect()).height() < 600.0
 }
 
 /// `touch` on an iPad, else `computer`: for words like "tap" and "click".
