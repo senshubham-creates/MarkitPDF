@@ -187,10 +187,17 @@ screenshots and diagrams as pictures, text boxes and sticky notes, and a
 picture of every marked page. Sending again moves the old page to Notion's
 trash and makes a fresh one.
 
-The first time, a window walks you through it: make an internal connection at
-notion.so/profile/integrations, paste its secret, add the connection to the
-Notion page your notes should go in (••• → Connections), and pick that page.
-The secret is kept in `notion.json` in the app's data folder.
+The first time, a window walks you through it: make a personal token at
+notion.so/developers/tokens, paste it, and press **Connect**. Notes go into a
+private page called "MarkitPDF notes", which the app makes, or into a page you
+link to. On a team workspace, its owner may have to allow tokens. An internal
+connection's token also works, with a page shared with that connection.
+
+Everyone who uses the app connects their own Notion. The token is kept only in
+`notion.json` in the app's data folder on that device, never in this repository
+or in the downloads; CI fails if one is committed. **Disconnect** in the same
+window forgets it. Tokens run out after a year at most, and the app then asks
+for a new one.
 
 ## On an Android phone
 
@@ -207,7 +214,7 @@ start screens. What differs is how fingers use it:
   **Share**. MarkitPDF keeps its own copy of the PDFs in Recent, because phones
   take back access to the original.
 - Notes stay on the phone. Android's own backup includes them, but not the
-  Notion secret.
+  Notion token.
 
 To keep the download small, draw.io isn't packed in: the first diagram needs the
 internet, and its files then stay on the phone. It also needs an up-to-date

@@ -7,3 +7,5 @@
 /android/build
 /android/local.properties
 /android/app/src/main/jniLibs
+# Holds a person's own Notion token.
+notion.json
