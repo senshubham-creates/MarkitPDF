@@ -45,13 +45,14 @@ final class Tour: XCTestCase {
         at(1027, 340).tap()
         type("note")
         shot("4-note")
-        at(700, 600).tap()
-        Thread.sleep(forTimeInterval: 1)
+        // On the page, above the keyboard: puts it away.
+        at(700, 380).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         at(500, 420).press(forDuration: 1.2)
         shot("5-wheel")
         // The Google panel, beside the page.
         at(800, 602).tap()
-        Thread.sleep(forTimeInterval: 8)
+        Thread.sleep(forTimeInterval: 15)
         shot("6-web")
         XCTAssertEqual(app.state, .runningForeground)
     }
@@ -64,9 +65,8 @@ final class Tour: XCTestCase {
 
     func testTyping() {
         open()
+        // Opening Search is enough to type in it.
         at(1143, 67).tap()
-        Thread.sleep(forTimeInterval: 1)
-        at(1030, 180).tap()
         type("line")
         shot("7-search")
     }
@@ -75,7 +75,7 @@ final class Tour: XCTestCase {
         app.launch()
         Thread.sleep(forTimeInterval: 4)
         at(521, 331).tap()
-        Thread.sleep(forTimeInterval: 3)
+        Thread.sleep(forTimeInterval: 10)
         shot("8-picker")
         XCTAssertEqual(app.state, .runningForeground)
     }
@@ -83,7 +83,7 @@ final class Tour: XCTestCase {
     func testReadingAloud() {
         open()
         at(1074, 787).tap()
-        Thread.sleep(forTimeInterval: 6)
+        Thread.sleep(forTimeInterval: 20)
         shot("9-aloud")
         XCTAssertEqual(app.state, .runningForeground)
     }
