@@ -64,6 +64,14 @@ jobs:
           workspaces: desktop
           key: ${{ matrix.target }}
 
+      - name: No Notion tokens in the repository
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          if git grep -nIlE '(ntn_|secret_)[A-Za-z0-9]{30,}' || git ls-files | grep -E '(^|/)notion\.json$'; then
+            echo "::error::A Notion token or notion.json is committed"; exit 1
+          fi
+
       - name: Linux GUI libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxkbcommon-dev

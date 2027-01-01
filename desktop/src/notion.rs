@@ -3,10 +3,12 @@
 //! and diagrams as pictures, text boxes and sticky notes, and a picture of
 //! every marked page.
 //!
-//! It uses Notion's web API with an internal connection's secret, which you
-//! paste once, and a Notion page that the connection can see: notes go in
-//! as pages inside it. Sending the same PDF again moves its last page to
-//! Notion's trash and makes a fresh one, so the page always matches.
+//! Everyone connects their own Notion: they make a token there and paste it
+//! once. Notes go in as pages inside a private "MarkitPDF notes" page that the
+//! app makes, or inside a page they choose. An internal connection's token
+//! works too, with a page shared with it. No token is ever built into the app.
+//! Sending the same PDF again makes a fresh page, then moves the last one to
+//! Notion's trash, so the page always matches.
 
 use crate::model::{DocState, Excerpt, MarkKind, Priority, Style};
 use crate::rich::{self, Block, List};
@@ -20,8 +22,14 @@ use std::time::Duration;
 
 /// The API version this code is written for.
 const NOTION_VERSION: &str = "2026-03-11";
-/// Where a new connection is made.
-pub const CONNECTIONS_URL: &str = "https://www.notion.so/profile/integrations";
+/// Where a personal token is made.
+pub const TOKENS_URL: &str = "https://www.notion.so/developers/tokens";
+/// The private page made for notes when no other page is chosen.
+pub const HOME_TITLE: &str = "MarkitPDF notes";
+/// Start of the message when the token is wrong, revoked or out of date.
+pub const BAD_TOKEN: &str = "Notion didn't accept the token";
+/// Largest picture sent as it is: free Notion workspaces take 5 MiB a file.
+const PICTURE_LIMIT: usize = 5 * 1024 * 1024;
 /// Most blocks Notion takes in one request.
 const CHUNK: usize = 100;
 /// Most characters in one piece of rich text.
@@ -40,7 +48,7 @@ pub struct Target {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The connection's secret ("ntn_…").
+    /// This person's own token ("ntn_…").
     pub token: String,
     /// The page notes go into.
     pub parent: Option<Target>,
@@ -90,6 +98,15 @@ impl Config {
 
 /// A page id from a Notion link or a bare id ("…-1a2b3c…" with 32 hex digits).
 pub fn page_id_from(link: &str) -> Option<String> {
+    // A page opened from a database view is in "?p=", not in the path.
+    if let Some((_, query)) = link.split_once('?')
+        && let Some(id) = query
+            .split(['&', '#'])
+            .find_map(|q| q.strip_prefix("p="))
+            .and_then(page_id_from)
+    {
+        return Some(id);
+    }
     let path = link.split(['?', '#']).next().unwrap_or(link);
     let hex: String = path
         .rsplit(['/', '-'])
@@ -417,6 +434,15 @@ pub fn marked_pages(state: &DocState) -> Vec<usize> {
 
 // ----- talking to Notion ----------------------------------------------------
 
+/// What connecting found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Connected {
+    /// The pages notes can go into.
+    pub pages: Vec<Target>,
+    /// The one to use, unless the person must pick.
+    pub home: Option<Target>,
+}
+
 /// A signed-in connection to Notion's API.
 pub struct Api {
     agent: ureq::Agent,
@@ -517,6 +543,72 @@ impl Api {
             .collect())
     }
 
+    /// Checks the token and finds where notes will go: the page linked to, else
+    /// the "MarkitPDF notes" page, made now if it isn't there yet.
+    pub fn connect(&self, link: &str) -> Result<Connected> {
+        let link = link.trim();
+        if !link.is_empty() {
+            let id = page_id_from(link)
+                .ok_or_else(|| anyhow!("That isn't a link to a Notion page: copy it again"))?;
+            let page = self.page(&id)?;
+            return Ok(Connected {
+                pages: vec![page.clone()],
+                home: Some(page),
+            });
+        }
+        // An internal connection belongs to the workspace, not to a person, so
+        // it can't make a private page: its person picks a shared one.
+        let me = self.call("GET", "/v1/users/me", None)?;
+        let internal = me["bot"]["owner"]["type"] == "workspace";
+        let mut pages = self.pages()?;
+        if internal {
+            if pages.is_empty() {
+                bail!(
+                    "This connection can't see any page yet: in Notion, open a page, then ••• → Connections → add it, and press Connect again"
+                );
+            }
+            return Ok(Connected { pages, home: None });
+        }
+        let home = match pages.iter().find(|p| p.title == HOME_TITLE) {
+            Some(p) => p.clone(),
+            None => match self.make_home() {
+                Ok(p) => {
+                    pages.insert(0, p.clone());
+                    p
+                }
+                // Not allowed here, but there are pages to pick from.
+                Err(_) if !pages.is_empty() => return Ok(Connected { pages, home: None }),
+                Err(e) => return Err(e),
+            },
+        };
+        Ok(Connected {
+            pages,
+            home: Some(home),
+        })
+    }
+
+    /// Makes the private page that notes go into.
+    fn make_home(&self) -> Result<Target> {
+        let made = self.call(
+            "POST",
+            "/v1/pages",
+            Some(&json!({
+                "parent": { "type": "workspace", "workspace": true },
+                "icon": { "type": "emoji", "emoji": "📚" },
+                "properties": {
+                    "title": { "title": [ { "type": "text", "text": { "content": HOME_TITLE } } ] }
+                },
+            })),
+        )?;
+        Ok(Target {
+            id: made["id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("Notion didn't make the page"))?
+                .to_string(),
+            title: HOME_TITLE.into(),
+        })
+    }
+
     /// A page by id, to check it can be reached.
     pub fn page(&self, id: &str) -> Result<Target> {
         let p = self.call("GET", &format!("/v1/pages/{id}"), None)?;
@@ -574,9 +666,9 @@ impl Api {
 fn api_error(status: u16, value: &Value) -> anyhow::Error {
     let msg = value["message"].as_str().unwrap_or("no details");
     match status {
-        401 => anyhow!("Notion didn't accept the secret: check it in Notion settings"),
+        401 => anyhow!("{BAD_TOKEN}: it may be mistyped or out of date, so make a new one"),
         404 if msg.contains("shared") || msg.contains("Could not find") => anyhow!(
-            "Notion can't see that page: in Notion, open it, then ••• → Connections → add your MarkitPDF connection"
+            "Notion can't open that page: check that the link is to a page (not a database) of the same account"
         ),
         _ => anyhow!("Notion said: {msg} ({status})"),
     }
@@ -675,7 +767,8 @@ fn send(job: &Job, step: &dyn Fn(String)) -> Result<(String, String)> {
                 let name = path
                     .file_name()
                     .map_or("picture.png".into(), |n| n.to_string_lossy().into_owned());
-                (api.upload(&name, "image/png", &bytes)?, caption)
+                let (name, mime, bytes) = fit_picture(name, bytes);
+                (api.upload(&name, mime, &bytes)?, caption)
             }
             Item::PageShot(page) => {
                 done += 1;
@@ -700,25 +793,34 @@ fn send(job: &Job, step: &dyn Fn(String)) -> Result<(String, String)> {
         blocks.push(image);
     }
 
-    if let Some(old) = &job.old_page {
-        // Gone already or not reachable: a new page is made all the same.
-        let _ = api.call(
-            "PATCH",
-            &format!("/v1/pages/{old}"),
-            Some(&json!({ "in_trash": true })),
-        );
-    }
     step("Making the Notion page…".into());
+    make_page(
+        &api,
+        &job.parent,
+        &job.title,
+        &blocks,
+        job.old_page.as_deref(),
+    )
+}
+
+/// Makes the page, and then trashes the one it replaces.
+fn make_page(
+    api: &Api,
+    parent: &str,
+    title: &str,
+    blocks: &[Value],
+    old_page: Option<&str>,
+) -> Result<(String, String)> {
     let mut chunks = blocks.chunks(CHUNK);
     let first = chunks.next().unwrap_or(&[]);
     let page = api.call(
         "POST",
         "/v1/pages",
         Some(&json!({
-            "parent": { "type": "page_id", "page_id": job.parent },
+            "parent": { "type": "page_id", "page_id": parent },
             "icon": { "type": "emoji", "emoji": "📕" },
             "properties": {
-                "title": { "title": [ { "type": "text", "text": { "content": job.title } } ] }
+                "title": { "title": [ { "type": "text", "text": { "content": title } } ] }
             },
             "children": first,
         })),
@@ -727,18 +829,49 @@ fn send(job: &Job, step: &dyn Fn(String)) -> Result<(String, String)> {
         .as_str()
         .ok_or_else(|| anyhow!("Notion didn't make the page"))?
         .to_string();
-    for chunk in chunks {
+    let trash = |id: &str| {
         api.call(
+            "PATCH",
+            &format!("/v1/pages/{id}"),
+            Some(&json!({ "in_trash": true })),
+        )
+    };
+    for chunk in chunks {
+        let added = api.call(
             "PATCH",
             &format!("/v1/blocks/{id}/children"),
             Some(&json!({ "children": chunk })),
-        )?;
+        );
+        if let Err(e) = added {
+            // Don't leave half a page behind; the last one is still there.
+            let _ = trash(&id);
+            return Err(e);
+        }
+    }
+    // Only now that the new page is whole does the last one go.
+    if let Some(old) = old_page {
+        // Gone already or not reachable: that's fine.
+        let _ = trash(old);
     }
     let url = page["url"]
         .as_str()
         .map(str::to_string)
         .unwrap_or_else(|| format!("https://www.notion.so/{}", id.replace('-', "")));
     Ok((id, url))
+}
+
+/// A picture ready to upload: as it is, or as a JPEG if it is too big a PNG.
+fn fit_picture(name: String, bytes: Vec<u8>) -> (String, &'static str, Vec<u8>) {
+    if bytes.len() > PICTURE_LIMIT
+        && let Ok(img) = image::load_from_memory(&bytes)
+    {
+        let img = img.to_rgba8();
+        if let Ok(jpeg) = to_jpeg(img.width(), img.height(), img.into_raw()) {
+            let stem = name.trim_end_matches(".png");
+            return (format!("{stem}.jpg"), "image/jpeg", jpeg);
+        }
+    }
+    (name, "image/png", bytes)
 }
 
 fn to_jpeg(w: u32, h: u32, rgba: Vec<u8>) -> Result<Vec<u8>> {
@@ -835,6 +968,14 @@ mod tests {
             Some(id)
         );
         assert_eq!(page_id_from("hello"), None);
+        let view = "ffffffffffffffffffffffffffffffff";
+        assert_eq!(
+            page_id_from(&format!(
+                "https://www.notion.so/me/{view}?v={view}&p={id}&pm=s"
+            ))
+            .as_deref(),
+            Some(id)
+        );
     }
 
     #[test]
@@ -850,7 +991,10 @@ mod tests {
     type Log = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
 
     /// A tiny stand-in for Notion's API: records each request, answers OK.
-    fn stand_in() -> (String, Log) {
+    /// `owner` is who the token belongs to; `found` is what search returns;
+    /// `fail` is a request it refuses.
+    fn stand_in_with(owner: &str, found: Value, fail: &'static str) -> (String, Log) {
+        let me = json!({"bot": {"owner": {"type": owner}}});
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -879,7 +1023,12 @@ mod tests {
                     .take(2)
                     .collect::<Vec<_>>()
                     .join(" ");
-                let reply = if req.starts_with("POST /v1/file_uploads/") {
+                let status = if req == fail { "400 Bad" } else { "200 OK" };
+                let reply = if req == "GET /v1/users/me" {
+                    me.clone()
+                } else if req == "POST /v1/search" {
+                    json!({"results": found})
+                } else if req.starts_with("POST /v1/file_uploads/") {
                     json!({"status": "uploaded"})
                 } else if req == "POST /v1/file_uploads" {
                     json!({"id": format!("up{}", seen.lock().unwrap().len())})
@@ -891,12 +1040,110 @@ mod tests {
                 let mut out = stream;
                 let _ = write!(
                     out,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
             }
         });
         (base, log)
+    }
+
+    fn api_at(base: &str) -> Api {
+        let mut api = Api::new("ntn_test");
+        api.base = base.into();
+        api
+    }
+
+    fn found(title: &str) -> Value {
+        json!([{"id": "found-1", "parent": {"type": "workspace"}, "properties": {
+            "title": {"type": "title", "title": [{"plain_text": title}]}}}])
+    }
+
+    #[test]
+    fn a_personal_token_gets_its_own_private_page() {
+        let (base, log) = stand_in_with("user", found("Recipes"), "");
+        let c = api_at(&base).connect("").unwrap();
+        assert_eq!(c.home.unwrap().id, "page-1");
+        assert_eq!(c.pages.len(), 2);
+        let log = log.lock().unwrap();
+        let (_, made) = log.iter().find(|(r, _)| r == "POST /v1/pages").unwrap();
+        let made: Value = serde_json::from_slice(made).unwrap();
+        assert_eq!(made["parent"]["workspace"], true);
+
+        // The next time, that page is found and used again.
+        let (base, log) = stand_in_with("user", found(HOME_TITLE), "");
+        let c = api_at(&base).connect("").unwrap();
+        assert_eq!(c.home.unwrap().id, "found-1");
+        assert!(
+            !log.lock()
+                .unwrap()
+                .iter()
+                .any(|(r, _)| r == "POST /v1/pages")
+        );
+    }
+
+    #[test]
+    fn an_internal_connection_picks_a_shared_page() {
+        let (base, _) = stand_in_with("workspace", found("Recipes"), "");
+        let c = api_at(&base).connect("").unwrap();
+        assert_eq!((c.home, c.pages.len()), (None, 1));
+        // A person who may not make a private page picks one too.
+        let (base, _) = stand_in_with("user", found("Recipes"), "POST /v1/pages");
+        assert_eq!(api_at(&base).connect("").unwrap().home, None);
+        let (base, _) = stand_in_with("workspace", json!([]), "");
+        let e = api_at(&base).connect("").unwrap_err().to_string();
+        assert!(e.contains("Connections"), "{e}");
+        assert!(api_at(&base).connect("not a link").is_err());
+    }
+
+    #[test]
+    fn a_failed_send_keeps_the_last_page() {
+        let (base, log) = stand_in_with("user", json!([]), "PATCH /v1/blocks/page-1/children");
+        let note = "line\n".repeat(150);
+        let mut state = DocState::new();
+        state.marks.push(crate::model::Mark {
+            id: "m".into(),
+            page: 0,
+            colour: [0, 0, 0],
+            kind: MarkKind::Sticky {
+                x: 10.0,
+                y: 10.0,
+                text: note,
+                font: Default::default(),
+                font_size: 14.0,
+            },
+            created_at: "t".into(),
+        });
+        let blocks: Vec<Value> = page_items(&state, Path::new(""), "today")
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Block(b) => Some(b),
+                _ => None,
+            })
+            .collect();
+        assert!(make_page(&api_at(&base), "parent", "T", &blocks, Some("old-page")).is_err());
+        let log = log.lock().unwrap();
+        assert!(!log.iter().any(|(r, _)| r.ends_with("old-page")));
+        assert!(log.iter().any(|(r, _)| r == "PATCH /v1/pages/page-1"));
+    }
+
+    #[test]
+    fn big_pictures_are_made_to_fit() {
+        // Noise, so that the PNG can't be squeezed.
+        let mut x = 1u32;
+        let noise = image::RgbaImage::from_fn(1400, 1400, |_, _| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let [a, b, c, _] = x.to_be_bytes();
+            image::Rgba([a, b, c, 255])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        assert!(png.len() > PICTURE_LIMIT);
+        let (name, mime, bytes) = fit_picture("shot.png".into(), png);
+        assert_eq!((name.as_str(), mime), ("shot.jpg", "image/jpeg"));
+        assert!(bytes.len() < PICTURE_LIMIT);
+        assert_eq!(fit_picture("a.png".into(), vec![1]).1, "image/png");
     }
 
     #[test]
@@ -909,7 +1156,7 @@ mod tests {
             );
             return;
         }
-        let (base, log) = stand_in();
+        let (base, log) = stand_in_with("user", json!([]), "");
         // SAFETY: only this test reads the variable.
         unsafe { std::env::set_var("MARKITPDF_NOTION_API", &base) };
         let dir = tempfile::tempdir().unwrap();
@@ -984,7 +1231,8 @@ mod tests {
                 .count(),
             3
         );
-        assert!(reqs.contains(&"PATCH /v1/pages/old-page"));
+        // The last page goes only once the new one is whole.
+        assert_eq!(reqs.last(), Some(&"PATCH /v1/pages/old-page"));
         let (_, page) = log.iter().find(|(r, _)| r == "POST /v1/pages").unwrap();
         let page: Value = serde_json::from_slice(page).unwrap();
         assert_eq!(page["parent"]["page_id"], "parent-id");
