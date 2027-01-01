@@ -6,6 +6,7 @@ mod pages;
 mod selbar;
 mod side;
 mod split;
+mod syncing;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -463,6 +464,7 @@ pub struct MarkitApp {
     /// Text to look up on Google on the next frame.
     search_request: Option<String>,
     notion: NotionState,
+    sync: syncing::SyncState,
     /// On a phone, the zoom that made the page fill the width, and that
     /// width; `None` to work it out on the next frame.
     fitted: Option<(f32, f32)>,
@@ -812,6 +814,7 @@ impl MarkitApp {
             diagram_changed: false,
             search: None,
             search_request: None,
+            sync: Default::default(),
             notion: NotionState {
                 config: notion_config,
                 ..Default::default()
@@ -969,6 +972,7 @@ impl MarkitApp {
             Ok(()) => {
                 doc.dirty_since = None;
                 self.status = Some(("All changes saved".into(), false));
+                self.sync_soon();
             }
             Err(e) => self.status = Some((format!("Save failed: {e:#}"), true)),
         }
@@ -2371,6 +2375,10 @@ impl MarkitApp {
                     if ui.button("Notion settings…").clicked() {
                         do_notion_setup = true;
                     }
+                    if !phone::is_phone() && ui.button("Sync notes…").clicked() {
+                        self.sync.open = true;
+                        close = true;
+                    }
                     ui.separator();
                     ui.weak("Recent PDFs");
                     if self.recent.is_empty() {
@@ -2864,6 +2872,8 @@ impl MarkitApp {
 
         self.diagram_panel(ui);
         self.notion_window(&ctx);
+        self.sync_step(&ctx);
+        self.sync_window(&ctx);
         self.notion_progress(&ctx);
         if self.doc.is_some() {
             self.search_panel(ui);
@@ -3053,6 +3063,7 @@ impl eframe::App for MarkitApp {
         }
         self.close_diagram_now();
         self.save_now();
+        self.sync_last(&egui::Context::default());
     }
 
     /// Moves the diagram editor's web view to where the panel put it.

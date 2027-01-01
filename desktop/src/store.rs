@@ -78,6 +78,10 @@ pub struct Settings {
     pub dark_pages: bool,
     /// Speed of reading aloud (1 is normal).
     pub read_speed: f32,
+    /// Your cloud folder that keeps the notes the same on every computer.
+    pub sync_folder: Option<PathBuf>,
+    /// Copy the PDFs to it too.
+    pub sync_pdfs: bool,
 }
 
 /// The folded tool wheel: a dotted cube that builds itself, the Iron Man
@@ -269,6 +273,8 @@ impl Default for Settings {
             tint: Default::default(),
             dark_pages: false,
             read_speed: 1.0,
+            sync_folder: None,
+            sync_pdfs: false,
         }
     }
 }
@@ -317,6 +323,22 @@ impl Store {
                 DocState::new()
             }
         }
+    }
+
+    /// The saved notes, or `None` if there are none or they can't be read.
+    pub fn read_doc(&self, doc_id: &str) -> Option<DocState> {
+        serde_json::from_slice(&fs::read(self.doc_path(doc_id)).ok()?).ok()
+    }
+
+    /// The PDFs that have saved notes.
+    pub fn doc_ids(&self) -> Vec<String> {
+        fs::read_dir(self.root.join("docs"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter_map(|n| n.strip_suffix(".json").map(String::from))
+            .filter(|n| n.len() == 64)
+            .collect()
     }
 
     /// Folder for the pictures in a PDF's notes.
@@ -410,6 +432,23 @@ impl Store {
         )
     }
 
+    /// Adds PDFs that came with a sync below the ones opened here, while
+    /// there is room. `None` if the list stays as it was.
+    pub fn offer_recent(&self, docs: Vec<RecentDoc>) -> Result<Option<Vec<RecentDoc>>> {
+        let mut list = self.recent();
+        let was = list.len();
+        for d in docs {
+            if list.len() < MAX_RECENT && !list.iter().any(|r| r.doc_id == d.doc_id) {
+                list.push(d);
+            }
+        }
+        if list.len() == was {
+            return Ok(None);
+        }
+        self.save_recent(&list)?;
+        Ok(Some(list))
+    }
+
     /// Puts the document at the top of the recent list.
     pub fn touch_recent(&self, doc: RecentDoc) -> Result<Vec<RecentDoc>> {
         let mut list = self.recent();
@@ -432,7 +471,7 @@ pub fn doc_id_for(bytes: &[u8]) -> String {
 
 /// Writes to a temporary file then renames it, so a crash never leaves a
 /// half-written notes file.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, bytes).with_context(|| format!("could not write {}", tmp.display()))?;
     fs::rename(&tmp, path).with_context(|| format!("could not replace {}", path.display()))?;

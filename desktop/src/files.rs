@@ -41,6 +41,10 @@ mod system {
             .pick_file()
     }
 
+    pub fn pick_folder(title: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new().set_title(title).pick_folder()
+    }
+
     /// Asks where to save, then has `write` write the file there. `None`
     /// when the dialog was cancelled.
     pub fn save(
@@ -98,6 +102,11 @@ mod system {
 
     pub fn pick_picture() -> Option<PathBuf> {
         android::command("pick", &["background", "image/*"]);
+        None
+    }
+
+    /// Android's folders can't be used as files, so there is none to pick.
+    pub fn pick_folder(_title: &str) -> Option<PathBuf> {
         None
     }
 

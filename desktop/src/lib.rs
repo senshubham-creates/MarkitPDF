@@ -24,6 +24,7 @@ pub mod selection;
 pub mod speech;
 pub mod stickers;
 pub mod store;
+pub mod sync;
 pub mod web;
 pub mod webpanel;
 pub mod wheel;

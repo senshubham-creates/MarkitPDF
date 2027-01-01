@@ -699,6 +699,9 @@ impl MarkitApp {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            if !phone::is_phone() {
+                self.sync_button(ui);
+            }
             let on = self.settings.dark_pages;
             if small_button(ui, icons::MOON, 19.0, on, "Dark pages").clicked() {
                 self.settings.dark_pages = !on;
