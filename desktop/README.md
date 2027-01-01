@@ -58,6 +58,14 @@ System Settings, Privacy & Security, and click **Open Anyway**).
     highlights, Show notes panel).
   - Where the wheel is, whether it is open, the tool, the colour, Merge and
     Notes are remembered the next time you open the app.
+- **No wheel** (menu → Wheel style): drag across text, or double-click a word,
+  and the tools open above it. "My tools" is a bar you customise, with the rest
+  behind the up arrow; "All tools" shows every one in a row. Right-click the
+  page for the tools that need no text. Code: `src/app/selbar.rs`.
+- **Side panel**: a bar on top switches between Contents (sections, page
+  pictures, figures), Bookmarks (the PDF's own plus yours; rename, delete,
+  search), Notes, and Search (this PDF or all your notes, Ctrl/Cmd+F). Each
+  note has a paperclip for links. Code: `src/app/side.rs`.
 - **Open a PDF** from the wheel's menu, Ctrl+O (Cmd+O on a Mac), by dropping a
   PDF on the window, or from Recent. On Windows you can also run
   `MarkitPDF.exe path\to\file.pdf`.
@@ -112,6 +120,8 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   Baskerville, Marker Felt and Noteworthy on a Mac, Georgia, Calibri,
   Cambria and Garamond on Windows (they are read from the system, not
   bundled).
+- **Matte black** is a black, flat interface round white pages. In light mode,
+  Glass and Frosted glass come in six colours (menu → Glass colours).
 - **Themes** (menu → Theme): **Glass** (the default: clear, see-through
   panels and wheel over a soft colour wash, bright rims), **Frosted glass**
   (milkier panels, a white wheel) and **Classic** (solid panels). Themes live
