@@ -107,6 +107,13 @@ jobs:
       - name: Download the reading voice
         run: scripts/fetch-voice.sh ${{ matrix.engine }}
 
+      # The cache keeps that this crate was built, but not the libraries it
+      # unpacked into `target`, so linking would fail. It has to unpack again.
+      - name: Unpack the voice engine afresh
+        run: |
+          cargo clean -p sherpa-onnx-sys --target ${{ matrix.target }}
+          cargo clean -p sherpa-onnx-sys --target ${{ matrix.target }} --release
+
       - name: Check formatting and lints
         if: runner.os == 'Linux'
         run: |
