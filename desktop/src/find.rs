@@ -295,6 +295,11 @@ fn caption_kind(line: &str) -> Option<bool> {
     (number && (ended || titled)).then_some(table)
 }
 
+/// Whether this line is the caption of a figure or table.
+pub fn is_caption(line: &str) -> bool {
+    caption_kind(line).is_some()
+}
+
 fn captions(page: usize, (page_w, page_h): (f32, f32), chars: &[CharBox]) -> Vec<Figure> {
     // The page's lines: text and box.
     let mut lines: Vec<(String, PageRect)> = Vec::new();

@@ -200,6 +200,8 @@ struct OpenDoc {
     scroll_to_spot: Option<(f32, f32)>,
     /// The PDF's own bookmarks.
     outline: Vec<crate::pdf::OutlineItem>,
+    /// They were worked out from the text, as the PDF has none.
+    headings: crate::headings::Headings,
     /// Searching the PDF's text.
     find: crate::find::Finder,
     figures: crate::find::Figures,
@@ -932,6 +934,7 @@ impl MarkitApp {
             outline,
             find: Default::default(),
             figures: Default::default(),
+            headings: Default::default(),
             thumbs: HashMap::new(),
             scroll_notes_to_active: note.is_some(),
             current_page: start,

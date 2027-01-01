@@ -184,7 +184,11 @@ fn compare(store: &Store, dir: &Path, device: &str, id: &str) -> (Update, Vec<No
     let record: NotesFile = read_json(&record(store, id)).unwrap_or_default();
     // Notes that can't be read aren't notes that were all removed.
     let local = store.read_doc(id);
-    let before = local.clone().unwrap_or_else(DocState::new);
+    let before = match &local {
+        Some(state) => state.clone(),
+        // (Not the default, which has no version.)
+        None => DocState::new(),
+    };
     let mut items = match &local {
         Some(state) => with_local(&record.items, state, now_ms()),
         None => record.items.clone(),
@@ -564,7 +568,10 @@ fn clouds_in(home: &Path) -> Vec<(String, PathBuf)> {
     );
     if cfg!(windows) {
         for letter in 'D'..='Z' {
-            add("Google Drive", PathBuf::from(format!("{letter}:\\My Drive")));
+            add(
+                "Google Drive",
+                PathBuf::from(format!("{letter}:\\My Drive")),
+            );
         }
         if let Some(p) = std::env::var_os("OneDrive") {
             add("OneDrive", p.into());
@@ -780,7 +787,9 @@ mod tests {
             last_page: 0,
             page_count: 3,
         }];
-        a.store.save_doc(&known[0].doc_id, &DocState::new()).unwrap();
+        a.store
+            .save_doc(&known[0].doc_id, &DocState::new())
+            .unwrap();
         run(&a.store, cloud.path(), &known, false).unwrap();
         assert!(!cloud.path().join("MarkitPDF/PDFs").exists());
         run(&a.store, cloud.path(), &known, true).unwrap();
@@ -818,6 +827,10 @@ mod tests {
             fs::create_dir_all(home.path().join(d)).unwrap();
         }
         let found: Vec<String> = clouds_in(home.path()).into_iter().map(|c| c.0).collect();
-        assert!(found.ends_with(&["Google Drive".into(), "iCloud Drive".into(), "Dropbox".into()]));
+        assert!(found.ends_with(&[
+            "Google Drive".into(),
+            "iCloud Drive".into(),
+            "Dropbox".into()
+        ]));
     }
 }

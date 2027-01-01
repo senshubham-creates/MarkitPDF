@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result, anyhow};
 use pdfium_render::prelude::*;
 
+use crate::headings::Line;
 use crate::model::PageRect;
 use crate::selection::CharBox;
 
@@ -380,6 +381,63 @@ impl PdfDoc {
         &self.text[&page]
     }
 
+    /// The page's lines of text and how they look.
+    pub fn lines(&mut self, page: usize) -> Vec<Line> {
+        self.chars(page);
+        let Ok(p) = self.doc.pages().get(page as PdfPageIndex) else {
+            return Vec::new();
+        };
+        let Ok(text) = p.text() else {
+            return Vec::new();
+        };
+        let (boxes, all) = (&self.text[&page], text.chars());
+        let mut out = Vec::new();
+        let mut start = 0;
+        for i in 0..=boxes.len() {
+            if i < boxes.len() && !matches!(boxes[i].ch, '\n' | '\r') {
+                continue;
+            }
+            let line = &boxes[start..i];
+            let seen: Vec<(usize, PageRect)> = line
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| !c.ch.is_whitespace())
+                .filter_map(|(k, c)| Some((start + k, c.rect?)))
+                .collect();
+            let words: String = line.iter().map(|c| c.ch).collect();
+            start = i + 1;
+            let (Some(first), Some(last)) = (seen.first(), seen.last()) else {
+                continue;
+            };
+            // A few characters tell the look of the line.
+            let looks: Vec<(f32, bool, String)> = (0..4)
+                .filter_map(|k| all.get(seen[(seen.len() - 1) * k / 3].0).ok())
+                .map(|c| (c.scaled_font_size().value, is_bold(&c), c.font_name()))
+                .collect();
+            let Some(size) = looks.iter().map(|l| l.0).min_by(f32::total_cmp) else {
+                continue;
+            };
+            let y = seen.iter().map(|s| s.1.y).fold(f32::MAX, f32::min);
+            let bottom = seen.iter().map(|s| s.1.y + s.1.h).fold(0.0, f32::max);
+            out.push(Line {
+                page,
+                text: words.split_whitespace().collect::<Vec<_>>().join(" "),
+                x: first.1.x,
+                y,
+                w: last.1.x + last.1.w - first.1.x,
+                h: bottom - y,
+                // (Some files give every font the size 1.)
+                size: if size > 2.0 { size } else { first.1.h / 1.2 },
+                bold: looks.iter().all(|l| l.1),
+                font: match looks.iter().all(|l| l.2 == looks[0].2) {
+                    true => looks[0].2.clone(),
+                    false => String::new(),
+                },
+            });
+        }
+        out
+    }
+
     fn load_chars(&self, page: usize) -> Result<Vec<CharBox>> {
         let p = self
             .doc
@@ -401,6 +459,21 @@ impl PdfDoc {
             .collect();
         Ok(out)
     }
+}
+
+fn is_bold(c: &PdfPageTextChar<'_>) -> bool {
+    let heavy = match c.font_weight() {
+        Some(PdfFontWeight::Weight600 | PdfFontWeight::Weight700Bold) => true,
+        Some(PdfFontWeight::Weight800 | PdfFontWeight::Weight900) => true,
+        Some(PdfFontWeight::Custom(w)) => w >= 600,
+        _ => false,
+    };
+    let name = c.font_name().to_lowercase();
+    heavy
+        || ["bold", "black", "heavy", "demi", "cmbx", "-bd"]
+            .iter()
+            .any(|n| name.contains(n))
+        || name.ends_with("medi")
 }
 
 /// Drops placeholder titles that tools write into PDFs ("untitled",

@@ -11,6 +11,7 @@ pub mod files;
 pub mod find;
 pub mod glass;
 pub mod haptics;
+pub mod headings;
 pub mod home;
 pub mod icons;
 pub mod inkhome;

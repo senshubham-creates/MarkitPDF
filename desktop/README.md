@@ -66,6 +66,18 @@ System Settings, Privacy & Security, and click **Open Anyway**).
   pictures, figures), Bookmarks (the PDF's own plus yours; rename, delete,
   search), Notes, and Search (this PDF or all your notes, Ctrl/Cmd+F). Each
   note has a paperclip for links. Code: `src/app/side.rs`.
+- **Sections for any PDF**: when a PDF has no list of sections, they are
+  worked out from its larger, bold and numbered lines, on your computer.
+  Code: `src/headings.rs`.
+- **Two PDFs side by side** (the columns button in the footer, or the menu):
+  each scrolls and zooms on its own; press one to work on it. Code:
+  `src/app/split.rs`.
+- **Sync notes** (the cloud button, or the menu): pick the same Google Drive,
+  OneDrive, iCloud Drive or other folder on each computer. Each device writes
+  only its own files there; the newest change to each note, mark or bookmark
+  wins, and removed ones stay removed. "Copy the PDFs too" is optional.
+  Settings and the Notion connection never go there. Not on Android yet.
+  Code: `src/sync.rs`, `src/app/syncing.rs`.
 - **Arrange pages** (menu, or Contents → Pages): drag to reorder, rotate,
   delete, split into several PDFs, or add another PDF. Saving makes a new file,
   and your notes move with their pages. Code: `src/arrange.rs`,

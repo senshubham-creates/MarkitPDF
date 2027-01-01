@@ -384,7 +384,11 @@ fn contents(ui: &mut egui::Ui, doc: &mut OpenDoc, side: &mut Side) -> Option<Not
     let mut arrange = false;
     heading(ui, "Contents", None, |ui| {
         if part == Part::Sections && !doc.outline.is_empty() {
-            ui.weak("From this PDF");
+            ui.weak(if doc.headings.done {
+                "Found in the text"
+            } else {
+                "From this PDF"
+            });
         }
         if part == Part::Pages {
             arrange = ui
@@ -416,13 +420,39 @@ fn contents(ui: &mut egui::Ui, doc: &mut OpenDoc, side: &mut Side) -> Option<Not
     None
 }
 
+/// Looks for sections in the text of a PDF that has no list of them. Says
+/// whether it is still looking.
+fn find_sections(ui: &mut egui::Ui, doc: &mut OpenDoc) -> bool {
+    if !doc.outline.is_empty() || doc.headings.done {
+        return false;
+    }
+    if let Some(found) = doc.headings.step(&mut doc.pdf, Duration::from_millis(8)) {
+        doc.outline = found;
+        return false;
+    }
+    ui.ctx().request_repaint();
+    ui.add_space(8.0);
+    ui.weak(format!(
+        "Looking for sections… page {} of {}",
+        doc.headings.page(),
+        doc.pdf.page_count()
+    ));
+    true
+}
+
 fn sections(ui: &mut egui::Ui, doc: &mut OpenDoc) {
+    if find_sections(ui, doc) {
+        return;
+    }
     if doc.outline.is_empty() {
         ui.add_space(8.0);
-        ui.weak(
-            "This PDF has no list of sections. Pages shows every page, and you can add \
-             your own bookmarks.",
-        );
+        ui.weak(if doc.headings.no_text {
+            "These pages are pictures without text, so no sections can be found. Pages \
+             shows every page, and you can add your own bookmarks."
+        } else {
+            "No sections were found in this PDF. Pages shows every page, and you can add \
+             your own bookmarks."
+        });
         return;
     }
     let mut go = None;
@@ -736,6 +766,9 @@ enum MarkAction {
 }
 
 fn bookmarks(ui: &mut egui::Ui, doc: &mut OpenDoc, side: &mut Side) {
+    if find_sections(ui, doc) {
+        return;
+    }
     let tree = Tree::new(&doc.outline, &doc.state);
     let b = &mut side.bookmarks;
     let parents = tree.parents();
