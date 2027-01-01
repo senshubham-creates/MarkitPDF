@@ -238,6 +238,125 @@ fn hits_on(page: usize, chars: &[CharBox], f: &Folded, query: &[char]) -> Vec<Hi
         .collect()
 }
 
+/// A figure or table, found by its caption.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Figure {
+    pub page: usize,
+    pub caption: String,
+    /// The part of the page to show: the caption and what is above it (for
+    /// a figure) or below it (for a table).
+    pub area: PageRect,
+}
+
+/// The figures and tables of a PDF, looked up a few pages at a time.
+#[derive(Default)]
+pub struct Figures {
+    pub found: Vec<Figure>,
+    next_page: usize,
+}
+
+impl Figures {
+    /// Looks through some more pages, for about `time`. Returns the page it
+    /// has got to, or `None` when it is done.
+    pub fn step(&mut self, pdf: &mut PdfDoc, time: Duration) -> Option<usize> {
+        let began = Instant::now();
+        while self.next_page < pdf.page_count() {
+            if began.elapsed() > time {
+                return Some(self.next_page);
+            }
+            let page = self.next_page;
+            self.next_page += 1;
+            let size = pdf.page_sizes[page];
+            self.found.extend(captions(page, size, pdf.chars(page)));
+        }
+        None
+    }
+}
+
+/// Whether a line starts a caption ("Figure 2. …", "Fig. 3: …", "Table 1 …").
+/// Says if it is a table. Sentences such as "Figure 2 shows" are not.
+fn caption_kind(line: &str) -> Option<bool> {
+    let mut words = line.split_whitespace();
+    let table = match words.next()?.to_lowercase().trim_end_matches('.') {
+        "figure" | "fig" => false,
+        "table" => true,
+        _ => return None,
+    };
+    let n = words.next()?;
+    let bare = n.trim_end_matches(['.', ':', '|']);
+    let number = bare.starts_with(|c: char| c.is_ascii_digit() || "IVXAS".contains(c))
+        && bare.len() <= 6
+        && bare
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    let ended = bare.len() < n.len();
+    let next = words.next().unwrap_or("");
+    let titled = next.starts_with(|c: char| c.is_uppercase() || matches!(c, '|' | '—' | '–' | '('));
+    (number && (ended || titled)).then_some(table)
+}
+
+fn captions(page: usize, (page_w, page_h): (f32, f32), chars: &[CharBox]) -> Vec<Figure> {
+    // The page's lines: text and box.
+    let mut lines: Vec<(String, PageRect)> = Vec::new();
+    let mut start = 0;
+    for i in 0..=chars.len() {
+        if i < chars.len() && !matches!(chars[i].ch, '\n' | '\r') {
+            continue;
+        }
+        let rects = selection::rects_for_range(chars, start, i);
+        if let Some(first) = rects.first() {
+            let text = selection::text_for_range(chars, start, i);
+            lines.push((text, *first));
+        }
+        start = i + 1;
+    }
+    let mut out = Vec::new();
+    for (k, (text, r)) in lines.iter().enumerate() {
+        let Some(table) = caption_kind(text) else {
+            continue;
+        };
+        let tall = (page_h * 0.3).min(260.0);
+        let (top, bottom) = if table {
+            (r.y - 6.0, r.y + r.h + tall)
+        } else {
+            (r.y - tall, r.y + r.h + 6.0)
+        };
+        let (top, bottom) = (top.max(0.0), bottom.min(page_h));
+        // Keep to the caption's column when the page has two.
+        let half = page_w / 2.0;
+        let (x, w) = if r.x + r.w < half * 1.02 && r.w > half * 0.5 {
+            (0.0, half)
+        } else if r.x > half * 0.98 {
+            (half, half)
+        } else {
+            (page_w * 0.06, page_w * 0.88)
+        };
+        // A caption that goes on to a second line.
+        let mut caption = text.clone();
+        if let Some((next, n)) = lines.get(k + 1)
+            && !caption.ends_with('.')
+            && n.y > r.y
+            && n.y - r.y < r.h * 1.8
+        {
+            caption = format!("{caption} {next}");
+        }
+        if caption.chars().count() > 140 {
+            caption = caption.chars().take(139).collect::<String>() + "…";
+        }
+        out.push(Figure {
+            page,
+            caption: caption.split_whitespace().collect::<Vec<_>>().join(" "),
+            area: PageRect {
+                x,
+                y: top,
+                w,
+                h: bottom - top,
+            },
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +377,23 @@ mod tests {
         assert_eq!(hit("don\u{2019}t", "don't").unwrap(), "don\u{2019}t");
         assert_eq!(hit("nothing", "x"), None);
         assert_eq!(hit("nothing", "  "), None);
+    }
+
+    #[test]
+    fn captions_are_told_from_sentences() {
+        for (line, kind) in [
+            ("Figure 1. How the study ran", Some(false)),
+            ("Fig. 2: Results", Some(false)),
+            ("Fig. 3a Mean scores", Some(false)),
+            ("Table 1 | Groups", Some(true)),
+            ("TABLE II. Groups", Some(true)),
+            ("Figure 2 shows the results", None),
+            ("Table of contents", None),
+            ("Figures are useful", None),
+            ("The figure 2.", None),
+        ] {
+            assert_eq!(caption_kind(line), kind, "{line}");
+        }
     }
 
     #[test]

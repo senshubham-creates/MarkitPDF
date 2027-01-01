@@ -1,6 +1,8 @@
 //! The MarkitPDF window: the PDF pages, the notes panel, and a round tool
 //! wheel floating over them.
 
+mod side;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -127,6 +129,12 @@ enum NotesRequest {
     SendToNotion,
     /// Open this PDF's page in Notion.
     OpenInNotion,
+    /// Open another PDF at one of its notes.
+    OpenNote {
+        path: PathBuf,
+        page: usize,
+        id: String,
+    },
 }
 
 /// A finished screenshot box.
@@ -158,6 +166,16 @@ struct OpenDoc {
     last_created: Option<String>,
     /// Scroll the pages so this page is at the top, on the next frame.
     scroll_to_page: Option<usize>,
+    /// With it: how far down the page (in points), and how far down the
+    /// window that spot should be (0 to 1).
+    scroll_to_spot: Option<(f32, f32)>,
+    /// The PDF's own bookmarks.
+    outline: Vec<crate::pdf::OutlineItem>,
+    /// Searching the PDF's text.
+    find: crate::find::Finder,
+    figures: crate::find::Figures,
+    /// Small page pictures (`None` if one couldn't be drawn).
+    thumbs: HashMap<usize, Option<TextureHandle>>,
     /// Scroll the notes panel to the active card, on the next frame.
     scroll_notes_to_active: bool,
     current_page: usize,
@@ -371,6 +389,9 @@ pub struct MarkitApp {
     home: Option<crate::home::Home>,
     /// Open the next PDF at this page (a note on the start screen).
     pending_page: Option<usize>,
+    /// … with this note chosen.
+    pending_note: Option<String>,
+    side: side::Side,
     /// The wheel folds to its dot on the start screen, out of the way; it
     /// opens again with the next PDF if it was open.
     wheel_was_open: bool,
@@ -725,6 +746,8 @@ impl MarkitApp {
             recent,
             home: None,
             pending_page: None,
+            pending_note: None,
+            side: Default::default(),
             wheel_was_open: false,
             wheel_rest: None,
             doc: None,
@@ -824,6 +847,11 @@ impl MarkitApp {
             }
         }
         let image_dir = self.store.as_ref().map(|s| s.image_dir(&doc_id));
+        let outline = pdf.outline();
+        let note = self
+            .pending_note
+            .take()
+            .filter(|id| state.find(id).is_some());
         Ok(OpenDoc {
             image_dir,
             pdf,
@@ -835,10 +863,15 @@ impl MarkitApp {
             textures: HashMap::new(),
             selection: None,
             popup_at: None,
-            active: None,
+            active: note.clone(),
             last_created: None,
             scroll_to_page: Some(start),
-            scroll_notes_to_active: false,
+            scroll_to_spot: None,
+            outline,
+            find: Default::default(),
+            figures: Default::default(),
+            thumbs: HashMap::new(),
+            scroll_notes_to_active: note.is_some(),
             current_page: start,
             view_center: None,
             undo: Vec::new(),
@@ -1961,6 +1994,11 @@ impl MarkitApp {
         if (pinch - 1.0).abs() > f32::EPSILON && !phone::is_phone() {
             self.set_zoom(self.zoom * pinch);
         }
+        if self.doc.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F))
+        {
+            self.side.start_search();
+            self.settings.notes_visible = true;
+        }
         if typing || self.doc.is_none() {
             return;
         }
@@ -2605,8 +2643,18 @@ impl MarkitApp {
                             sending: self.notion.sending.is_some(),
                             has_page: self.notion.config.pages.contains_key(&doc.doc_id),
                         };
-                        notes_request =
-                            notes_panel(ui, doc, &mut fmt, diagram_note.as_deref(), notion);
+                        notes_request = side::show(
+                            ui,
+                            doc,
+                            &mut self.side,
+                            side::NotesCtx {
+                                fmt: &mut fmt,
+                                diagram_open: diagram_note.as_deref(),
+                                notion,
+                                store: self.store.as_ref(),
+                                recent: &self.recent,
+                            },
+                        );
                         if fmt != (self.settings.note_font.clone(), self.settings.note_size) {
                             (self.settings.note_font, self.settings.note_size) = fmt;
                             settings_dirty = true;
@@ -2618,6 +2666,9 @@ impl MarkitApp {
         if settings_dirty {
             self.save_settings();
         }
+        if let Some(said) = self.side.notice.take() {
+            self.status = Some((said, false));
+        }
         match notes_request {
             Some(NotesRequest::Screenshot(id)) => self.start_screenshot_for(Some(id)),
             Some(NotesRequest::SavePicture(name)) => self.save_picture_as(&name),
@@ -2625,6 +2676,12 @@ impl MarkitApp {
                 self.open_diagram(&ctx, frame.embedded_views(), id);
             }
             Some(NotesRequest::RemoveDiagram(id)) => self.remove_diagram(&id),
+            Some(NotesRequest::OpenNote { path, page, id }) => {
+                self.pending_page = Some(page);
+                self.pending_note = Some(id);
+                self.pending_open = Some(path);
+                ctx.request_repaint();
+            }
             Some(NotesRequest::ExportMarkdown) => self.export_markdown(),
             Some(NotesRequest::SavePdf) => self.save_pdf_with_marks(),
             Some(NotesRequest::SendToNotion) => self.send_to_notion(&ctx),
@@ -3067,7 +3124,11 @@ fn pages_view(
     if let Some(p) = doc.scroll_to_page.take()
         && let Some(&top) = tops.get(p)
     {
-        area = area.vertical_scroll_offset((top - PAGE_GAP).max(0.0));
+        let to = match doc.scroll_to_spot.take() {
+            Some((y, down)) => top + y * scale - ui.available_height() * down,
+            None => top - PAGE_GAP,
+        };
+        area = area.vertical_scroll_offset(to.max(0.0));
         doc.flick = Vec2::ZERO;
     } else if let Some(to) = scroll_to {
         area = area.scroll_offset(to);
@@ -3280,6 +3341,10 @@ fn pages_view(
                 )
             };
             let pt_to_screen = |p: [f32; 2]| rect.min + Vec2::new(p[0], p[1]) * scale;
+
+            if !tools.hide_overlays {
+                doc.paint_matches(i, &painter, to_screen);
+            }
 
             // Underlines and wavy underlines, drawn over the page.
             for ex in doc
@@ -4547,8 +4612,10 @@ fn notes_panel(
     fmt: &mut (rich::NoteFont, f32),
     diagram_open: Option<&str>,
     notion: NotionButtons,
+    links: &mut side::LinksUi,
+    notice: &mut Option<String>,
 ) -> Option<NotesRequest> {
-    ui.add_space(8.0);
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(glass::title("Notes", 15.0));
         ui.weak(format!("{}", doc.state.excerpts.len()));
@@ -4624,6 +4691,7 @@ fn notes_panel(
 
     let mut delete: Option<String> = None;
     let mut goto: Option<(String, usize)> = None;
+    let mut clip: Option<(String, bool)> = None;
     let mut changed = false;
     // The notes before this frame's change, for Undo.
     let mut before: Option<DocState> = None;
@@ -4695,6 +4763,13 @@ fn notes_panel(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if bin_button(ui, "Delete this mark and its note").clicked() {
                                 delete = Some(id.clone());
+                            }
+                            // (On the chosen note it is under the text.)
+                            if !is_active
+                                && !ex.links.is_empty()
+                                && side::clip_button(ui, ex.links.len(), false).clicked()
+                            {
+                                clip = Some((id.clone(), true));
                             }
                         });
                     });
@@ -4994,7 +5069,29 @@ fn notes_panel(
                             {
                                 request = Some(NotesRequest::Diagram(id.clone()));
                             }
+                            let open = links.is_open(&id);
+                            if side::clip_button(ui, ex.links.len(), open).clicked() {
+                                clip = Some((id.clone(), !ex.links.is_empty()));
+                            }
                         });
+                        if links.is_open(&id) {
+                            match side::links_box(ui, &ex.links, links) {
+                                Some(side::LinkChange::Add(l)) => {
+                                    before.get_or_insert_with(|| snapshot.clone());
+                                    ex.links.push(l);
+                                    ex.updated_at = model::now_string();
+                                    changed = true;
+                                }
+                                Some(side::LinkChange::Remove(k)) => {
+                                    before.get_or_insert_with(|| snapshot.clone());
+                                    ex.links.remove(k);
+                                    ex.updated_at = model::now_string();
+                                    changed = true;
+                                    *notice = Some("Link removed. Undo brings it back.".into());
+                                }
+                                None => {}
+                            }
+                        }
                     }
                 });
                 // Accent bar just inside the card's left edge, kept clear of
@@ -5016,10 +5113,16 @@ fn notes_panel(
         });
 
     if let Some((id, page)) = goto {
-        doc.active = Some(id);
         if page != usize::MAX {
-            doc.scroll_to_page = Some(page);
+            doc.show_note(&id, page);
+            // It is in view already: it was just clicked.
+            doc.scroll_notes_to_active = false;
         }
+        doc.active = Some(id);
+    }
+    if let Some((id, has_links)) = clip {
+        links.toggle(&id, has_links);
+        doc.active = Some(id);
     }
     if let Some(id) = delete {
         before.get_or_insert_with(|| snapshot.clone());
