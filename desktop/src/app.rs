@@ -8,6 +8,7 @@ mod selbar;
 mod side;
 mod split;
 mod syncing;
+mod updating;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -468,6 +469,7 @@ pub struct MarkitApp {
     search_request: Option<String>,
     notion: NotionState,
     sync: syncing::SyncState,
+    update: updating::UpdateState,
     /// On a phone, the zoom that made the page fill the width, and that
     /// width; `None` to work it out on the next frame.
     fitted: Option<(f32, f32)>,
@@ -825,6 +827,7 @@ impl MarkitApp {
             search: None,
             search_request: None,
             sync: Default::default(),
+            update: Default::default(),
             notion: NotionState {
                 config: notion_config,
                 ..Default::default()
@@ -1069,17 +1072,17 @@ impl MarkitApp {
     }
 
     fn open_notion_setup(&mut self, then_send: bool) {
+        let error = self.notion.config.unlock().err();
         let c = &self.notion.config;
         self.notion.setup = Some(NotionSetup {
             token: c.token.clone(),
-        let error = self.notion.config.unlock().err();
             chosen: c.parent.clone(),
             pages: c.parent.clone().into_iter().collect(),
             then_send,
+            error: error.map(|e| format!("{e:#}")),
             ..Default::default()
         });
     }
-            error: error.map(|e| format!("{e:#}")),
 
     /// Sends this PDF's notes to Notion (first asking how, if not set up).
     fn send_to_notion(&mut self, ctx: &egui::Context) {
@@ -2892,6 +2895,7 @@ impl MarkitApp {
         self.notion_window(&ctx);
         self.sync_step(&ctx);
         self.sync_window(&ctx);
+        self.update_step(&ctx);
         self.notion_progress(&ctx);
         if self.doc.is_some() {
             self.search_panel(ui);

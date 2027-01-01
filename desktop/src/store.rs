@@ -84,6 +84,10 @@ pub struct Settings {
     pub sync_folder: Option<PathBuf>,
     /// Copy the PDFs to it too.
     pub sync_pdfs: bool,
+    /// The day a newer version was last looked for.
+    pub update_looked: String,
+    /// The newer version you chose not to hear about again.
+    pub update_skipped: String,
 }
 
 /// The folded tool wheel: a dotted cube that builds itself, the Iron Man
@@ -278,6 +282,8 @@ impl Default for Settings {
             read_voice: 0,
             sync_folder: None,
             sync_pdfs: false,
+            update_looked: String::new(),
+            update_skipped: String::new(),
         }
     }
 }
