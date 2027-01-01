@@ -17,6 +17,8 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "ios")]
+    markitpdf::ios::print_warnings();
     // The app starts itself again like this to read a PDF.
     if std::env::args_os()
         .nth(1)

@@ -490,6 +490,32 @@ fn key_moved(key: &UIKey, down: bool) -> bool {
     found.is_some()
 }
 
+// ----- what goes wrong ----
+
+struct Say;
+
+impl log::Log for Say {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Warn
+    }
+
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            eprintln!("{} {}: {}", r.level(), r.target(), r.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Prints warnings where a Mac that is connected can read them: the window
+/// library only logs why it can't start.
+pub fn print_warnings() {
+    if log::set_logger(&Say).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
 // ----- each frame ------------------------------------------------------------------
 
 /// Gets ready, once the app has a window to draw in.

@@ -88,8 +88,8 @@ jobs:
           xcrun simctl bootstatus "$ipad" -b > /dev/null
           xcrun simctl install "$ipad" target/xcode/Build/Products/Release-iphonesimulator/MarkitPDF.app
           # Once by hand first, to see what it says if it stops.
-          xcrun simctl launch --console-pty "$ipad" com.markitpdf.ipad > start.log 2>&1 &
-          sleep 25; head -c 6000 start.log
+          xcrun simctl launch --stdout="$PWD/start.log" --stderr="$PWD/start.log" "$ipad" com.markitpdf.ipad
+          sleep 20; head -c 6000 start.log
           xcrun simctl terminate "$ipad" com.markitpdf.ipad || true
           TEST_RUNNER_PDF="$PWD/tests/fixtures/sample.pdf" TEST_RUNNER_SHOTS="$PWD/shots" \
             xcodebuild test-without-building -project packaging/ipad/MarkitPDF.xcodeproj -scheme MarkitPDF \

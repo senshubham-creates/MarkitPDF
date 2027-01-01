@@ -43,6 +43,7 @@ eframe = { version = "0.38", features = ["glow"] }
 # The Notion token in the Keychain (src/secret.rs).
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
 block2 = "0.6"
+log = "0.4"
 eframe = { version = "0.38", default-features = false, features = ["system_fonts"] }
 objc2 = "0.6"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes", "AVSpeechSynthesis"] }
