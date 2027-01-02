@@ -168,7 +168,7 @@ impl MarkitApp {
         self.study.is_some() || self.arrange.is_some()
     }
 
-    fn add_pages_from(&mut self, path: &Path) {
+    pub(super) fn add_pages_from(&mut self, path: &Path) {
         let read = || -> anyhow::Result<Added> {
             let bytes = std::fs::read(path)?;
             let doc_id = store::doc_id_for(&bytes);
@@ -328,16 +328,13 @@ impl MarkitApp {
             ) {
                 a.change(|items, chosen| nudge(items, chosen, true));
             }
-            // (On Android each file needs a picker of its own.)
-            if !phone::is_phone()
-                && tool(
-                    ui,
-                    on,
-                    icons::SPLIT,
-                    "Split after",
-                    "Start a new PDF after it",
-                )
-            {
+            if tool(
+                ui,
+                on,
+                icons::SPLIT,
+                "Split after",
+                "Start a new PDF after it",
+            ) {
                 a.change(|items, chosen| {
                     let on = items.iter().any(|i| chosen.contains(&i.id) && !i.cut);
                     for i in items.iter_mut().filter(|i| chosen.contains(&i.id)) {
@@ -363,7 +360,7 @@ impl MarkitApp {
         if save {
             self.save_arranged();
         }
-        if add && let Some(path) = files::pick_pdf() {
+        if add && let Some(path) = files::pick_pdf(files::PdfFor::Pages) {
             self.add_pages_from(&path);
         }
         if close {

@@ -29,10 +29,10 @@ use crate::model::{
     self, DocState, Ink, Mark, MarkKind, PageRect, Priority, STICKY_SIZE, Segment, Style,
 };
 use crate::pdf::PdfDoc;
-use crate::phone::{self, Drag, Touch};
 use crate::rich::{self, Block};
 use crate::selection;
 use crate::store::{self, RecentDoc, Settings, Store};
+use crate::touch::{self, Drag, Touch};
 use crate::wheel::{self, Action, Button, Tool, WheelState, WheelView};
 
 /// Egui points per PDF point at 100% zoom (PDF is 72 dpi, screens ~96).
@@ -239,11 +239,11 @@ struct OpenDoc {
     image_dir: Option<PathBuf>,
     /// Loaded note pictures, by file name (`None` if it couldn't be read).
     pictures: HashMap<String, Option<egui::TextureHandle>>,
-    /// What the fingers on the pages are doing (phones).
+    /// What the fingers on the pages are doing (iPad).
     touch: Touch,
-    /// Scrolling on after a flick, in points a second (phones).
+    /// Scrolling on after a flick, in points a second (iPad).
     flick: Vec2,
-    /// The spot of the pages a scrolling finger holds (phones).
+    /// The spot of the pages a scrolling finger holds (iPad).
     grab: Option<Vec2>,
     /// Where the pages were last frame: zoom, scroll offset and view.
     last_view: Option<(f32, Vec2, Rect)>,
@@ -436,8 +436,6 @@ pub struct MarkitApp {
     /// The wheel folds to its dot on the start screen, out of the way; it
     /// opens again with the next PDF if it was open.
     wheel_was_open: bool,
-    /// Where the folded wheel stays on a phone.
-    wheel_rest: Option<Pos2>,
     doc: Option<OpenDoc>,
     zoom: f32,
     /// Colour, tool, Merge highlights, notes panel and wheel position; saved.
@@ -468,15 +466,15 @@ pub struct MarkitApp {
     /// Text to look up on Google on the next frame.
     search_request: Option<String>,
     notion: NotionState,
+    #[cfg(target_os = "ios")]
+    fingers: touch::Fingers,
     sync: syncing::SyncState,
     update: updating::UpdateState,
-    /// On a phone, the zoom that made the page fill the width, and that
+    /// On an iPad, the zoom that made the page fill the width, and that
     /// width; `None` to work it out on the next frame.
     fitted: Option<(f32, f32)>,
     /// The long press that already brought up the wheel (when it began).
     held: Option<f64>,
-    #[cfg(target_os = "android")]
-    fingers: phone::Fingers,
 }
 
 /// Sending notes to Notion: the saved connection, the setup window and a
@@ -526,7 +524,7 @@ impl MarkitApp {
             format!(
                 "{}: {}",
                 crate::stickers::label(&art),
-                phone::say(
+                touch::say(
                     "click the page to place it (Shift-click for more, Esc to stop)",
                     "tap the page to place it",
                 )
@@ -715,7 +713,7 @@ impl MarkitApp {
             .and_then(|e| e.to_str())
             .unwrap_or("png")
             .to_ascii_lowercase();
-        let dest = store.root().join(format!("background.{ext}"));
+        let dest = store.root().join(format!("{}.{ext}", store::BACKGROUND));
         match std::fs::copy(path, &dest) {
             Ok(_) => {
                 self.settings.background = Some(dest);
@@ -775,6 +773,15 @@ impl MarkitApp {
             .map(|s| crate::notion::Config::load(s.root()))
             .unwrap_or_default();
         let settings = store.as_ref().map(|s| s.settings()).unwrap_or_default();
+        #[cfg(target_os = "ios")]
+        let settings = {
+            crate::ios::start(&cc.egui_ctx);
+            let mut s = settings;
+            if s.sync_folder.is_some() {
+                s.sync_folder = crate::ios::sync_folder();
+            }
+            s
+        };
         cc.egui_ctx.set_theme(settings.appearance.theme());
         glass::install(&cc.egui_ctx, settings.theme);
         let wheel = WheelState {
@@ -805,7 +812,6 @@ impl MarkitApp {
             arrange: None,
             pane: None,
             wheel_was_open: false,
-            wheel_rest: None,
             doc: None,
             zoom: 1.0,
             settings,
@@ -827,6 +833,8 @@ impl MarkitApp {
             search: None,
             clips: Default::default(),
             search_request: None,
+            #[cfg(target_os = "ios")]
+            fingers: Default::default(),
             sync: Default::default(),
             update: Default::default(),
             notion: NotionState {
@@ -835,8 +843,6 @@ impl MarkitApp {
             },
             fitted: None,
             held: None,
-            #[cfg(target_os = "android")]
-            fingers: Default::default(),
         }
     }
 
@@ -866,8 +872,7 @@ impl MarkitApp {
                 }
                 self.doc = Some(doc);
                 self.fitted = None;
-                // On a phone the open wheel would cover the page.
-                if std::mem::take(&mut self.wheel_was_open) && !phone::is_phone() {
+                if std::mem::take(&mut self.wheel_was_open) {
                     self.wheel.open = true;
                 }
             }
@@ -972,7 +977,7 @@ impl MarkitApp {
     }
 
     fn pick_and_open(&mut self) {
-        if let Some(path) = files::pick_pdf() {
+        if let Some(path) = files::pick_pdf(files::PdfFor::Reading) {
             self.open_path(&path);
         }
     }
@@ -1440,7 +1445,7 @@ impl MarkitApp {
         let inset = glass::INSET;
         let mut close = false;
         let full = ui.max_rect().width();
-        let panel = side_panel(ui, "search", (full * 0.32).max(380.0))
+        let panel = side_panel("search", (full * 0.32).max(380.0))
             .min_size(320.0)
             .frame(glass::panel_frame(
                 dark,
@@ -1575,9 +1580,9 @@ impl MarkitApp {
             doc.popup_at = None;
             doc.snip = Some(Snip { drag: None, target });
             self.status = Some((
-                phone::say(
+                touch::say(
                     "Screenshot: drag a box over the page (Esc to cancel)",
-                    "Screenshot: drag a box over the page (Back to cancel)",
+                    "Screenshot: drag a box over the page",
                 )
                 .into(),
                 false,
@@ -1917,7 +1922,7 @@ impl MarkitApp {
         let inset = glass::INSET;
         let mut done = false;
         let full = ui.max_rect().width();
-        let panel = side_panel(ui, "diagram", (full * 0.45).max(420.0))
+        let panel = side_panel("diagram", (full * 0.45).max(420.0))
             .min_size(360.0)
             .frame(glass::panel_frame(
                 dark,
@@ -1956,80 +1961,39 @@ impl MarkitApp {
         }
     }
 
-    // ----- phones ------------------------------------------------------------
+    // ----- iPad --------------------------------------------------------------
 
-    #[cfg(target_os = "android")]
-    fn android_event(&mut self, event: crate::android::Event) {
-        use crate::android::Event;
+    /// Something the iPad answered or told the app.
+    #[cfg(target_os = "ios")]
+    fn ipad_event(&mut self, ctx: &egui::Context, event: crate::ios::Event) {
+        use crate::ios::Event;
+        use files::PdfFor;
         match event {
-            Event::Open(path) => match crate::android::keep_pdf(&path, &self.recent) {
-                Ok(path) => self.pending_open = Some(path),
-                Err(e) => self.status = Some((format!("Could not open that PDF: {e}"), true)),
-            },
+            Event::Pdf(what, path) => {
+                let Some(store) = &self.store else { return };
+                match store.keep_pdf(&path, &self.recent) {
+                    Ok(path) => match what {
+                        PdfFor::Reading => self.pending_open = Some(path),
+                        PdfFor::Beside => self.open_beside(&path),
+                        PdfFor::Pages => self.add_pages_from(&path),
+                    },
+                    Err(e) => self.status = Some((format!("Could not open that PDF: {e:#}"), true)),
+                }
+            }
             Event::Background(path) => {
                 self.use_background(&path);
                 self.save_settings();
             }
-            Event::NotePicture(path) => {
-                if let Some(id) = self.doc.as_ref().and_then(|d| d.active.clone()) {
-                    match crate::clip::picture_file(&path) {
-                        Ok(p) => self.add_picture(&id, &p),
-                        Err(e) => self.status = Some((format!("{e:#}"), true)),
-                    }
-                }
-            }
+            Event::NotePictures(id, paths) => self.add_picture_files(ctx, &id, paths),
+            Event::SyncFolder(path) => self.sync_through(path),
             Event::Saved(name) => self.status = Some((format!("Saved {name}"), false)),
-            Event::Failed(why) => self.status = Some((why, true)),
-            Event::Back => {
-                if !self.go_back() {
-                    crate::android::command("leave", &[]);
-                }
-            }
             Event::Pause => self.save_now(),
         }
     }
 
-    /// The Back button: closes whatever is open on top, then the PDF.
-    /// False when there is nothing left to close.
-    #[cfg(target_os = "android")]
-    fn go_back(&mut self) -> bool {
-        if self.notion.setup.take().is_some()
-            || std::mem::take(&mut self.tray.open)
-            || self.menu_at.take().is_some()
-            || std::mem::take(&mut self.wheel.palette_open)
-            || std::mem::take(&mut self.wheel.stickers_open)
-        {
-            return true;
-        }
-        if let Some(s) = self.search.take() {
-            s.close();
-            return true;
-        }
-        if let Some(ed) = &mut self.diagram {
-            ed.start_closing();
-            return true;
-        }
-        let Some(doc) = &mut self.doc else {
-            return false;
-        };
-        if doc.editing.is_some() || doc.snip.is_some() || doc.placing.is_some() {
-            doc.finish_editing();
-            doc.snip = None;
-            doc.placing = None;
-            self.status = None;
-            return true;
-        }
-        // Back to the start screen.
-        self.save_now();
-        self.doc = None;
-        self.home = None;
-        self.status = None;
-        true
-    }
-
-    /// Where a finger has just been held still for a moment, on a phone.
+    /// Where a finger has just been held still for a moment, on an iPad.
     fn long_press(&mut self, ctx: &egui::Context) -> Option<Pos2> {
-        if !phone::is_phone() || !matches!(self.doc.as_ref()?.touch, Touch::Idle | Touch::Scroll) {
+        if !touch::is_touch() || !matches!(self.doc.as_ref()?.touch, Touch::Idle | Touch::Scroll) {
             return None;
         }
         // Not on the wheel itself: that is pressed, or about to be dragged.
@@ -2115,8 +2079,8 @@ impl MarkitApp {
         if zoom_reset {
             self.set_zoom(1.0);
         }
-        // On a phone the pages handle the pinch, to zoom at the fingers.
-        if (pinch - 1.0).abs() > f32::EPSILON && !phone::is_phone() {
+        // On an iPad the pages handle the pinch, to zoom at the fingers.
+        if (pinch - 1.0).abs() > f32::EPSILON && !touch::is_touch() {
             self.set_zoom(self.zoom * pinch);
         }
         if self.doc.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F))
@@ -2196,46 +2160,15 @@ impl MarkitApp {
             fav_stickers: self.settings.fav_stickers.clone(),
             style: self.settings.wheel_style,
         };
-        // On a phone it also keeps out of the way of the keyboard.
+        // On an iPad it also keeps out of the way of the keyboard.
         let hidden =
-            !matches!(self.shot, Shot::Idle) || (phone::is_phone() && ui.ctx().text_edit_focused());
-        // Folded, the wheel rests by the right edge of the page, or where it was
-        // last put. Opening moves it, as it takes the whole width.
-        let folded = phone::is_phone() && !self.wheel.open;
-        if folded && self.wheel_rest.is_none() {
-            let r = ui.max_rect();
-            self.wheel_rest = Some(Pos2::new(r.right(), r.top() + r.height() * 0.42));
-        }
-        if folded {
-            self.wheel.center = self.wheel_rest;
-        }
+            !matches!(self.shot, Shot::Idle) || (touch::is_touch() && ui.ctx().text_edit_focused());
         let out = wheel::show(ui, &mut self.wheel, &view, hidden);
-        if folded && !self.wheel.open && ui.ctx().dragged_id().is_some() {
-            self.wheel_rest = self.wheel.center;
-        }
         let mut save = out.changed && ui.ctx().dragged_id().is_none();
-        // On a phone the open wheel covers the page, so it folds once
-        // something is chosen that is then used on the page.
-        if phone::is_phone()
-            && match out.action {
-                Some(Action::Tool(_) | Action::Ink(_) | Action::Sticker { .. }) => true,
-                Some(Action::StickerLibrary) => true,
-                Some(Action::Button(b)) => !matches!(
-                    b,
-                    Button::Undo | Button::Redo | Button::Menu | Button::Merge | Button::Stickers
-                ),
-                _ => false,
-            }
-        {
-            self.wheel.open = false;
-            self.wheel.stickers_open = false;
-            save = true;
-        }
         match out.action {
             None => {}
             Some(Action::ZoomIn) => self.set_zoom(self.zoom * 1.2),
             Some(Action::ZoomOut) => self.set_zoom(self.zoom / 1.2),
-            Some(Action::ZoomReset) if phone::is_phone() => self.fitted = None,
             Some(Action::ZoomReset) => self.set_zoom(1.0),
             Some(Action::Tool(t)) => self.set_tool(t),
             Some(Action::Ink(ink)) => {
@@ -2343,13 +2276,6 @@ impl MarkitApp {
         } else {
             (pivot, pos)
         };
-        // On a phone, in the middle: there is no room beside the wheel.
-        let phone = phone::is_phone();
-        let (pivot, pos) = if phone {
-            (Align2::CENTER_CENTER, screen.center())
-        } else {
-            (pivot, pos)
-        };
         let current = self.doc.as_ref().map(|d| d.doc_id.clone());
         let has_doc = self.doc.is_some();
         let mut close = false;
@@ -2362,7 +2288,7 @@ impl MarkitApp {
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .pivot(pivot)
-            .constrain(true)
+            .constrain_to(touch::clear_area(ctx.content_rect()))
             .show(ctx, |ui| {
                 let mut rows = |ui: &mut egui::Ui| {
                     ui.set_min_width(240.0);
@@ -2396,7 +2322,7 @@ impl MarkitApp {
                     });
                     ui.add_enabled_ui(has_doc, |ui| {
                         options_row(ui, |ui| {
-                            if crate::speech::AVAILABLE && ui.button("Read aloud").clicked() {
+                            if ui.button("Read aloud").clicked() {
                                 do_read = true;
                             }
                             if ui.button("Flashcards").clicked() {
@@ -2406,9 +2332,7 @@ impl MarkitApp {
                                 do_arrange = true;
                             }
                             let text = "Two PDFs side by side";
-                            if !phone::is_phone()
-                                && ui.selectable_label(self.pane.is_some(), text).clicked()
-                            {
+                            if ui.selectable_label(self.pane.is_some(), text).clicked() {
                                 do_split = true;
                             }
                         });
@@ -2416,7 +2340,7 @@ impl MarkitApp {
                     if ui.button("Notion settings…").clicked() {
                         do_notion_setup = true;
                     }
-                    if !phone::is_phone() && ui.button("Sync notes…").clicked() {
+                    if ui.button("Sync notes…").clicked() {
                         self.sync.open = true;
                         close = true;
                     }
@@ -2577,8 +2501,7 @@ impl MarkitApp {
         }
         // A press on the wheel is left to the wheel (its menu button toggles
         // the menu); a press anywhere else closes it.
-        let on_wheel =
-            |p: Pos2| !phone && !no_wheel && p.distance(wheel_center) <= wheel::reach(true, false);
+        let on_wheel = |p: Pos2| !no_wheel && p.distance(wheel_center) <= wheel::reach(true, false);
         let clicked_outside = ctx.input(|i| {
             i.pointer.any_pressed()
                 && i.pointer
@@ -2619,32 +2542,11 @@ impl MarkitApp {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
-        let narrow = phone::narrow(ui.max_rect().width());
         // The title stands out; the rest is small.
         if let Some(f) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Body) {
             f.size = 11.5;
         }
         ui.horizontal_centered(|ui| {
-            if narrow && let Some(doc) = &self.doc {
-                // Room for the page, and one message or the title.
-                ui.weak(format!(
-                    "{} / {}",
-                    doc.current_page + 1,
-                    doc.pdf.page_count()
-                ));
-                ui.separator();
-                let (text, error) = match &self.status {
-                    Some((msg, error)) => (RichText::new(msg), *error),
-                    None => (glass::title(&doc.title, 14.0), false),
-                };
-                let text = if error {
-                    text.color(Color32::from_rgb(0xdc, 0x26, 0x26))
-                } else {
-                    text
-                };
-                ui.add(egui::Label::new(text).truncate());
-                return;
-            }
             if let Some(doc) = &self.doc {
                 ui.label(glass::title(&truncate(&doc.title, 60), 14.0))
                     .on_hover_text(&doc.title);
@@ -2752,9 +2654,9 @@ impl MarkitApp {
     /// Everything in the window, each frame.
     fn window(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        #[cfg(target_os = "android")]
-        for event in crate::android::take_events() {
-            self.android_event(event);
+        #[cfg(target_os = "ios")]
+        for event in crate::ios::take_events() {
+            self.ipad_event(&ctx, event);
         }
         if let Some(p) = self.pending_open.take() {
             self.open_path(&p);
@@ -2786,7 +2688,7 @@ impl MarkitApp {
         let night = self.settings.start_dark;
         let k = ctx.animate_bool_with_time(Id::unique("start-dark"), night, 0.35);
         crate::inkhome::set_night(if ink_home { k } else { 0.0 });
-        // It fills the whole screen, also behind a phone's status bar.
+        // It fills the whole screen, also behind an iPad's status bar.
         let screen = ctx.viewport_rect();
         let backdrop = ui.painter().with_clip_rect(screen);
         if ink_home {
@@ -2794,10 +2696,9 @@ impl MarkitApp {
         } else if !self.paint_background(&ctx, &backdrop, screen) {
             glass::backdrop(&backdrop, screen, dark);
         }
-        #[cfg(target_os = "android")]
-        crate::android::set_bars(if ink_home { night } else { dark });
         let inset = glass::INSET;
-        if !ink_home || self.status.is_some() {
+        // (Typing on an iPad: its keyboard leaves little room.)
+        if (!ink_home || self.status.is_some()) && !touch::keyboard_up(&ctx) {
             egui::Panel::bottom("footer")
                 .show_separator_line(false)
                 .exact_size(32.0 + inset as f32)
@@ -2812,6 +2713,10 @@ impl MarkitApp {
                     Margin::symmetric(14, 0),
                 ))
                 .show(ui, |ui| self.footer(ui));
+        } else {
+            // The boxes after it stay the same ones to egui: else the one
+            // being typed in would lose the keyboard as it opens.
+            ui.skip_ahead_auto_ids(1);
         }
 
         let mut notes_request = None;
@@ -2821,27 +2726,15 @@ impl MarkitApp {
         }
         let mut settings_dirty = false;
         let diagram_note = self.diagram.as_ref().map(|e| e.note_id.clone());
-        // On a phone, draw.io and Google take the whole screen, and the
-        // notes go under the page when the phone is upright.
-        let full_screen = phone::is_phone() && (self.diagram.is_some() || self.search.is_some());
-        let below = phone::narrow(ui.max_rect().width());
         // (While studying, the notes would give the answers away.)
-        if self.doc.is_some() && self.settings.notes_visible && !full_screen && !self.covered() {
-            let panel = if below {
-                let h = ui.max_rect().height();
-                egui::Panel::bottom("notes-below")
-                    .default_size(h * 0.4)
-                    .min_size(150.0)
-                    .max_size((h * 0.75).max(150.0))
-            } else {
-                egui::Panel::right("notes")
-                    .default_size(if phone::is_phone() { 320.0 } else { 360.0 })
-                    .min_size(260.0)
-            };
+        if self.doc.is_some() && self.settings.notes_visible && !self.covered() {
+            let panel = egui::Panel::right("notes")
+                .default_size(360.0)
+                .min_size(260.0);
             let panel = panel.resizable(true).frame(glass::panel_frame(
                 dark,
                 Margin {
-                    left: if below { inset } else { 0 },
+                    left: 0,
                     right: inset,
                     top: inset,
                     bottom: inset,
@@ -2849,10 +2742,6 @@ impl MarkitApp {
                 Margin::symmetric(12, 6),
             ));
             let panel = show_panel(ui, panel, |ui| {
-                if below {
-                    // Keep its height however few notes there are.
-                    ui.set_min_height(ui.available_height());
-                }
                 glass::sheen(
                     ui.painter(),
                     ui.max_rect().expand2(Vec2::new(12.0, 6.0)),
@@ -2935,13 +2824,8 @@ impl MarkitApp {
         // On a Mac the window's title bar is see-through (the traffic
         // lights sit over the backdrop), so pages start below it.
         let top = if cfg!(target_os = "macos") { 28 } else { 0 };
-        // The pages end where the notes do, a little above the footer. (Notes
-        // under the pages have that space above them already.)
-        let gap = if self.doc.is_some() && !(below && notes_rect.is_some()) {
-            inset
-        } else {
-            0
-        };
+        // The pages end where the notes do, a little above the footer.
+        let gap = if self.doc.is_some() { inset } else { 0 };
         let mut snipped = None;
         let tools = PageTools {
             merge: self.settings.merge,
@@ -2965,9 +2849,9 @@ impl MarkitApp {
                 } else if self.pane.is_some() && self.doc.is_some() {
                     snipped = self.two_panes(ui, &tools);
                 } else if let Some(doc) = &mut self.doc {
-                    if phone::is_phone() && ui.available_width() > 50.0 {
-                        // Fill the width, and again when the phone is
-                        // turned, unless you have zoomed since.
+                    if touch::is_touch() && ui.available_width() > 50.0 {
+                        // Fill the width, and again when the space
+                        // changes, unless you have zoomed since.
                         let w = ui.available_width();
                         let refit = self
                             .fitted
@@ -2991,12 +2875,12 @@ impl MarkitApp {
         // On top of everything else, and movable; only once a PDF is open.
         if self.covered() {
             self.menu_at = None;
-        } else if self.doc.is_some() && !full_screen && self.no_wheel() {
+        } else if self.doc.is_some() && self.no_wheel() {
             // (The menu first: the click that opens it is not one outside it.)
             let at = self.menu_at.unwrap_or_default();
             self.wheel_menu(ui.ctx(), at);
             self.selection_bar(ui.ctx());
-        } else if self.doc.is_some() && !full_screen {
+        } else if self.doc.is_some() {
             self.tool_wheel(ui);
         } else {
             self.menu_at = None;
@@ -3026,7 +2910,7 @@ impl MarkitApp {
         });
         let double = double
             .filter(|p| !notes_rect.is_some_and(|r| r.contains(*p)) && !ctx.text_edit_focused());
-        // On a phone a long press does.
+        // On an iPad a long press does.
         let held = self
             .long_press(&ctx)
             .filter(|p| !notes_rect.is_some_and(|r| r.contains(*p)) && !ctx.text_edit_focused());
@@ -3036,21 +2920,19 @@ impl MarkitApp {
             if let Some(at) = right.or(held)
                 && !notes_rect.is_some_and(|r| r.contains(at))
                 && self.doc.is_some()
-                && !full_screen
                 && !egui::Popup::is_any_open(&ctx)
                 && matches!(self.shot, Shot::Idle)
             {
                 self.open_bar(at);
             }
         } else if let Some(at) = right.or(double).or(held)
-            && !full_screen
             && !egui::Popup::is_any_open(&ctx)
             && matches!(self.shot, Shot::Idle)
         {
             let grid = self.settings.wheel_style == store::WheelStyle::Cube && !glass::ink();
             // Over the pages, not over the notes panel beside them.
             let mut page = ctx.content_rect();
-            if let Some(r) = notes_rect.filter(|r| at.x < r.left() && !phone::is_phone()) {
+            if let Some(r) = notes_rect.filter(|r| at.x < r.left()) {
                 page.max.x = r.left();
             }
             self.wheel.summon_or_close(at, page, grid);
@@ -3100,23 +2982,9 @@ impl MarkitApp {
     }
 }
 
-impl eframe::App for MarkitApp {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // Keep clear of a phone's status bar, camera and keyboard. On a
-        // computer this is the whole window.
-        let clear = ui.ctx().content_rect();
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(clear));
-        self.window(&mut inner, frame);
-    }
-    #[cfg(target_os = "android")]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        crate::android::add_input(raw_input, ctx.pixels_per_point());
-        if self.fingers.step(&mut raw_input.events) {
-            ctx.request_repaint();
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+impl MarkitApp {
+    /// Saves everything before the app closes.
+    fn leave(&mut self) {
         if let Some(doc) = &mut self.doc {
             doc.finish_editing();
         }
@@ -3124,15 +2992,39 @@ impl eframe::App for MarkitApp {
         self.save_now();
         self.sync_last(&egui::Context::default());
     }
+}
+
+impl eframe::App for MarkitApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Keep clear of an iPad's status bar and keyboard. On a
+        // computer this is the whole window.
+        let clear = touch::clear_area(ui.ctx().content_rect());
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(clear));
+        self.window(&mut inner, frame);
+    }
+
+    #[cfg(target_os = "ios")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::ios::add_input(raw_input);
+        if self.fingers.step(&mut raw_input.events) {
+            ctx.request_repaint();
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn on_exit(&mut self) {
+        self.leave();
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.leave();
+    }
 
     /// Moves the diagram editor's web view to where the panel put it.
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
-        #[cfg(target_os = "android")]
-        {
-            crate::android::handle_output(ctx, &mut output.platform_output);
-            let unsaved = self.doc.as_ref().is_some_and(|d| d.dirty_since.is_some());
-            crate::android::set_unsaved(unsaved);
-        }
+        #[cfg(target_os = "ios")]
+        crate::ios::handle_output(ctx, &mut output.platform_output);
         if let Some(ed) = &mut self.diagram {
             let view = output
                 .platform_output
@@ -3244,17 +3136,9 @@ fn show_panel<R>(
     shown
 }
 
-/// The panel for draw.io or Google: beside the notes, or the whole screen
-/// on a phone.
-fn side_panel(ui: &egui::Ui, id: &'static str, width: f32) -> egui::Panel {
-    let panel = egui::Panel::right(id);
-    if phone::is_phone() {
-        panel
-            .resizable(false)
-            .exact_size(ui.available_rect_before_wrap().width())
-    } else {
-        panel.resizable(true).default_size(width)
-    }
+/// The panel for draw.io or Google: beside the notes.
+fn side_panel(id: &'static str, width: f32) -> egui::Panel {
+    egui::Panel::right(id).resizable(true).default_size(width)
 }
 
 /// The zoom at which the widest page fills `width` (at most 100%).
@@ -3363,13 +3247,13 @@ fn touch_pages(ctx: &egui::Context, doc: &mut OpenDoc, zoom: &mut f32) -> Option
         let layout = |z: f32| PageStack::new(&doc.pdf.page_sizes, z * BASE_SCALE, view.width());
         let (old, new) = (layout(was_zoom), layout(*zoom));
         let spot = old.moved_to((offset + before).to_pos2(), &new);
-        return Some(phone::keep_under(spot, now));
+        return Some(touch::keep_under(spot, now));
     }
     if down {
         doc.flick = Vec2::ZERO;
     } else if doc.flick != Vec2::ZERO {
         let to = offset - doc.flick * dt;
-        doc.flick = phone::coast(doc.flick, dt);
+        doc.flick = touch::coast(doc.flick, dt);
         ctx.request_repaint();
         return Some(to.max(Vec2::ZERO));
     }
@@ -3440,8 +3324,8 @@ fn pages_view(
     zoom: &mut f32,
 ) -> Option<Snipped> {
     let ctx = ui.ctx().clone();
-    let phone = phone::is_phone();
-    let scroll_to = if phone {
+    let fingers = touch::is_touch();
+    let scroll_to = if fingers {
         touch_pages(&ctx, doc, zoom)
     } else {
         None
@@ -3471,7 +3355,7 @@ fn pages_view(
     let mut area = ScrollArea::both()
         .id_salt(("pages", tools.right))
         .auto_shrink(false);
-    if phone {
+    if fingers {
         // One finger marks or scrolls: that is decided here, not by egui.
         area = area.scroll_source(egui::containers::scroll_area::ScrollSource {
             drag: egui::containers::scroll_area::DragScroll::Never,
@@ -3604,11 +3488,11 @@ fn pages_view(
             painter.rect_filled(rect, 0.0, paper);
 
             // Page image, rendered at screen resolution (re-rendered when zoom changes a lot).
-            // Not larger than the graphics chip takes, nor (on a phone) than
+            // Not larger than the graphics chip takes, nor (on an iPad) than
             // its memory likes.
             let max_side =
                 ctx.input(|i| i.max_texture_side)
-                    .min(if phone { 4096 } else { usize::MAX }) as f32;
+                    .min(if fingers { 4096 } else { usize::MAX }) as f32;
             let fit = (max_side / (size.max_elem() * ppp)).min(1.0);
             let want_px = (size.x * ppp * fit).floor().max(1.0) as u32;
             // While pinching, the page is stretched; it's drawn sharp after.
@@ -4034,13 +3918,13 @@ fn pages_view(
             let press = ctx
                 .input(|inp| inp.pointer.press_origin())
                 .or(resp.interact_pointer_pos());
-            if phone {
+            if fingers {
                 if resp.drag_started()
                     && doc.touch == Touch::Idle
                     && let Some((from, to)) = press.zip(resp.interact_pointer_pos())
                 {
                     let drag = finger_drag(doc, tool, i, to_page(from), 9.0 / scale);
-                    doc.touch = phone::decide(drag, to - from);
+                    doc.touch = touch::decide(drag, to - from);
                     // Follows the finger from where it landed.
                     if doc.touch == Touch::Scroll
                         && let Some((_, offset, _)) = doc.last_view
@@ -4307,7 +4191,7 @@ fn pages_view(
                         && let (Some(sel), Some(p)) = (doc.selection, resp.interact_pointer_pos())
                     {
                         let (mut s, mut e) = sel.range();
-                        if phone {
+                        if fingers {
                             // Fingers are blunt: take whole words.
                             (s, e) = selection::whole_words(doc.pdf.chars(i), s, e);
                             doc.selection = Some(Selection {
@@ -4967,7 +4851,13 @@ fn notes_panel(
         0 => "None yet".to_string(),
         n => format!("{n} so far"),
     };
-    banner::show(ui, banner::Banner::Notes, &line);
+    let typing = touch::keyboard_up(ui.ctx());
+    if !typing {
+        banner::show(ui, banner::Banner::Notes, &line);
+    } else {
+        // (As for the footer.)
+        ui.skip_ahead_auto_ids(1);
+    }
     if doc.state.excerpts.is_empty() {
         ui.add_space(12.0);
         ui.weak(
@@ -4980,78 +4870,73 @@ fn notes_panel(
     let mut request = None;
     let image_dir = doc.image_dir.clone();
     // Export, always in reach at the bottom of the notes.
-    egui::Panel::bottom("notes-export")
-        .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
-        .show_separator_line(false)
-        .show(ui, |ui| {
-            if let Some(f) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button) {
-                f.size = 12.0;
-            }
-            // One row of short names on an upright phone.
-            let short = phone::narrow(ui.available_width());
-            let say = |long: &'static str, brief: &'static str| if short { brief } else { long };
-            let files = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
-                if ui
-                    .button(say("⬆ Export notes", "⬆ Export"))
-                    .on_hover_text("Save all notes as a Markdown file")
-                    .clicked()
-                {
-                    *request = Some(NotesRequest::ExportMarkdown);
+    if !typing {
+        egui::Panel::bottom("notes-export")
+            .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                if let Some(f) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button) {
+                    f.size = 12.0;
                 }
-                if ui
-                    .button(say("Save PDF with marks", "Save PDF"))
-                    .on_hover_text("Save a copy of the PDF with your highlights and notes in it")
-                    .clicked()
-                {
-                    *request = Some(NotesRequest::SavePdf);
-                }
-            };
-            let to_notion = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
-                let label = if notion.sending {
-                    say("Sending to Notion…", "Sending…")
-                } else {
-                    say("Send to Notion", "Notion")
+                let files = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
+                    if ui
+                        .button("⬆ Export notes")
+                        .on_hover_text("Save all notes as a Markdown file")
+                        .clicked()
+                    {
+                        *request = Some(NotesRequest::ExportMarkdown);
+                    }
+                    if ui
+                        .button("Save PDF with marks")
+                        .on_hover_text(
+                            "Save a copy of the PDF with your highlights and notes in it",
+                        )
+                        .clicked()
+                    {
+                        *request = Some(NotesRequest::SavePdf);
+                    }
                 };
-                let send = ui.add_enabled(
-                    !notion.sending,
-                    egui::Button::new(egui::RichText::new(format!("N  {label}")).strong()),
-                );
-                if send
-                    .on_hover_text(
-                        "Make a Notion page with every highlight, note, picture and \
+                let to_notion = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
+                    let label = if notion.sending {
+                        "Sending to Notion…"
+                    } else {
+                        "Send to Notion"
+                    };
+                    let send = ui.add_enabled(
+                        !notion.sending,
+                        egui::Button::new(egui::RichText::new(format!("N  {label}")).strong()),
+                    );
+                    if send
+                        .on_hover_text(
+                            "Make a Notion page with every highlight, note, picture and \
                          marked page, formatted. Sending again replaces it.",
-                    )
-                    .clicked()
-                {
-                    *request = Some(NotesRequest::SendToNotion);
-                }
-                if notion.has_page && ui.button(say("Open in Notion ↗", "Open ↗")).clicked() {
-                    *request = Some(NotesRequest::OpenInNotion);
-                }
-            };
-            let cards = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
-                if ui
-                    .button(say("Flashcards", "Cards"))
-                    .on_hover_text("Go through your highlights with the key words hidden")
-                    .clicked()
-                {
-                    *request = Some(NotesRequest::Flashcards);
-                }
-            };
-            if short {
-                ui.horizontal_wrapped(|ui| {
-                    files(ui, &mut request);
-                    to_notion(ui, &mut request);
-                    cards(ui, &mut request);
-                });
-            } else {
+                        )
+                        .clicked()
+                    {
+                        *request = Some(NotesRequest::SendToNotion);
+                    }
+                    if notion.has_page && ui.button("Open in Notion ↗").clicked() {
+                        *request = Some(NotesRequest::OpenInNotion);
+                    }
+                };
+                let cards = |ui: &mut egui::Ui, request: &mut Option<NotesRequest>| {
+                    if ui
+                        .button("Flashcards")
+                        .on_hover_text("Go through your highlights with the key words hidden")
+                        .clicked()
+                    {
+                        *request = Some(NotesRequest::Flashcards);
+                    }
+                };
                 ui.horizontal_wrapped(|ui| files(ui, &mut request));
                 ui.horizontal_wrapped(|ui| {
                     to_notion(ui, &mut request);
                     cards(ui, &mut request);
                 });
-            }
-        });
+            });
+    } else {
+        ui.skip_ahead_auto_ids(1);
+    }
 
     let mut delete: Option<String> = None;
     let mut goto: Option<(String, usize)> = None;

@@ -1,15 +1,12 @@
 // Release builds on Windows open no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(not(target_os = "android"))]
 use eframe::egui;
-#[cfg(not(target_os = "android"))]
 use markitpdf::app::MarkitApp;
 
 /// The app's own icon for the window, taskbar and (on a Mac, when run
 /// outside the .app bundle) the Dock. Bundled builds also carry it as
 /// `assets/icon/markitpdf.icns` (Mac) and `markitpdf.ico` (Windows .exe).
-#[cfg(not(target_os = "android"))]
 fn app_icon() -> egui::IconData {
     // Mac icons leave a margin round the tile, as the system's own do.
     #[cfg(target_os = "macos")]
@@ -19,12 +16,9 @@ fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 
-/// The Android app starts in `markitpdf::android` instead.
-#[cfg(target_os = "android")]
-fn main() {}
-
-#[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result {
+    #[cfg(target_os = "ios")]
+    markitpdf::ios::print_warnings();
     // The app starts itself again like this to read a PDF.
     if std::env::args_os()
         .nth(1)
@@ -39,14 +33,17 @@ fn main() -> eframe::Result {
     {
         markitpdf::apart::tries::serve();
     }
-    if let Ok(app) = std::env::current_exe() {
+    // (An iPad lets no app start a program, and keeps each app to itself.)
+    if cfg!(not(target_os = "ios"))
+        && let Ok(app) = std::env::current_exe()
+    {
         markitpdf::apart::read_with(app);
     }
 
     // `markitpdf path/to/file.pdf` opens that file (also used by "Open with" on Windows).
     let open_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
 
-    let size = markitpdf::phone::preview().unwrap_or(egui::Vec2::new(1280.0, 860.0));
+    let size = markitpdf::touch::preview().unwrap_or(egui::Vec2::new(1280.0, 860.0));
     let viewport = egui::ViewportBuilder::default()
         .with_title("MarkitPDF")
         .with_app_id("com.markitpdf.MarkitPDF")
@@ -66,17 +63,36 @@ fn main() -> eframe::Result {
     // macOS). If that can't start, e.g. in a virtual machine without GPU
     // drivers, fall back to OpenGL.
     let run = |renderer: eframe::Renderer, open_path: Option<std::path::PathBuf>| {
-        let options = eframe::NativeOptions {
+        #[cfg_attr(not(target_os = "ios"), expect(unused_mut))]
+        let mut options = eframe::NativeOptions {
             viewport: viewport.clone(),
             renderer,
             ..Default::default()
         };
+        // Ask an iPad for no more than it has: the window library asks for
+        // the usual limits, and quits where one is lower (older iPads, and
+        // the simulator).
+        #[cfg(target_os = "ios")]
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+        {
+            let usual = setup.device_descriptor.clone();
+            setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+                let mut device = usual(adapter);
+                device.required_limits = device
+                    .required_limits
+                    .or_worse_values_from(&adapter.limits());
+                device
+            });
+        }
         eframe::run_native(
             "MarkitPDF",
             options,
             Box::new(move |cc| Ok(Box::new(MarkitApp::new(cc, open_path)))),
         )
     };
+    #[cfg(target_os = "ios")]
+    return run(eframe::Renderer::Wgpu, open_path);
+    #[cfg(not(target_os = "ios"))]
     match run(eframe::Renderer::Wgpu, open_path.clone()) {
         Err(e) => {
             eprintln!("GPU renderer failed ({e}); trying OpenGL");

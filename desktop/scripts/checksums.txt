@@ -1,17 +1,18 @@
 # SHA-256 of everything the scripts download. A file that differs is refused.
 # When a version changes, its lines here change with it.
-a6c7d074a41e049d61b6ca748fa87baed9da92db2e70f66e84cfd371db425aa3  chromium-8218/pdfium-android-arm64.tgz
-938d8a941e280c494900a64c81e9b3bb184a71774c02db9973d0040ac38c03b2  chromium-8218/pdfium-android-x64.tgz
+400b63b6dfca7c37a39b5dcc96d33c3d67827839ebfa755f4118fe15056fae31  chromium-8218/pdfium-ios-device-arm64.tgz
+1a52a3edb7cb95eeb34293f01bb0bd9538d9be3b25dbd42dc8830d58d66b0a1e  chromium-8218/pdfium-ios-simulator-arm64.tgz
 5acb4dcb2110d5e9fbaea2c8ce2b604418e3ad3a2ca56802a880ae47856d3f4a  chromium-8218/pdfium-linux-arm64.tgz
 56a043d7a70a28d990a6dad6a72c84f7587d41c5ed763c830da58e06e3fcbc3b  chromium-8218/pdfium-linux-x64.tgz
 2252fbdd084c6691da6b53629c2c512fcbe04cd20baae1eae3c4fb573e59f18f  chromium-8218/pdfium-mac-arm64.tgz
 29112f4f2ea351b8285ca62dacbcbd825f184f914cbe8486b1de4a4c85013082  chromium-8218/pdfium-mac-x64.tgz
 72514821b33ee659bbd7715ccfdd8764130045255a3220bf3081b2181d9a16de  chromium-8218/pdfium-win-arm64.tgz
 b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec  chromium-8218/pdfium-win-x64.tgz
+82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427  sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2
+0b32e79eb69e2bca443ec173a84045e91415293eb772abc64822097f0d5d5c15  sherpa-onnx-v2.0.4-ios-shared-onnxruntime-static.xcframework.zip
 c0bf26fb6bee71201992fed8b331d5788041f95c5a38697f10d4926787502916  sherpa-onnx-v2.0.4-linux-aarch64-static-lib.tar.bz2
 26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed  sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2
 9ad41dac6b0dec78a6750a494eb596c9eadce91e0f232bfe1b361b1ced7cd25e  sherpa-onnx-v2.0.4-osx-arm64-static-lib.tar.bz2
 70a47de34c8a1708d80720940b3f197fefef690fd6837e1cbb1772527041a9a2  sherpa-onnx-v2.0.4-osx-x64-static-lib.tar.bz2
 dac9004b09269b4f529e011a3db311b0d4305a72468d764d817a43b2ac8f5a2a  sherpa-onnx-v2.0.4-win-arm64-static-MT-Release-lib.tar.bz2
 e20324f24f74efd6977b7b17bd21f0304e019c49f57f03fc81b40302c29a2be3  sherpa-onnx-v2.0.4-win-x64-static-MT-Release-lib.tar.bz2
-82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427  sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2

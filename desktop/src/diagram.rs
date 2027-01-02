@@ -20,7 +20,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 
 use anyhow::Result;
-#[cfg(not(target_os = "android"))]
 use anyhow::{Context as _, anyhow};
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -38,12 +37,10 @@ const SCHEME: &str = "drawio";
 /// What the page may load: its own files and pictures made in it. A diagram
 /// can't fetch anything from the internet, nor send anything there. (draw.io
 /// needs inline and evaluated scripts.)
-#[cfg(not(target_os = "android"))]
 const POLICY: &str = "default-src 'self' drawio: http://drawio.localhost \
     'unsafe-inline' 'unsafe-eval' data: blob:; object-src 'none'; form-action 'none'";
 
 /// Whether `url` is one of the draw.io files the app serves.
-#[cfg(not(target_os = "android"))]
 fn is_ours(url: &str) -> bool {
     [
         format!("{SCHEME}://localhost"),
@@ -56,7 +53,6 @@ fn is_ours(url: &str) -> bool {
 }
 
 /// Whether the panel may go to `url`.
-#[cfg(not(target_os = "android"))]
 fn stays_inside(url: &str) -> bool {
     is_ours(url)
         || ["about:", "data:", "blob:"]
@@ -95,10 +91,7 @@ fn candidate_dirs() -> Vec<PathBuf> {
 /// The address of the editor page. `dark` follows the app's look.
 pub fn editor_url(dark: bool) -> String {
     // Windows' WebView2 serves custom schemes as http://<scheme>.localhost.
-    // Android's WebView only treats real https addresses as a full web page.
-    let base = if cfg!(target_os = "android") {
-        format!("https://{SCHEME}.localhost")
-    } else if cfg!(windows) {
+    let base = if cfg!(windows) {
         format!("http://{SCHEME}.localhost")
     } else {
         format!("{SCHEME}://localhost")
@@ -254,7 +247,6 @@ pub fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 fn respond(root: &Path, path: &str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
     use std::borrow::Cow;
     let found = resolve(root, path).and_then(|f| std::fs::read(&f).ok().map(|b| (f, b)));
@@ -295,7 +287,6 @@ impl Editor {
     /// Opens draw.io in `window` for the note `note_id`, with its diagram
     /// `xml` (empty for a new one). The view starts hidden until the panel
     /// places it.
-    #[cfg(not(target_os = "android"))]
     pub fn open(
         window: &impl wry::raw_window_handle::HasWindowHandle,
         data_dir: &Path,
@@ -336,43 +327,15 @@ impl Editor {
             // Links (Help, the draw.io site) don't take over the panel.
             .with_navigation_handler(|url| stays_inside(&url))
             .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
-            .with_background_color(bg)
             .with_visible(false)
             .with_focused(true)
             // On a Mac, the first click in an inactive window already draws.
             .with_accept_first_mouse(true)
             .with_devtools(cfg!(debug_assertions));
-        let webview = builder
-            .build_as_child(window)
+        let webview = crate::webpanel::build(builder, window, bg)
             .context("could not start the diagram editor")?;
         Ok(Editor {
             panel: WebPanel::new(webview, context),
-            rx,
-            doc_id: doc_id.to_string(),
-            note_id: note_id.to_string(),
-            xml: xml.to_string(),
-            stage: Stage::Loading,
-        })
-    }
-
-    /// Opens draw.io for the note `note_id` in one of Android's own web
-    /// views, laid over the app. The Java side serves the draw.io files from
-    /// inside the APK and adds `diagram_bridge.js` to the page.
-    #[cfg(target_os = "android")]
-    pub fn open<W>(
-        _window: &W,
-        _data_dir: &Path,
-        doc_id: &str,
-        note_id: &str,
-        xml: &str,
-        dark: bool,
-        _repaint: eframe::egui::Context,
-    ) -> Result<Self> {
-        let (tx, rx) = mpsc::channel::<String>();
-        crate::android::on_page_message(tx);
-        let url = editor_url(dark);
-        Ok(Editor {
-            panel: WebPanel::open("drawio", &url, "", include_str!("diagram_bridge.js"), dark),
             rx,
             doc_id: doc_id.to_string(),
             note_id: note_id.to_string(),

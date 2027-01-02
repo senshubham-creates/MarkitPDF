@@ -1,12 +1,12 @@
-//! Your Notion token in the system's password store: the Keychain on a Mac,
-//! Credential Manager on Windows. Android and Linux have none that the app
-//! uses; the token then stays in a file that only you (on Android, only this
-//! app) can read.
+//! Your Notion token in the system's password store: the Keychain on a Mac or
+//! an iPad,
+//! Credential Manager on Windows. Linux has none that the app uses; the
+//! token then stays in a file that only you can read.
 
 use anyhow::Result;
 
 /// Under these names it shows in the system's own list of passwords.
-#[cfg(all(any(target_os = "macos", windows), not(test)))]
+#[cfg(all(any(target_vendor = "apple", windows), not(test)))]
 const NAMES: (&str, &str) = if cfg!(debug_assertions) {
     ("MarkitPDF (test)", "Notion token")
 } else {
@@ -15,7 +15,7 @@ const NAMES: (&str, &str) = if cfg!(debug_assertions) {
 
 // (Tests inside the app work with the file: they run side by side, and there
 // is only one password store.)
-#[cfg(all(any(target_os = "macos", windows), not(test)))]
+#[cfg(all(any(target_vendor = "apple", windows), not(test)))]
 mod system {
     use super::*;
 
@@ -39,7 +39,7 @@ mod system {
     }
 }
 
-#[cfg(not(all(any(target_os = "macos", windows), not(test))))]
+#[cfg(not(all(any(target_vendor = "apple", windows), not(test))))]
 mod system {
     use super::*;
 

@@ -1,5 +1,3 @@
-#[cfg(target_os = "android")]
-pub mod android;
 pub mod apart;
 pub mod app;
 pub mod arrange;
@@ -17,14 +15,14 @@ pub mod headings;
 pub mod home;
 pub mod icons;
 pub mod inkhome;
+#[cfg(target_os = "ios")]
+pub mod ios;
 pub mod lockdown;
 pub mod model;
-#[cfg(not(target_os = "android"))]
 pub mod natural;
 pub mod notion;
 pub mod outline;
 pub mod pdf;
-pub mod phone;
 pub mod rich;
 pub mod secret;
 pub mod selection;
@@ -32,9 +30,9 @@ pub mod speech;
 pub mod stickers;
 pub mod store;
 pub mod sync;
+pub mod touch;
 pub mod update;
 pub mod web;
 pub mod webpanel;
 pub mod wheel;
-#[cfg(not(target_os = "android"))]
 pub mod words;

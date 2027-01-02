@@ -1,7 +1,6 @@
 //! A web view laid over part of the window: draw.io and the Google panel.
 //!
-//! On Windows and macOS this is a `wry` child web view. On Android it is one
-//! of the system's own web views, which the Java side puts over the app.
+//! It is a `wry` child web view.
 
 use eframe::egui;
 
@@ -73,14 +72,12 @@ impl WebPanel {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 struct View {
     webview: wry::WebView,
     // Kept alive as long as the web view (its data folder).
     _context: wry::WebContext,
 }
 
-#[cfg(not(target_os = "android"))]
 impl WebPanel {
     pub fn new(webview: wry::WebView, context: wry::WebContext) -> Self {
         WebPanel {
@@ -94,8 +91,15 @@ impl WebPanel {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 impl View {
+    /// (On an iPad, `wry` leaves its view as large as the window.)
+    #[cfg(target_os = "ios")]
+    fn set_bounds(&self, b: Bounds) {
+        use wry::WebViewExtIOS;
+        crate::ios::place(&self.webview.webview(), [b.x, b.y], [b.w, b.h]);
+    }
+
+    #[cfg(not(target_os = "ios"))]
     fn set_bounds(&self, b: Bounds) {
         let _ = self.webview.set_bounds(wry::Rect {
             position: wry::dpi::PhysicalPosition::new(b.x, b.y).into(),
@@ -128,64 +132,30 @@ impl View {
 
     fn close(&self) {
         self.hide();
+        #[cfg(target_os = "ios")]
+        crate::ios::take_keys();
+        #[cfg(not(target_os = "ios"))]
         let _ = self.webview.focus_parent();
     }
 }
 
-/// Android's web view, by the name the Java side knows it by.
-#[cfg(target_os = "android")]
-struct View(&'static str);
-
-#[cfg(target_os = "android")]
-impl WebPanel {
-    /// Opens `url` in a hidden web view. `script` runs before the page's
-    /// own scripts; `agent` is the browser name (empty: the system's).
-    pub fn open(name: &'static str, url: &str, agent: &str, script: &str, dark: bool) -> Self {
-        let dark = if dark { "1" } else { "0" };
-        crate::android::command("webOpen", &[name, url, agent, script, dark]);
-        WebPanel {
-            view: View(name),
-            placed: None,
-            settle: 0,
-        }
+/// Makes the web view, with `bg` behind its page.
+pub(crate) fn build(
+    builder: wry::WebViewBuilder<'_>,
+    window: &impl wry::raw_window_handle::HasWindowHandle,
+    bg: wry::RGBA,
+) -> wry::Result<wry::WebView> {
+    // On an iPad, giving it to the builder sets something that only a Mac's
+    // web view has, and the app stops.
+    if cfg!(target_os = "ios") {
+        let view = builder.build_as_child(window)?;
+        view.set_background_color(bg)?;
+        return Ok(view);
     }
-}
-
-#[cfg(target_os = "android")]
-impl View {
-    fn set_bounds(&self, b: Bounds) {
-        let [x, y, w, h] = [b.x, b.y, b.w as i32, b.h as i32].map(|v| v.to_string());
-        crate::android::command("webPlace", &[self.0, &x, &y, &w, &h]);
-    }
-
-    fn show(&self, focus: bool) {
-        let focus = if focus { "1" } else { "0" };
-        crate::android::command("webShow", &[self.0, focus]);
-    }
-
-    fn hide(&self) {
-        crate::android::command("webHide", &[self.0]);
-    }
-
-    fn run_script(&self, js: &str) {
-        crate::android::command("webScript", &[self.0, js]);
-    }
-
-    fn load_url(&self, url: &str) {
-        crate::android::command("webLoad", &[self.0, url]);
-    }
-
-    fn url(&self) -> Option<String> {
-        crate::android::page_url()
-    }
-
-    fn close(&self) {
-        crate::android::command("webClose", &[self.0]);
-    }
+    builder.with_background_color(bg).build_as_child(window)
 }
 
 /// Child web views need a real window: on Linux only X11 (not Wayland).
-#[cfg(not(target_os = "android"))]
 pub(crate) fn check_window(
     window: &impl wry::raw_window_handle::HasWindowHandle,
 ) -> anyhow::Result<()> {
@@ -212,7 +182,7 @@ pub(crate) fn platform_init() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn platform_init() -> anyhow::Result<()> {
     Ok(())
 }

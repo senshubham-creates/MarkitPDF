@@ -1,9 +1,8 @@
 //! Asking for files: the system's Open and Save dialogs, and pictures on
 //! the clipboard.
 //!
-//! On Windows and macOS a dialog answers straight away. Android's pickers
-//! are screens of their own, so there the answer comes later, as an
-//! [`crate::android::Event`].
+//! On a computer a dialog waits for its answer. An iPad's doesn't: nothing
+//! comes back here, and the answer follows as an event (see `ios`).
 
 use std::path::{Path, PathBuf};
 
@@ -24,11 +23,21 @@ pub struct SaveAs<'a> {
     pub kind: (&'a str, &'a str),
 }
 
-#[cfg(not(target_os = "android"))]
+/// What a PDF is picked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfFor {
+    Reading,
+    /// To show beside the one that is open.
+    Beside,
+    /// To add its pages in Arrange pages.
+    Pages,
+}
+
+#[cfg(not(target_os = "ios"))]
 mod system {
     use super::*;
 
-    pub fn pick_pdf() -> Option<PathBuf> {
+    pub fn pick_pdf(_what: PdfFor) -> Option<PathBuf> {
         rfd::FileDialog::new()
             .set_title("Open a PDF")
             .add_filter("PDF", &["pdf"])
@@ -42,7 +51,7 @@ mod system {
     }
 
     /// Pictures for a note.
-    pub fn pick_note_pictures() -> Vec<PathBuf> {
+    pub fn pick_note_pictures(_note: &str) -> Vec<PathBuf> {
         rfd::FileDialog::new()
             .set_title("Add pictures to the note")
             .add_filter("Pictures", &crate::clip::PICTURES)
@@ -50,8 +59,11 @@ mod system {
             .unwrap_or_default()
     }
 
-    pub fn pick_folder(title: &str) -> Option<PathBuf> {
-        rfd::FileDialog::new().set_title(title).pick_folder()
+    /// The folder to keep notes in, the same on every device.
+    pub fn pick_sync_folder() -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("Folder to keep your notes in")
+            .pick_folder()
     }
 
     /// Asks where to save, then has `write` write the file there. `None`
@@ -99,86 +111,55 @@ mod system {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(target_os = "ios")]
 mod system {
     use super::*;
-    use crate::android;
+    use crate::ios;
+    pub use crate::ios::{clipboard_picture, clipboard_text, copy_picture};
 
-    pub fn pick_pdf() -> Option<PathBuf> {
-        android::command("pick", &["open", "application/pdf"]);
+    pub fn pick_pdf(what: PdfFor) -> Option<PathBuf> {
+        ios::pick_pdf(what);
         None
     }
 
     pub fn pick_picture() -> Option<PathBuf> {
-        android::command("pick", &["background", "image/*"]);
+        ios::pick_background();
         None
     }
 
-    pub fn pick_note_pictures() -> Vec<PathBuf> {
-        android::command("pick", &["notePicture", "image/*"]);
+    /// Pictures for a note.
+    pub fn pick_note_pictures(note: &str) -> Vec<PathBuf> {
+        ios::pick_note_pictures(note);
         Vec::new()
     }
 
-    /// Android's folders can't be used as files, so there is none to pick.
-    pub fn pick_folder(_title: &str) -> Option<PathBuf> {
+    /// The folder to keep notes in, the same on every device.
+    pub fn pick_sync_folder() -> Option<PathBuf> {
+        ios::pick_sync_folder();
         None
     }
 
-    /// Has `write` make the file in the app's own folder, then Android asks
-    /// where to put it. `Some` only if making it failed.
+    /// Has `write` make the file, then the iPad asks where to put it. `Some`
+    /// only if making it failed.
     pub fn save(
         ask: SaveAs<'_>,
         write: impl FnOnce(&Path) -> Result<()>,
     ) -> Option<Result<String>> {
-        let made = android::outgoing_dir().map_err(Into::into).and_then(|dir| {
+        // (The other dialogs' words; this one has none, and takes the kind
+        // from the name.)
+        let _ = (ask.title, ask.kind);
+        let made = ios::outgoing_dir().map_err(Into::into).and_then(|dir| {
             let path = dir.join(&ask.file_name);
             write(&path)?;
             Ok(path)
         });
         match made {
             Ok(path) => {
-                let mime = match ask.kind.1 {
-                    "pdf" => "application/pdf",
-                    "png" => "image/png",
-                    _ => "text/markdown",
-                };
-                android::command("save", &[&path.to_string_lossy(), &ask.file_name, mime]);
+                ios::save(&path);
                 None
             }
             Err(e) => Some(Err(e)),
         }
-    }
-
-    pub fn clipboard_text() -> Option<String> {
-        android::clipboard_text()
-    }
-
-    pub fn clipboard_picture() -> Option<Picture> {
-        let img = image::open(android::clipboard_image()?).ok()?.into_rgba8();
-        Some(Picture {
-            width: img.width() as usize,
-            height: img.height() as usize,
-            rgba: img.into_raw(),
-        })
-    }
-
-    /// Copies a picture. Returns whether it worked.
-    pub fn copy_picture(p: &Picture) -> bool {
-        let Ok(dir) = android::outgoing_dir() else {
-            return false;
-        };
-        let png = dir.join("screenshot.png");
-        let saved = image::save_buffer(
-            &png,
-            &p.rgba,
-            p.width as u32,
-            p.height as u32,
-            image::ColorType::Rgba8,
-        );
-        if saved.is_ok() {
-            android::copy_image(&png);
-        }
-        saved.is_ok()
     }
 }
 

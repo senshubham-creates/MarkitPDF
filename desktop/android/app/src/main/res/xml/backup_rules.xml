@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Notes are backed up; the Notion secret and temporary files are not. -->
-<full-backup-content>
-    <exclude domain="file" path="notion.json" />
-    <exclude domain="file" path="pdfs/" />
-    <exclude domain="file" path="outgoing/" />
-    <exclude domain="file" path="copied/" />
-</full-backup-content>

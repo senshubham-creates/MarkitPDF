@@ -5,7 +5,6 @@
 //! Files live in the platform's app-data folder:
 //! - Windows: `%APPDATA%\MarkitPDF\MarkitPDF\data`
 //! - macOS:   `~/Library/Application Support/com.MarkitPDF.MarkitPDF`
-//! - Android: the app's private folder
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -293,14 +292,14 @@ pub struct Store {
 }
 
 pub(crate) const MAX_RECENT: usize = 12;
+/// The folder with the app's own copies of PDFs (on an iPad).
+const KEPT: &str = "pdfs";
+/// The name of your background picture, without its kind.
+pub(crate) const BACKGROUND: &str = "background";
 
 impl Store {
     /// Store in the platform's app-data folder.
     pub fn open_default() -> Result<Self> {
-        #[cfg(target_os = "android")]
-        if let Some(dir) = crate::android::data_dir() {
-            return Self::at(dir);
-        }
         let dirs = directories::ProjectDirs::from("com", "MarkitPDF", "MarkitPDF")
             .context("could not find an app-data folder for this user")?;
         Self::at(dirs.data_dir())
@@ -408,10 +407,60 @@ impl Store {
     }
 
     pub fn recent(&self) -> Vec<RecentDoc> {
-        fs::read(self.root.join("recent.json"))
+        let mut list: Vec<RecentDoc> = fs::read(self.root.join("recent.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for d in &mut list {
+            self.follow_move(&mut d.path);
+        }
+        list
+    }
+
+    /// An iPad gives the app's folder a new name each time the app is
+    /// installed again. A path into the old one becomes one into this one.
+    fn follow_move(&self, path: &mut PathBuf) {
+        let inside = [KEPT, BACKGROUND].into_iter().find_map(|name| {
+            let parts: Vec<_> = path.iter().collect();
+            let at = parts.iter().rposition(|p| {
+                p.to_str().is_some_and(|p| {
+                    p.strip_prefix(name)
+                        .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+                })
+            })?;
+            Some(parts[at..].iter().collect::<PathBuf>())
+        });
+        if let Some(inside) = inside
+            && !path.exists()
+            && self.root.join(&inside).exists()
+        {
+            *path = self.root.join(inside);
+        }
+    }
+
+    /// Keeps the app's own copy of a PDF that an iPad handed over, so that it
+    /// opens again from Recent. Copies of PDFs that have left the Recent list
+    /// are deleted; their notes stay, and come back with the PDF.
+    pub fn keep_pdf(&self, from: &Path, recent: &[RecentDoc]) -> Result<PathBuf> {
+        let kept = self.root.join(KEPT);
+        let id = doc_id_for(&fs::read(from)?);
+        for old in fs::read_dir(&kept).into_iter().flatten().flatten() {
+            let name = old.file_name();
+            if name != id.as_str() && !recent.iter().any(|r| name == r.doc_id.as_str()) {
+                let _ = fs::remove_dir_all(old.path());
+            }
+        }
+        let to = kept
+            .join(&id)
+            .join(from.file_name().unwrap_or("document.pdf".as_ref()));
+        if to != from {
+            // (The same PDF again, perhaps under a new name.)
+            let _ = fs::remove_dir_all(kept.join(&id));
+            fs::create_dir_all(kept.join(&id))?;
+            fs::copy(from, &to)?;
+            let _ = fs::remove_file(from);
+        }
+        Ok(to)
     }
 
     pub fn settings(&self) -> Settings {
@@ -422,6 +471,9 @@ impl Store {
         // Medium notes used to be 14.
         if s.note_size == 14.0 {
             s.note_size = 15.0;
+        }
+        if let Some(b) = &mut s.background {
+            self.follow_move(b);
         }
         s
     }
@@ -503,6 +555,57 @@ mod tests {
         let once: std::collections::HashSet<_> = all.iter().collect();
         assert_eq!((all.len(), once.len()), (18, 18));
         assert!(BarTool::FIRST.iter().all(|t| all.contains(t)));
+    }
+
+    fn recent_doc(doc_id: &str, path: &Path) -> RecentDoc {
+        RecentDoc {
+            doc_id: doc_id.into(),
+            title: String::new(),
+            path: path.into(),
+            opened_at: String::new(),
+            last_page: 0,
+            page_count: 0,
+        }
+    }
+
+    #[test]
+    fn kept_pdfs_are_found_after_the_app_is_installed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("A"), dir.path().join("B"));
+        let store = Store::at(&old).unwrap();
+        let picked = dir.path().join("Heart.pdf");
+        fs::write(&picked, b"one").unwrap();
+        let kept = store.keep_pdf(&picked, &[]).unwrap();
+        assert!(!picked.exists() && kept.starts_with(&old));
+        // Opened from Recent again: it stays where it is.
+        assert_eq!(store.keep_pdf(&kept, &[]).unwrap(), kept);
+        let elsewhere = dir.path().join("Mine.pdf");
+        store.touch_recent(recent_doc("x", &elsewhere)).unwrap();
+        store
+            .touch_recent(recent_doc(&doc_id_for(b"one"), &kept))
+            .unwrap();
+        let background = old.join("background.png");
+        fs::write(&background, b"").unwrap();
+        let s = Settings {
+            background: Some(background),
+            ..Default::default()
+        };
+        store.save_settings(&s).unwrap();
+
+        fs::rename(&old, &new).unwrap();
+        let store = Store::at(&new).unwrap();
+        let list = store.recent();
+        assert!(list[0].path.starts_with(&new) && list[0].path.exists());
+        assert_eq!(list[1].path, elsewhere);
+        assert_eq!(
+            store.settings().background,
+            Some(new.join("background.png"))
+        );
+
+        // One that has left the list makes room.
+        fs::write(&picked, b"two").unwrap();
+        store.keep_pdf(&picked, &[]).unwrap();
+        assert!(!list[0].path.exists());
     }
 
     #[test]

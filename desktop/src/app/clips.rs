@@ -240,7 +240,7 @@ impl MarkitApp {
     pub(super) fn insert(&mut self, ctx: &egui::Context, id: &str, what: Insert) {
         match what {
             Insert::Files => {
-                let paths = files::pick_note_pictures();
+                let paths = files::pick_note_pictures(id);
                 self.add_picture_files(ctx, id, paths);
             }
             Insert::Clipboard => {

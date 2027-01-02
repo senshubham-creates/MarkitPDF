@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-eframe = { version = "0.38", features = ["glow"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_latest", "image_latest", "thread_safe"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 serde = { version = "1", features = ["derive"] }
@@ -26,24 +26,33 @@ base64 = "0.23"
 ureq = { version = "3", default-features = false, features = ["json", "gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 
-# System dialogs, clipboard and web views. On Android the app's own Java side
-# (android/app/src/main/java) does these jobs instead, see src/android.rs.
-[target.'cfg(not(target_os = "android"))'.dependencies]
-arboard = { version = "3.7", features = ["image-data"] }
-rfd = "0.18"
 wry = "0.58"
 # Reading aloud: runs the Supertonic 3 voice (src/natural.rs). scripts/fetch-voice
 # gets sherpa-onnx's ready-made static libraries.
 sherpa-onnx = "2.0.4"
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 
-[target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.38", features = ["glow", "android-game-activity"] }
-# The same version eframe uses, for the type of the Android app handle.
-winit = { version = "0.30", default-features = false, features = ["android-game-activity"] }
-jni = "0.21"
-android_logger = "0.15"
+# System dialogs and the clipboard. An iPad has its own (src/ios.rs).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+arboard = { version = "3.7", features = ["image-data"] }
+rfd = "0.18"
+# OpenGL for when the GPU can't be used otherwise (main.rs).
+eframe = { version = "0.38", features = ["glow"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# The Notion token in the Keychain (src/secret.rs).
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+block2 = "0.6"
 log = "0.4"
+eframe = { version = "0.38", default-features = false, features = ["system_fonts"] }
+# The signs on buttons: the iPad's own colour ones don't always get drawn.
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
+objc2 = "0.6"
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes", "AVSpeechSynthesis"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSPathUtilities", "NSRange", "NSSet", "NSString", "NSURL", "NSValue", "NSOperation"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIApplication", "UICommand", "UIDocumentPickerViewController", "UIGeometry", "UIGestureRecognizer", "UIPanGestureRecognizer", "UITouch", "UIGraphics", "UIImage", "UIKey", "UIKeyConstants", "UIPasteboard", "UIPress", "UIPressesEvent", "UIEvent", "UIResponder", "UIScene", "UIScrollView", "UITextInput", "UITextInputTraits", "UITextView", "UITraitCollection", "UIInterface", "UIDevice", "UIScreen", "UIView", "UIViewController", "UIWindow", "UIWindowScene", "UISceneDefinitions", "block2", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
 
 [target.'cfg(windows)'.dependencies]
 # The Notion token in Credential Manager (src/secret.rs).
