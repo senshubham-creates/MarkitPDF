@@ -601,6 +601,25 @@ fn add_views() {
     });
 }
 
+/// Puts a view at this place in the window, in pixels.
+pub fn place(view: &UIView, [x, y]: [i32; 2], [w, h]: [u32; 2]) {
+    let Some(window) = view.window() else { return };
+    let scale = window.contentScaleFactor();
+    view.setFrame(CGRect::new(
+        CGPoint::new(f64::from(x) / scale, f64::from(y) / scale),
+        CGSize::new(f64::from(w) / scale, f64::from(h) / scale),
+    ));
+}
+
+/// Takes the keyboard back from a web page.
+pub fn take_keys() {
+    VIEWS.with(|v| {
+        if let Some(v) = v.get() {
+            v.keys.becomeFirstResponder();
+        }
+    });
+}
+
 /// What happened since the last frame.
 pub fn take_events() -> Vec<Event> {
     with(|s| std::mem::take(&mut s.events))

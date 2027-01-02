@@ -92,6 +92,14 @@ impl WebPanel {
 }
 
 impl View {
+    /// (On an iPad, `wry` leaves its view as large as the window.)
+    #[cfg(target_os = "ios")]
+    fn set_bounds(&self, b: Bounds) {
+        use wry::WebViewExtIOS;
+        crate::ios::place(&self.webview.webview(), [b.x, b.y], [b.w, b.h]);
+    }
+
+    #[cfg(not(target_os = "ios"))]
     fn set_bounds(&self, b: Bounds) {
         let _ = self.webview.set_bounds(wry::Rect {
             position: wry::dpi::PhysicalPosition::new(b.x, b.y).into(),
@@ -124,6 +132,9 @@ impl View {
 
     fn close(&self) {
         self.hide();
+        #[cfg(target_os = "ios")]
+        crate::ios::take_keys();
+        #[cfg(not(target_os = "ios"))]
         let _ = self.webview.focus_parent();
     }
 }

@@ -56,8 +56,11 @@ final class Tour: XCTestCase {
         shot("5-wheel")
         // The Google panel, beside the page.
         at(800, 602).tap()
-        Thread.sleep(forTimeInterval: 15)
+        Thread.sleep(forTimeInterval: 30)
         shot("6-web")
+        at(803, 54).tap()
+        Thread.sleep(forTimeInterval: 2)
+        shot("6-web-closed")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
