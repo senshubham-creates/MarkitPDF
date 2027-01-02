@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Search, ChevronUp, ChevronDown, X } from 'lucide-react';
-import { BuiltinDocument } from '../data/sampleDocuments';
+import { ViewerDocument } from '../lib/pdf';
 
 interface SearchModalProps {
   isOpen: boolean;
   onClose: () => void;
-  document: BuiltinDocument;
+  document: ViewerDocument | null;
   currentPage: number;
   onJumpToPage: (page: number) => void;
 }
@@ -37,22 +37,19 @@ export const SearchModal: React.FC<SearchModalProps> = ({
     const q = query.toLowerCase();
     const found: SearchMatch[] = [];
 
-    document.pages.forEach(p => {
-      p.sections.forEach(s => {
-        const text = Array.isArray(s.content) ? s.content.join(' ') : s.content;
-        if (text.toLowerCase().includes(q)) {
-          // extract surrounding snippet
-          const idx = text.toLowerCase().indexOf(q);
-          const start = Math.max(0, idx - 30);
-          const end = Math.min(text.length, idx + q.length + 50);
-          const snippet = (start > 0 ? '...' : '') + text.substring(start, end) + (end < text.length ? '...' : '');
-          found.push({
-            pageNumber: p.pageNumber,
-            sectionId: s.id,
-            snippet,
-          });
-        }
-      });
+    (document?.pageTexts ?? []).forEach((raw, i) => {
+      const text = raw.replace(/\s+/g, ' ');
+      const lower = text.toLowerCase();
+      let idx = lower.indexOf(q);
+      let n = 0;
+      while (idx !== -1 && n < 50) {
+        const start = Math.max(0, idx - 30);
+        const end = Math.min(text.length, idx + q.length + 50);
+        const snippet = (start > 0 ? '...' : '') + text.substring(start, end) + (end < text.length ? '...' : '');
+        found.push({ pageNumber: i + 1, sectionId: `p${i + 1}-m${n}`, snippet });
+        idx = lower.indexOf(q, idx + q.length);
+        n++;
+      }
     });
 
     setMatches(found);

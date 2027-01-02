@@ -1,0 +1,713 @@
+%PDF-1.3
+%ºß¬à
+3 0 obj
+<</Type /Page
+/Parent 1 0 R
+/Resources 2 0 R
+/MediaBox [0 0 595.2799999999999727 841.8899999999999864]
+/Contents 4 0 R
+>>
+endobj
+4 0 obj
+<<
+/Length 2871
+>>
+stream
+0.200025 w
+0 G
+BT
+/F2 18 Tf
+20.6999999999999993 TL
+0 g
+64. 759.8899999999999864 Td
+(Architectures of Machine Cognition & Attention) Tj
+ET
+BT
+/F2 18 Tf
+20.6999999999999993 TL
+0 g
+64. 733.7899999999999636 Td
+(Systems) Tj
+ET
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0 g
+64. 698.6900000000000546 Td
+(Section 1: Foundations of Sparse Hierarchical Representation) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 674.3400000000000318 Td
+(Modern cognitive computing relies heavily on multi-layered attention mechanisms to navigate vast) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 659.1150000000000091 Td
+(dimensional search spaces. In classical transformer implementations, compute scales quadratically) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 643.8899999999999864 Td
+(with sequence length, severely constraining memory bandwidth across long-context reasoning loops.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 618.6649999999999636 Td
+(To circumvent this barrier, sparse cross-attention introduces structured routing matrices. By pruning) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 603.4400000000000546 Td
+(dormant activation pathways before matrix multiplication, execution latency drops by an order of) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 588.2150000000000318 Td
+(magnitude without compromising token recall fidelity.) Tj
+ET
+BT
+/F3 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 562.9900000000000091 Td
+("The true bottleneck of autonomous intelligence is not parameter scale, but the precision with) Tj
+ET
+BT
+/F3 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 547.7649999999999864 Td
+(which latent representations are routed through sparse topological manifolds.") Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 522.5399999999999636 Td
+(Empirical experiments conducted across multi-modal benchmarks demonstrate that sparsity induces) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 507.3149999999999409 Td
+(emergent modularity. Rather than diffusing semantic weights uniformly, discrete clusters specialize in) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 492.0899999999999181 Td
+(syntax, temporal grounding, and causal deduction respectively.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+66. 466.8649999999998954 Td
+(•) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 466.8649999999998954 Td
+(Logarithmic cache retention under dynamic key-value compression) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+66. 449.6399999999998727 Td
+(•) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 449.6399999999998727 Td
+(Self-healing weight quantization with stochastic gradient damping) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+66. 432.4149999999998499 Td
+(•) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 432.4149999999998499 Td
+(Sub-quadratic attention routing with guaranteed Lipschitz continuity) Tj
+ET
+endstream
+endobj
+5 0 obj
+<</Type /Page
+/Parent 1 0 R
+/Resources 2 0 R
+/MediaBox [0 0 595.2799999999999727 841.8899999999999864]
+/Contents 6 0 R
+>>
+endobj
+6 0 obj
+<<
+/Length 2418
+>>
+stream
+0.200025 w
+0 G
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0 g
+64. 764.8899999999999864 Td
+(Section 2: Continuous Memory Streams & Contextual Synthesis) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 740.5399999999999636 Td
+(Persistent cognition requires continuous memory retention across unbounded execution horizons.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 725.3150000000000546 Td
+(Traditional episodic buffers experience catastrophic forgetting whenever parameter updates overwrite) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 710.0900000000000318 Td
+(foundational knowledge graphs.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 684.8650000000000091 Td
+(Dual-tier memory networks mitigate this vulnerability by splitting state persistence into fast synaptic) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 669.6399999999999864 Td
+(caches and slow declarative vector databases. While the fast tier handles fleeting conversational) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 654.4149999999999636 Td
+(context, the slow tier continually synthesizes recurring heuristics into permanent schemas.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 629.1900000000000546 Td
+(Key Architecture Rule: An agent should never store raw tokens directly into long-term declarative) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 613.9650000000000318 Td
+(storage; rather, incoming signals must undergo semantic distillation into concise relational tuples.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 588.7400000000000091 Td
+(When querying the dual-tier storage during multi-step inference, an associative routing index) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 573.5150000000001 Td
+(evaluates cosine similarity alongside temporal relevance. Stale concepts are softly decayed while) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 558.2899999999999636 Td
+(frequently cited theorems remain pinned at top ranks.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 533.0650000000000546 Td
+(Furthermore, human annotators working with continuous excerpt workflows report a 3.4x) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 517.8399999999999181 Td
+(improvement in literature synthesis efficiency when disjoint textual highlights can be unified under a) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 502.6149999999999523 Td
+(single semantic entity.) Tj
+ET
+endstream
+endobj
+7 0 obj
+<</Type /Page
+/Parent 1 0 R
+/Resources 2 0 R
+/MediaBox [0 0 595.2799999999999727 841.8899999999999864]
+/Contents 8 0 R
+>>
+endobj
+8 0 obj
+<<
+/Length 2091
+>>
+stream
+0.200025 w
+0 G
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0 g
+64. 764.8899999999999864 Td
+(Section 3: Formal Verification of Autonomous Reasoning Loops) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 740.5399999999999636 Td
+(While probabilistic neural generators achieve fluent synthesis, safety-critical domains mandate) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 725.3150000000000546 Td
+(verifiable invariant preservation. Hallucination rates remain intolerable in aerospace, automated) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 710.0900000000000318 Td
+(pharmacology, and cryptographic protocol verification.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 684.8650000000000091 Td
+(We introduce neuro-symbolic verification hooks directly into the decoder layer. Prior to final token) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 669.6399999999999864 Td
+(projection, generated claims are evaluated by an external SMT solver \(Satisfiability Modulo Theories\)) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 654.4149999999999636 Td
+(to guarantee structural soundness.) Tj
+ET
+BT
+/F3 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 629.1900000000000546 Td
+("A model that cannot formally verify its intermediate premises will inevitably compound subtle) Tj
+ET
+BT
+/F3 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 613.9650000000000318 Td
+(deviations into catastrophic reasoning divergence.") Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+66. 588.7400000000000091 Td
+(•) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 588.7400000000000091 Td
+(Zero-latency symbolic proof validation on bounded arithmetic chains) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+66. 571.5150000000001 Td
+(•) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 571.5150000000001 Td
+(Automated rollback mechanisms triggered by contradiction detection) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+66. 554.2899999999999636 Td
+(•) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 554.2899999999999636 Td
+(Audit log compilation compatible with Notion and structured knowledge graphs) Tj
+ET
+endstream
+endobj
+9 0 obj
+<</Type /Page
+/Parent 1 0 R
+/Resources 2 0 R
+/MediaBox [0 0 595.2799999999999727 841.8899999999999864]
+/Contents 10 0 R
+>>
+endobj
+10 0 obj
+<<
+/Length 1573
+>>
+stream
+0.200025 w
+0 G
+BT
+/F2 13 Tf
+14.9499999999999993 TL
+0 g
+64. 764.8899999999999864 Td
+(Section 4: Future Trajectories & Collaborative Knowledge Synthesizers) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 740.5399999999999636 Td
+(As individual knowledge workers interact with increasingly dense technical literature, the boundaries) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 725.3150000000000546 Td
+(between static reading and dynamic composition dissolve. Readers are no longer passive) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 710.0900000000000318 Td
+(consumers; they actively annotate, weave disjoint sentences into continuous excerpts, and export) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 694.8650000000000091 Td
+(insights to second-brain workspaces.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 669.6399999999999864 Td
+(Tools engineered with high tactile responsiveness—such as fluid margin notes, synchronized) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 654.4149999999999636 Td
+(continuous excerpts, and direct database exports—dramatically amplify human analytical depth.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+64. 639.1900000000000546 Td
+(When the interface recedes, focused thought flourishes.) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 613.9650000000000318 Td
+(Conclusion: The synthesis of human intuition with structured reader tooling represents the most) Tj
+ET
+BT
+/F1 10.5 Tf
+12.0749999999999993 TL
+0 g
+80. 598.7400000000000091 Td
+(potent lever for accelerated scientific discovery.) Tj
+ET
+endstream
+endobj
+1 0 obj
+<</Type /Pages
+/Kids [3 0 R 5 0 R 7 0 R 9 0 R ]
+/Count 4
+>>
+endobj
+11 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+12 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+13 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-Oblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+14 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-BoldOblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+15 0 obj
+<<
+/Type /Font
+/BaseFont /Courier
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+16 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+17 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-Oblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+18 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-BoldOblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+19 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Roman
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+20 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+21 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Italic
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+22 0 obj
+<<
+/Type /Font
+/BaseFont /Times-BoldItalic
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+23 0 obj
+<<
+/Type /Font
+/BaseFont /ZapfDingbats
+/Subtype /Type1
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+24 0 obj
+<<
+/Type /Font
+/BaseFont /Symbol
+/Subtype /Type1
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+2 0 obj
+<<
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+/Font <<
+/F1 11 0 R
+/F2 12 0 R
+/F3 13 0 R
+/F4 14 0 R
+/F5 15 0 R
+/F6 16 0 R
+/F7 17 0 R
+/F8 18 0 R
+/F9 19 0 R
+/F10 20 0 R
+/F11 21 0 R
+/F12 22 0 R
+/F13 23 0 R
+/F14 24 0 R
+>>
+/XObject <<
+>>
+>>
+endobj
+25 0 obj
+<<
+/Producer (jsPDF 4.2.1)
+/Title (Architectures of Machine Cognition & Attention Systems)
+/Author (Dr. Katherine Vance & Dr. Julian Thorne \(MIT CSAIL\))
+/Creator (MarkitPDF)
+/CreationDate (D:20261211035303-00'00')
+>>
+endobj
+26 0 obj
+<<
+/Type /Catalog
+/Pages 1 0 R
+/OpenAction [3 0 R /FitH null]
+/PageLayout /OneColumn
+>>
+endobj
+xref
+0 27
+0000000000 65535 f 
+0000009726 00000 n 
+0000011566 00000 n 
+0000000015 00000 n 
+0000000152 00000 n 
+0000003075 00000 n 
+0000003212 00000 n 
+0000005682 00000 n 
+0000005819 00000 n 
+0000007962 00000 n 
+0000008100 00000 n 
+0000009801 00000 n 
+0000009927 00000 n 
+0000010058 00000 n 
+0000010192 00000 n 
+0000010330 00000 n 
+0000010454 00000 n 
+0000010583 00000 n 
+0000010715 00000 n 
+0000010851 00000 n 
+0000010979 00000 n 
+0000011106 00000 n 
+0000011235 00000 n 
+0000011368 00000 n 
+0000011470 00000 n 
+0000011819 00000 n 
+0000012054 00000 n 
+trailer
+<<
+/Size 27
+/Root 26 0 R
+/Info 25 0 R
+/ID [ <2955AB39465C528C69AADF2503CF7711> <2955AB39465C528C69AADF2503CF7711> ]
+>>
+startxref
+12158
+%%EOF

@@ -4,7 +4,7 @@ import { TitleBar } from './components/TitleBar';
 import { CommandRibbon, RibbonTab } from './components/CommandRibbon';
 import { LeftSidebar } from './components/LeftSidebar';
 import { MarginNotesPanel } from './components/MarginNotesPanel';
-import { PdfViewer } from './components/PdfViewer';
+import { NewSegment, PdfViewer } from './components/PdfViewer';
 import { NotionExportModal } from './components/NotionExportModal';
 import { SearchModal } from './components/SearchModal';
 import {
@@ -17,8 +17,7 @@ import {
   ThemeMode,
 } from './types/pdf';
 import {
-  BuiltinDocument,
-  SAMPLE_DOCUMENTS,
+  SAMPLE_PDFS,
   INITIAL_EXCERPTS,
   INITIAL_COMMENTS,
 } from './data/sampleDocuments';
@@ -40,15 +39,20 @@ import {
 } from './utils/notionExport';
 import { saveDocumentAsPdf } from './utils/pdfSaveService';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { DocumentMeta } from './types/pdf';
+import { openPdf, PdfSource, ViewerDocument } from './lib/pdf';
+import { buildTextPdf, plainTextToBlocks } from './utils/textToPdf';
 
 function AppContent() {
   // Theme state
   const [theme, setTheme] = useState<ThemeMode>('win11-light');
 
   // Documents state
-  const [documents] = useState<BuiltinDocument[]>(SAMPLE_DOCUMENTS);
-  const [activeDocIndex, setActiveDocIndex] = useState(0);
-  const currentDoc = documents[activeDocIndex];
+  // The open PDF. Starts with the bundled sample; uploads replace it.
+  const [currentDoc, setCurrentDoc] = useState<ViewerDocument | null>(null);
+  const [docStatus, setDocStatus] = useState<{ loading: boolean; error?: string }>({ loading: true });
+  const docMeta: DocumentMeta = currentDoc?.meta ?? SAMPLE_PDFS[0].meta;
+  const openDocRef = useRef<ViewerDocument | null>(null);
 
   // Viewer navigation state
   const [currentPage, setCurrentPage] = useState(1);
@@ -151,7 +155,7 @@ function AppContent() {
         const idToken = await getIdToken();
         if (!idToken || isCancelled) return;
 
-        const res = await fetch(`/api/sync/doc/${encodeURIComponent(currentDoc.meta.id)}`, {
+        const res = await fetch(`/api/sync/doc/${encodeURIComponent(docMeta.id)}`, {
           headers: {
             Authorization: `Bearer ${idToken}`,
           },
@@ -188,7 +192,7 @@ function AppContent() {
     return () => {
       isCancelled = true;
     };
-  }, [user, currentDoc.meta.id, getIdToken, setCloudSyncStatus, setLastCloudSync]);
+  }, [user, docMeta.id, getIdToken, setCloudSyncStatus, setLastCloudSync]);
 
   // Save function: persists current excerpts, comments, and in-page document modifications to local storage & cloud
   const performSave = async (isManual = false) => {
@@ -197,7 +201,7 @@ function AppContent() {
       const payload = {
         version: 1,
         timestamp: new Date().toISOString(),
-        docId: currentDoc.meta.id,
+        docId: docMeta.id,
         excerpts,
         comments,
         textBoxes,
@@ -216,7 +220,7 @@ function AppContent() {
         try {
           const idToken = await getIdToken();
           if (idToken) {
-            const response = await fetch(`/api/sync/doc/${encodeURIComponent(currentDoc.meta.id)}`, {
+            const response = await fetch(`/api/sync/doc/${encodeURIComponent(docMeta.id)}`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -266,7 +270,7 @@ function AppContent() {
     }, 30000); // 30 seconds
 
     return () => clearInterval(timer);
-  }, [excerpts, comments, textBoxes, theme, currentPage, currentDoc.meta.id, user]);
+  }, [excerpts, comments, textBoxes, theme, currentPage, docMeta.id, user]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -289,7 +293,7 @@ function AppContent() {
         setIsNotionModalOpen(true);
       }
       if (e.key === 'ArrowRight' && !isSearchOpen && (e.target as HTMLElement)?.tagName !== 'INPUT' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA') {
-        setCurrentPage(p => Math.min(currentDoc.meta.totalPages, p + 1));
+        setCurrentPage(p => Math.min(docMeta.totalPages, p + 1));
       }
       if (e.key === 'ArrowLeft' && !isSearchOpen && (e.target as HTMLElement)?.tagName !== 'INPUT' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA') {
         setCurrentPage(p => Math.max(1, p - 1));
@@ -297,12 +301,12 @@ function AppContent() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentDoc, isSearchOpen]);
+  }, [docMeta.totalPages, isSearchOpen]);
 
   // Handler: Append segment to excerpt
   const handleAppendSegment = (
     excerptId: string,
-    segment: { text: string; pageNumber: number; startOffset?: number; endOffset?: number; sectionId?: string; style?: 'highlight' | 'underline' }
+    segment: NewSegment
   ) => {
     setExcerpts(prev =>
       prev.map(exc => {
@@ -314,6 +318,7 @@ function AppContent() {
             startOffset: segment.startOffset,
             endOffset: segment.endOffset,
             sectionId: segment.sectionId,
+            rects: segment.rects,
             style: segment.style || (activeTool === 'underline' ? 'underline' : 'highlight'),
           });
           showToast(
@@ -327,15 +332,7 @@ function AppContent() {
   };
 
   // Handler: Start new continuous excerpt
-  const handleCreateNewExcerpt = (segment: {
-    text: string;
-    pageNumber: number;
-    color: HighlightColor;
-    startOffset?: number;
-    endOffset?: number;
-    sectionId?: string;
-    style?: 'highlight' | 'underline';
-  }) => {
+  const handleCreateNewExcerpt = (segment: NewSegment & { color: HighlightColor }) => {
     const newExc = createContinuousExcerpt({
       pageNumber: segment.pageNumber,
       text: segment.text,
@@ -343,6 +340,7 @@ function AppContent() {
       startOffset: segment.startOffset,
       endOffset: segment.endOffset,
       sectionId: segment.sectionId,
+      rects: segment.rects,
       style: segment.style || (activeTool === 'underline' ? 'underline' : 'highlight'),
     });
     setExcerpts(prev => [newExc, ...prev]);
@@ -501,7 +499,7 @@ function AppContent() {
   const handleSaveAsPdf = async () => {
     showToast('Generating permanent PDF with all highlights and notes...');
     try {
-      await saveDocumentAsPdf(currentDoc.meta.title, msg => showToast(msg));
+      await saveDocumentAsPdf(docMeta.title, msg => showToast(msg));
       try {
         confetti({
           particleCount: 50,
@@ -518,7 +516,7 @@ function AppContent() {
 
   // Notion Quick Copy
   const handleQuickCopyNotion = () => {
-    const text = generateNotionQuickPasteText(currentDoc.meta, excerpts, comments);
+    const text = generateNotionQuickPasteText(docMeta, excerpts, comments);
     navigator.clipboard.writeText(text);
     try {
       confetti({
@@ -545,67 +543,82 @@ function AppContent() {
   };
 
   const handleDownloadMarkdown = () => {
-    const content = generateNotionMarkdown(currentDoc.meta, excerpts, comments);
+    const content = generateNotionMarkdown(docMeta, excerpts, comments);
     downloadFileHelper('reading-notes-notion.md', content, 'text/markdown');
   };
 
   const handleDownloadCSV = () => {
-    const content = generateNotionCSV(currentDoc.meta, excerpts, comments);
+    const content = generateNotionCSV(docMeta, excerpts, comments);
     downloadFileHelper('reading-database-notion.csv', content, 'text/csv');
   };
 
   const handleDownloadJSON = () => {
-    const content = generateNotionBlocksJSON(currentDoc.meta, excerpts, comments);
+    const content = generateNotionBlocksJSON(docMeta, excerpts, comments);
     downloadFileHelper('notion-blocks.json', content, 'application/json');
   };
 
-  // File Upload
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Open a PDF (replacing the current one).
+  const loadDocument = async (source: PdfSource, meta: Omit<DocumentMeta, 'totalPages'>) => {
+    setDocStatus({ loading: true });
+    try {
+      const doc = await openPdf(source, meta);
+      const previous = openDocRef.current;
+      openDocRef.current = doc;
+      setCurrentDoc(doc);
+      setCurrentPage(p => (previous ? 1 : Math.min(Math.max(1, p), doc.meta.totalPages)));
+      setDocStatus({ loading: false });
+      previous?.pdf.loadingTask.destroy();
+      return doc;
+    } catch (err) {
+      const message =
+        (err as { name?: string })?.name === 'PasswordException'
+          ? 'This PDF is password-protected.'
+          : (err as Error)?.message || String(err);
+      // Keep showing the current document if one is open; the toast reports the failure.
+      setDocStatus({ loading: false, error: openDocRef.current ? undefined : message });
+      throw err;
+    }
+  };
+
+  useEffect(() => {
+    const sample = SAMPLE_PDFS[0];
+    loadDocument({ url: sample.url }, sample.meta).catch(err => console.error('Failed to load sample PDF:', err));
+    return () => {
+      openDocRef.current?.pdf.loadingTask.destroy();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // File Upload: PDFs open directly; plain text files are converted to a PDF first.
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // allow re-opening the same file
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = event => {
-      const text = event.target?.result as string;
-      if (text) {
-        // Create an uploaded document entry
-        const paragraphs = text
-          .split(/\n\s*\n/)
-          .map(p => p.trim())
-          .filter(Boolean);
-
-        const pageSize = 4;
-        const totalPgs = Math.max(1, Math.ceil(paragraphs.length / pageSize));
-        const newPages = Array.from({ length: totalPgs }, (_, i) => ({
-          pageNumber: i + 1,
-          sections: paragraphs.slice(i * pageSize, (i + 1) * pageSize).map((p, pIdx) => ({
-            id: `up-p${i + 1}-s${pIdx}`,
-            type: (p.length < 60 && !p.endsWith('.') ? 'heading' : 'paragraph') as
-              | 'heading'
-              | 'paragraph',
-            content: p,
-          })),
-        }));
-
-        const newDoc: BuiltinDocument = {
-          meta: {
-            id: 'doc-upload-' + Date.now(),
-            title: file.name.replace(/\.[^/.]+$/, ''),
-            author: 'Local File',
-            totalPages: totalPgs,
-            source: 'uploaded',
-            filename: file.name,
-          },
-          pages: newPages,
-        };
-
-        documents.push(newDoc);
-        setActiveDocIndex(documents.length - 1);
-        setCurrentPage(1);
-        showToast(`Loaded "${file.name}" into FluentPDF.`);
-      }
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    const title = file.name.replace(/\.[^/.]+$/, '');
+    const meta = {
+      // Stable per file so cloud-synced annotations find their document again.
+      id: `doc-upload-${file.name}-${file.size}`,
+      title: isPdf ? '' : title,
+      author: isPdf ? '' : 'Local File',
+      source: 'uploaded' as const,
+      filename: file.name,
     };
-    reader.readAsText(file);
+
+    try {
+      showToast(`Opening "${file.name}"...`);
+      const data = isPdf
+        ? await file.arrayBuffer()
+        : buildTextPdf({ title, author: 'Local File', blocks: plainTextToBlocks(await file.text()) });
+      const doc = await loadDocument({ data }, meta);
+      if (isPdf && !doc.meta.title.trim()) doc.meta.title = title;
+      if (doc.meta.title === 'Untitled PDF') doc.meta.title = title;
+      showToast(`Loaded "${file.name}" (${doc.meta.totalPages} pages).`);
+    } catch (err) {
+      console.error('Failed to open file:', err);
+      showToast(`Could not open "${file.name}": ${(err as Error)?.message || 'not a readable PDF'}`);
+    }
   };
 
   return (
@@ -626,7 +639,7 @@ function AppContent() {
       <TitleBar
         theme={theme}
         onThemeChange={setTheme}
-        documentMeta={currentDoc.meta}
+        documentMeta={docMeta}
         activeExcerptTitle={activeExcerpt?.title}
         isContinuousMode={isContinuousMode}
         onToggleContinuousMode={() => {
@@ -639,7 +652,7 @@ function AppContent() {
         }}
         onOpenFileClick={() => fileInputRef.current?.click()}
         currentPage={currentPage}
-        totalPages={currentDoc.meta.totalPages}
+        totalPages={docMeta.totalPages}
         saveStatus={saveStatus}
         lastSavedTime={lastSavedTime}
         onManualSave={() => performSave(true)}
@@ -676,7 +689,7 @@ function AppContent() {
         }}
         activeExcerptTitle={activeExcerpt?.title}
         currentPage={currentPage}
-        totalPages={currentDoc.meta.totalPages}
+        totalPages={docMeta.totalPages}
         onPageChange={setCurrentPage}
         zoom={zoom}
         onZoomChange={setZoom}
@@ -698,8 +711,8 @@ function AppContent() {
       <div className="flex-1 flex overflow-hidden relative">
         {/* Left Navigation Sidebar */}
         <LeftSidebar
-          documentMeta={currentDoc.meta}
-          totalPages={currentDoc.meta.totalPages}
+          documentMeta={docMeta}
+          totalPages={docMeta.totalPages}
           currentPage={currentPage}
           onSelectPage={setCurrentPage}
           excerpts={excerpts}
@@ -708,6 +721,15 @@ function AppContent() {
         />
 
         {/* Central PDF Viewer */}
+        {!currentDoc ? (
+          <div className="flex-1 flex items-center justify-center bg-[var(--bg-app)] text-xs text-[var(--text-secondary)] p-8 text-center">
+            {docStatus.error ? (
+              <span className="text-red-600">Could not open the PDF: {docStatus.error}</span>
+            ) : (
+              <span className="animate-pulse">Loading PDF…</span>
+            )}
+          </div>
+        ) : (
         <PdfViewer
           document={currentDoc}
           currentPage={currentPage}
@@ -732,6 +754,7 @@ function AppContent() {
           onUpdateTextBox={handleUpdateTextBox}
           onDeleteTextBox={handleDeleteTextBox}
         />
+        )}
 
         {/* Right Margin Notes Gutter */}
         <MarginNotesPanel
@@ -765,7 +788,7 @@ function AppContent() {
       <NotionExportModal
         isOpen={isNotionModalOpen}
         onClose={() => setIsNotionModalOpen(false)}
-        documentMeta={currentDoc.meta}
+        documentMeta={docMeta}
         excerpts={excerpts}
         comments={comments}
       />

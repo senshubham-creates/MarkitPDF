@@ -27,6 +27,13 @@ import {
 } from '../types/pdf';
 import { formatMergedExcerptText, getColorPriority } from '../utils/excerptManager';
 
+/** Grows a textarea to fit its text as you type. */
+function autoGrow(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight + 2}px`;
+}
+
 interface MarginNotesPanelProps {
   excerpts: ContinuousExcerpt[];
   comments: MarginComment[];
@@ -308,8 +315,10 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
               value={newCommentText}
               onChange={e => setNewCommentText(e.target.value)}
               placeholder="Write your margin reflection or question..."
-              rows={2}
-              className="w-full p-1.5 text-xs rounded bg-[var(--bg-app)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-hidden"
+              rows={3}
+              ref={autoGrow}
+              onInput={e => autoGrow(e.currentTarget)}
+              className="overflow-hidden w-full p-1.5 text-xs rounded bg-[var(--bg-app)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-hidden"
               autoFocus
             />
             <div className="flex justify-end gap-1.5">
@@ -549,8 +558,10 @@ export const MarginNotesPanel: React.FC<MarginNotesPanelProps> = ({
                     }
                   }}
                   placeholder="Write your margin reflection, argument, or summary here..."
-                  rows={2}
-                  className="w-full p-2 text-xs rounded bg-[var(--card-bg)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-hidden focus:border-[var(--accent)] leading-relaxed resize-y"
+                  rows={4}
+                  ref={autoGrow}
+                  onInput={e => autoGrow(e.currentTarget)}
+                  className="w-full p-2 text-xs rounded bg-[var(--card-bg)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-hidden focus:border-[var(--accent)] leading-relaxed resize-y min-h-[88px] overflow-hidden"
                 />
                 <div className="flex items-center justify-between pt-0.5">
                   <span className="text-[9px] text-[var(--text-secondary)]">
