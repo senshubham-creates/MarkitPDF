@@ -604,7 +604,8 @@ fn add_views() {
 /// Puts a view at this place in the window, in pixels.
 pub fn place(view: &UIView, [x, y]: [i32; 2], [w, h]: [u32; 2]) {
     let Some(window) = view.window() else { return };
-    let scale = window.contentScaleFactor();
+    // (The window itself always says 1.)
+    let scale = window.screen().scale();
     view.setFrame(CGRect::new(
         CGPoint::new(f64::from(x) / scale, f64::from(y) / scale),
         CGSize::new(f64::from(w) / scale, f64::from(h) / scale),
